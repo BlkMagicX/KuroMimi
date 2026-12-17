@@ -1,0 +1,6 @@
+{
+  "description": "KuroMimi · 全页对话",
+  "command": "python3",
+  "args": ["-B", "-X", "utf8", "-u", "worker.py"],
+  "restart_policy": "on-failure"
+}

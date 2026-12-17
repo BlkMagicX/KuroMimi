@@ -1,11 +1,10 @@
-KuroMimi 2.4.3 initializes new research conversations from the server edition and the installed workspace skills in both Codex and Antigravity.
+KuroMimi 2.4.4 lets you start a research conversation directly from Antigravity's full-page view. Choose a mainline or experiment, enter a note and open the new conversation in the desktop sidebar. You can start with your question without copying any context.
 
-### Chat initialization
+### Antigravity full-page conversations
 
-- A mainline conversation receives its selected edition's outline, baseline and evolution where available. It stays read-only, including when discussing figures.
-- An experiment conversation receives the current edition and one exact experiment binding with the remote environment, code, outputs and tmux session. Opening a conversation starts no jobs.
-- KuroMimi, Occam and Cube rules apply from the first message. Text attachments are included, other files are listed by name. If a required reference cannot be loaded, creation stops before starting a conversation.
-- Fix the incomplete Antigravity adapter import in the 2.4.2 source tag. Retain automatic recovery of unbound conversations, the pending state and the full-page copy option.
+- KuroMimi creates an empty native conversation and binds its ID. The first turn receives the edition documents, scope and KuroMimi, Occam and Cube rules. No model prompt or experiment runs during creation.
+- Reopening an older pending row refreshes its context and preserves citations. If the desktop reply was lost, KuroMimi checks the binding tag before creating another conversation.
+- The bundled conversations sidecar runs under Antigravity and opens no listening port. If disabled, enable the KuroMimi conversations entry in Sidecars and reopen the pending row.
 
 ### Install
 

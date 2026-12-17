@@ -4,6 +4,7 @@
       "command": "python3",
       "args": [
         "-B",
+        "-u",
         "-X",
         "utf8",
         "${PLUGIN_ROOT}/server.py"

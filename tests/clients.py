@@ -1,5 +1,6 @@
 """Check the installed app interface and proposal boundary without a login."""
 from contextlib import closing, nullcontext
+from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 import uuid
 import json
@@ -115,6 +116,7 @@ def check_chat_start(chats, agy):
                 cid = str(uuid.uuid4())
                 chats.bind_external_conversation(side["binding"],cid)
                 assert handle(dict(hookEventName="PreInvocation",conversationId=cid)) == {}
+            check_global(chats, API, handle, pin)
         before = len(calls)
         docs.pop("mainline.md")
         try:
@@ -125,6 +127,78 @@ def check_chat_start(chats, agy):
             raise AssertionError("Incomplete edition created a chat")
         assert len(calls)==before and created == ["fresh"]
     print("PASS isolated theory, existing and new experiment initialization, missing documents")
+
+
+def check_global(chats, api, handle, pin):
+    """The global surface lacks both ConversationService credentials and sendMessage."""
+    from core import desktop_chat
+    import server
+    assert server.TOOLS["chat_confirm"]["_meta"]["ui"]["visibility"] == ["app"]
+    assert "复制绑定上下文" not in server.html()
+    saved = {}
+
+    class Desktop:
+        def call(self, method, body):
+            assert method == "ListConversations"
+            return dict(conversations=[saved[t] for t in body["tags"] if t in saved])
+
+        def create_conversation(self, title, tags, project_id=None):
+            tag = tags[-1]
+            assert tag not in saved and tag.startswith("kuromimi-binding-")
+            saved[tag] = dict(id=str(uuid.uuid4()), metadata=dict(tags=tags), annotations=dict(title=title))
+            if len(saved) == 2:
+                raise OSError("lost reply")
+            return saved[tag]
+
+    def perform(fn):
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            job = pool.submit(fn)
+            while not job.done():
+                desktop_chat.process_next()
+                time.sleep(0.02)
+            return job.result()
+
+    with patch.object(chats, "service_available", return_value=False), \
+            patch.object(chats, "client", lambda *args: nullcontext(Desktop())), \
+            patch.object(server, "api", wraps=server.api) as adapter:
+        adapter.call.side_effect = api.call
+        adapter.remote.side_effect = api.remote
+        for exp in ("@mainline-1", "existing"):
+            scope = dict(pin,experiment=exp,note="global")
+            receipt = server.chat_action("chat_prepare", dict(scope,action="add",environment="test"))
+            args = dict(scope,surface="global",ticket=receipt["ticket"],confirm=receipt["title"])
+            result = perform(lambda:server.chat_action("chat_confirm", args))
+            assert "initialContext" not in result
+            opening = dict(scope,binding=result["binding"],surface="global")
+            if exp == "existing":
+                assert not result["opened"] and result["desktopStatus"] == "failed"
+                result = perform(lambda:server.chat_action("chat_open", opening))
+            assert result["opened"] and result["serviceCreated"]
+            cid = result["conversationId"]
+            assert cid == saved["kuromimi-binding-"+result["binding"]]["id"]
+            assert server.chat_action("chat_open", opening)["conversationId"] == cid
+            event = dict(hookEventName="PreInvocation",conversationId=cid,invocationNum=0)
+            step, = handle(event)["injectSteps"]
+            text = step["systemMessage"]["systemMessage"]
+            assert ("Earlier theory" if exp.startswith("@") else "experiments/existing/") in text
+            assert "/cube-plot-style" in text and "/occam-code-skill" in text
+            assert handle(event) == {}
+            assert chats.bound_theory(cid) == exp.startswith("@")
+        assert len(saved) == 2
+        legacy = dict(pin,experiment="@mainline-1",note="older",environment="test")
+        old = chats.manage("add",legacy,api)
+        with closing(chats.database()) as db, db:
+            db.execute("UPDATE chat_injections SET payload='obsolete' WHERE binding=?", (old["binding"],))
+            chats.queue_injection(db, old["binding"], "citation", "retain evidence")
+        recovered = perform(lambda:chats.manage("open",dict(legacy,surface="global",binding=old["binding"]),api))
+        steps = handle(dict(hookEventName="SessionStart",conversationId=recovered["conversationId"]))["injectSteps"]
+        fresh, citation = [step["systemMessage"]["systemMessage"] for step in steps]
+        assert "Earlier theory" in fresh and "/cube-plot-style" in fresh and citation == "retain evidence"
+        pending = chats.manage("add",dict(pin,experiment="existing",note="offline",environment="test"),api)
+        expired = desktop_chat.complete(pending, timeout=0)
+        desktop_chat.process_next()
+        assert not expired["opened"] and len(saved) == 3 and "initialContext" not in expired
+    print("PASS global desktop binding, one-time context, idle theory, timeout and lost reply")
 
 
 def check_agy_hooks(chats):

@@ -28,6 +28,7 @@ def files(agy=AGY):
         yield rel
     if agy:
         for n in ["README.md","mcp_config.json","hooks.json","hooks/kuromimi_hook.py","rules/AGENTS.md",
+                  "sidecars/conversations/sidecar.json","sidecars/conversations/worker.py","core/desktop_chat.py",
                   "ui/host.js","ui/host.css","ui/vendor/ext-apps/app-with-deps.js","ui/vendor/ext-apps/LICENSE","core/clipboard.py"]:
             yield Path("plugins/kuromimi") / n
 
@@ -165,6 +166,10 @@ def install_plugin_bundle(src_plugin: Path, dst_plugin: Path):
     if os.name == "nt":
         config["mcpServers"]["kuromimi"]["command"] = sys.executable
         mcp_path.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
+        worker = dst_plugin / "sidecars/conversations/sidecar.json"
+        settings = json.loads(worker.read_text(encoding="utf-8"))
+        settings["command"] = sys.executable
+        worker.write_text(json.dumps(settings, indent=2), encoding="utf-8")
         hooks_path = dst_plugin / "hooks.json"
         hooks = json.loads(hooks_path.read_text(encoding="utf-8"))
         for events in hooks.values():

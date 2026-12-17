@@ -109,7 +109,7 @@ def pop_injections_for_conversation(conversation_id):
             db.rollback()
             return []
         items = db.execute(
-            "SELECT id,kind,payload FROM chat_injections WHERE binding=? AND delivered=0 ORDER BY id ASC",
+            "SELECT id,kind,payload FROM chat_injections WHERE binding=? AND delivered=0 ORDER BY CASE WHEN kind='init' THEN 0 ELSE 1 END,id",
             (row["binding"],),
         ).fetchall()
         if not items:
@@ -164,7 +164,9 @@ class AntigravityClient:
             },
         )
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+            # The desktop service is local. Do not send requests through system proxies.
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            with opener.open(req, timeout=self.timeout) as resp:
                 raw = resp.read().decode("utf-8", errors="replace")
                 return json.loads(raw) if raw.strip() else {}
         except urllib.error.HTTPError as exc:
@@ -428,11 +430,23 @@ def verify(rpc: AntigravityClient, record, _folder=None, _project_id=None):
 
 def manage(action, a, api):
     try:
-        return _manage(action, a, api)
+        result = _manage(action, a, api)
+        if a.get("surface") == "global" and result.get("serviceCreated") is False:
+            from . import desktop_chat
+            return desktop_chat.complete(result)
+        return result
     except UnavailableThread:
         if action in ("open", "restore", "delete"):
             return dict(unavailable=True)
         raise
+
+
+def _initial_context(marker_text, project, bootstrap):
+    context = thread_context(marker_text)
+    if project:
+        context = context.replace("This local folder holds only the KuroMimi chat binding.",
+                                  "This project shares workspace rules. This chat has a fixed binding.")
+    return context + bootstrap
 
 
 def _manage(action, a, api):
@@ -454,7 +468,24 @@ def _manage(action, a, api):
     docs = ""
     env = ""
     status = None
-    if create:
+    # A pre-upgrade global-view record may have no thread and no skill context.
+    # Prepare outside the write lock, then recheck the binding before committing.
+    pending = None
+    if action in ("open", "restore"):
+        with closing(database()) as db:
+            pending = db.execute("""SELECT environment FROM chats WHERE binding=? AND thread IS NULL
+                                     AND state='pending' AND server=? AND workspace=? AND experiment=?""",
+                                 (a.get("binding"), server, workspace, exp)).fetchone()
+    if pending:
+        status = api.call("workspace_status", pin)
+        if status["workspace"] != workspace:
+            raise ValueError("工作区已变更，请重新选择。")
+        if not theory:
+            if pending[0] not in status["environments"]:
+                raise ValueError("绑定的解释器不可用，请检查环境。")
+            status = dict(status, environment=pending[0])
+        updated, bootstrap = prepare_chat(api, pin, status, exp, "add")
+    elif create:
         if action == "new" and ("." in exp or exp.startswith("__")):
             raise ValueError("请用中英文、数字、空格、下划线或短横线命名实验，避免 tmux 改写名称。")
         status = api.call("workspace_status", pin)
@@ -491,14 +522,7 @@ def _manage(action, a, api):
             folder.mkdir(parents=True, mode=0o700)
             marker_text = instructions(scope, name, env)
             (folder / "AGENTS.md").write_text(marker_text, encoding="utf-8")
-            context = thread_context(marker_text)
-            if project:
-                context = context.replace(
-                    "This local folder holds only the KuroMimi chat binding.",
-                    "This project shares workspace rules. This chat has a fixed binding.",
-                )
-
-            context += bootstrap
+            context = _initial_context(marker_text, project, bootstrap)
             tags = ["kuromimi", "kuromimi-theory" if theory else "kuromimi-experiment"]
             conv_id = None
             service_created = False
@@ -545,7 +569,15 @@ def _manage(action, a, api):
             from .organize import rename_chat
             return rename_chat(db, row, a["target"])
 
-        if theory and action in ("open","restore","cite") and needs_edition(db,binding,updated):
+        if pending and not tid:
+            if row["state"] != "pending" or row["environment"] != pending[0]:
+                raise ValueError("对话绑定已变化，请刷新。")
+            saved = db.execute("SELECT 1 FROM chat_projects WHERE binding=?", (binding,)).fetchone()
+            db.execute("DELETE FROM chat_injections WHERE binding=? AND kind IN ('init','revision')", (binding,))
+            queue_injection(db, binding, "init", _initial_context(expected, saved, bootstrap))
+            if theory:
+                remember_edition(db,binding,updated)
+        elif theory and not pending and action in ("open","restore","cite") and needs_edition(db,binding,updated):
             db.execute("DELETE FROM chat_injections WHERE binding=? AND kind='revision' AND delivered=0",(binding,))
             queue_injection(db,binding,"revision",docs)
             remember_edition(db,binding,updated)

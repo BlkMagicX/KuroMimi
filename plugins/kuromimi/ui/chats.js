@@ -34,11 +34,12 @@ function chatPrompt(existing,remove,which=''){
     dlg.onclose=()=>{dlg.remove();done(dlg.returnValue==='ok'?{experiment:name.value.trim(),note:note.value.trim()}:null)}
   })
 }
+const chatSurface=()=>agy&&!AgyHost.canSendMessage?{surface:'global'}:{};
 async function chatCommit(action,scope,extra){
   const receipt=await call('chat_prepare',{...scope,...extra,action});
   const confirm=chatName(scope.experiment,scope.note);
   if(receipt.title!==confirm)throw Error('名称不一致，请重新打开实验。');
-  return call('chat_confirm',{...scope,ticket:receipt.ticket,confirm})
+  return call('chat_confirm',{...scope,ticket:receipt.ticket,confirm,...chatSurface()})
 }
 async function chatResult(result,scope,binding){
   if(result.unavailable)return refreshChats(true);
@@ -59,41 +60,28 @@ async function chatResult(result,scope,binding){
       }
       return
     }
-    if(result.serviceCreated===false&&result.initialContext&&result.binding){
-      if(AgyHost.canSendMessage){
+    if(result.serviceCreated===false&&result.binding){
+      if(AgyHost.canSendMessage&&result.initialContext){
         const resp=await AgyHost.sendMessage(result.initialContext,{newConversation:true});
         const cid=resp?._meta?.['com.google.antigravity/message']?.conversationId;
         if(cid){
           await call('chat_bind',{binding:result.binding,conversationId:cid},false);
           await refreshChats(true);
-          info('已在 Antigravity 中创建并绑定对话「'+result.title+'」。');
+          info('对话已创建，可在 Antigravity 左侧栏打开。');
           return
         }
       }
-      info('「'+result.title+'」尚未绑定 Antigravity 会话。请在对话侧边栏打开 KuroMimi 自动创建，或复制绑定上下文粘贴到新对话。');
-      const copyCtx=btn('复制绑定上下文',async()=>{
-        const ok=await AgyHost.copyText(result.initialContext);
-        info(ok?'已复制绑定上下文，可粘贴到新对话。':'复制失败，请手动查看本地 AGENTS.md。',!ok);
-      });
-      $('notice').append(copyCtx);
+      const message=result.desktopStatus==='failed'?'创建失败，请重新打开这条对话重试。':
+        result.desktopStatus==='creating'?'正在绑定，稍后重新打开即可。':
+        '请在 Antigravity 的 Sidecars 中启用「KuroMimi · 全页对话」，再打开这条对话。';
+      info(message,true);
       return
     }
     if(result.conversationId){
-      info('对话「'+result.title+'」已就绪，请在 Antigravity 左侧栏切换。');
-      if(result.agyCommand){
-        $('notice').append(btn('复制 CLI 恢复命令',async()=>{
-          const ok=await AgyHost.copyText(result.agyCommand);
-          info(ok?'已复制：'+result.agyCommand:'复制失败。',!ok);
-        }));
-      }
-      if(AgyHost.canUpdateContext&&result.contextText){
-        $('notice').append(btn('附带绑定上下文',async()=>{
-          const ok=await AgyHost.updateContext('KuroMimi · '+result.title,result.contextText);
-          info(ok?'已将绑定上下文附带到下一条消息。':'当前视图不支持附带上下文。',!ok);
-        }));
-      }
+      if(binding)await refreshChats(true);
+      info('对话已就绪，可在 Antigravity 左侧栏打开。');
     }else if(result.opened===false){
-      info('对话已保留，请在 Antigravity 中新建或检查对话后重试。',true);
+      info('对话已保留，请稍后重新打开。',true);
     }
     return
   }
@@ -186,7 +174,7 @@ function chatRows(detail,name,chats){
     const which=counts.get(note)>1?(rank===1?'最新':'较早'+(counts.get(note)>2?' · '+(rank-1):'')):'';
     const label=which?title+'（'+which+'）':title;
     const open=btn('',async()=>{
-      const result=await call('chat_open',{...scope,binding});
+      const result=await call('chat_open',{...scope,binding,...chatSurface()});
       await chatResult(result,scope,binding)
     });
     // The parent already names the experiment. Keep the canonical title for identity and confirmation.
@@ -194,7 +182,7 @@ function chatRows(detail,name,chats){
     if(which)open.append(node('small',which));
     open.setAttribute('aria-label','打开对话 '+label);
     open.title=label+' · '+environment;
-    if(status==='pending')open.append(node('small','核对'));
+    if(status==='pending')open.append(node('small',agy?'待绑定':'核对'));
     if(isPinned('chat',binding))open.append(icon('pin'));
     const del=moreButton('管理对话 '+label,entry=>{
       entry('重命名','pencil',async()=>{

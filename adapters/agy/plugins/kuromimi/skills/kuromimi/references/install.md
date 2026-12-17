@@ -25,6 +25,10 @@ Opening a registered workspace in KuroMimi prepares the local sync root at `~/ku
 
 Managed chats are tracked in `~/kuromimi/conversations/antigravity/chats.sqlite3`. When Antigravity's `ConversationService` is available, creating/renaming/archiving/deleting a chat in KuroMimi synchronizes directly with Antigravity conversations. Bundled `hooks.json` (`hooks/kuromimi_hook.py`) automatically injects experiment binding context, mainline theory documents, experiment rename updates, and cited evidence on the next turn, and hard-blocks all tool calls in read-only mainline theory conversations (`@mainline-*`) as well as direct edits to `core/mainline.md` and `.explore/`.
 
+## Full-page conversations
+
+The Antigravity app runs the bundled KuroMimi conversations sidecar locally. In the global view, creating a conversation requests an empty desktop conversation, binds its ID and queues the workspace rules and edition for the first turn. No clipboard step or model prompt is needed. Only confirmed requests from the panel are processed. Existing unbound rows are refreshed when reopened. If the helper is disabled, enable KuroMimi's conversations entry in Sidecars and reopen the pending row. Do not create a second chat.
+
 ## Verification
 
 After installation, validate the plugin bundle with:

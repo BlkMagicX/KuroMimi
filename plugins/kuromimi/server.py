@@ -35,8 +35,8 @@ api.tool("chat_project", "Initialize the registered workspace's local Codex proj
 api.tool("chat_list", "Refresh visible chats from the local Codex client.", "server workspace")
 FIELDS = "server workspace experiment note"
 api.tool("chat_prepare", "Prepare one user-selected experiment chat action.", FIELDS+" action", "environment binding target")
-api.tool("chat_confirm", "Confirm the exact dialog previously displayed.", FIELDS+" ticket confirm", "", True, True)
-api.tool("chat_open", "Open an existing KuroMimi chat by its local binding.", FIELDS+" binding", "", True)
+api.tool("chat_confirm", "Confirm the exact dialog previously displayed.", FIELDS+" ticket confirm", "surface" if AGY else "", True, True)
+api.tool("chat_open", "Open an existing KuroMimi chat by its local binding.", FIELDS+" binding", "surface" if AGY else "", True)
 api.tool("chat_cite", "Attach one selected result to a read-only theory thread.", FIELDS+" binding path", "images", True)
 if AGY:
     CHAT.add("chat_bind")
@@ -159,6 +159,8 @@ def chat_action(name, args):
     expires, original = tickets.pop(args["ticket"], (0, {}))
     if expires < time.monotonic() or any(original.get(k) != v for k,v in scope.items()) or args["confirm"] != title:
         raise ValueError("确认已过期或不匹配，请重新操作。")
+    if AGY and args.get("surface") == "global":
+        original["surface"] = "global"
     return chats.manage(original["action"], original, api)
 
 
