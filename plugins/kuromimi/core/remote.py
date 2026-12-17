@@ -323,6 +323,7 @@ def remote_call(action, args, extensions):
         return dict(
             workspace=str(root),
             experiments=names,
+            mainlineVersion=len(data["versions"]),
             **initial,
             id=id_,
             system=os.getenv("WSL_DISTRO_NAME", "Linux"),

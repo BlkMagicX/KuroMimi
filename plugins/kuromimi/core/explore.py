@@ -300,13 +300,45 @@ def explore(action,args,extensions):
         if registration()!=args["id"] or str(Path.cwd())!=args["workspace"]:
             raise ValueError("请重新选择已注册工作区。")
         data=lineage()
-        if action=="explore_documents":
-            n=int(args.get("version") or len(data["versions"]))
+        if action in ("explore_documents", "explore_chat"):
+            if action == "explore_chat" and "experiment" in args:
+                # Check membership and read the head while holding the same project lock.
+                exp = args["experiment"]
+                if args["head"] != len(data["versions"]):
+                    raise ValueError("主线已演进，请刷新后再新建对话。")
+                if args["create"]:
+                    if exp.casefold() in frozen_experiments(data):
+                        raise ValueError("同名实验已随历史主线冻结。")
+                    if any(name.casefold() == exp.casefold() for name in all_experiments()):
+                        raise ValueError("实验已存在，请展开该实验并新建对话。")
+                    if any(name.casefold() == exp.casefold() for name in _archive_names()):
+                        raise ValueError("同名实验已归档，请从归档列表恢复。")
+                elif exp not in experiment_names(data):
+                    raise ValueError("当前主线中找不到该实验，请刷新。")
+                n = len(data["versions"])
+                if not n:
+                    return dict(version=0, revision=data["revision"], current=True,
+                                updated="", documents={}, attachments=[])
+            else:
+                n=int(args.get("version") or len(data["versions"]))
             v=_version(data,n)
             names=["mainline.md"]+(["baseline.md"] if v["baseline"] else [])+(["evolution.md"] if n>1 else [])
             docs={k:_document(_physical(HISTORY/str(n)/k).read_bytes()) for k in names}
-            return dict(version=n, revision=data["revision"], current=n==len(data["versions"]),
-                        updated=v.get("updated",""), documents=docs)
+            result = dict(version=n, revision=data["revision"], current=n==len(data["versions"]),
+                          updated=v.get("updated",""), documents=docs)
+            if action == "explore_documents":
+                return result
+            remaining = []
+            for name in v["attachments"]:
+                key = "attachments/" + name
+                if Path(name).suffix.lower() in (".md", ".txt", ".tex", ".rst", ".markdown", ".json", ".csv", ".yaml", ".yml"):
+                    path = _physical(_read_version(data, n, key, extensions))
+                    if path.stat().st_size > 640000:
+                        raise ValueError("主线文本附件过长，无法完整加入对话。")
+                    docs[key] = _document(path.read_bytes())
+                else:
+                    remaining.append(key)
+            return dict(result, attachments=remaining)
         if action=="explore_state":
             return _overview(data)
         if action=="explore_apply":

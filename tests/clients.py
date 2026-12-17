@@ -1,5 +1,7 @@
 """Check the installed app interface and proposal boundary without a login."""
-from contextlib import closing
+from contextlib import closing, nullcontext
+from unittest.mock import patch
+import uuid
 import json
 import os
 from pathlib import Path
@@ -8,6 +10,121 @@ import subprocess
 import sys
 import tempfile
 import time
+
+
+def check_chat_start(chats, agy):
+    """Exercise both adapters with isolated bindings and no desktop or network access."""
+    pin = dict(server="example", workspace="/demo")
+    calls, messages, created = [], [], []
+    thread = {}
+    docs = {"mainline.md":"Research outline", "baseline.md":"Reference protocol",
+            "evolution.md":"Latest change"}
+
+    class API:
+        @staticmethod
+        def call(name, args):
+            if name == "create_experiment":
+                created.append(args["experiment"])
+                return {}
+            assert name == "workspace_status" and args == pin
+            return dict(pin, id="demo", mainlineVersion=2, environment="test",
+                        environments={"test":"/demo/python"}, experiments=["existing"])
+
+        @staticmethod
+        def remote(name, args):
+            assert name == "explore_chat" and args["id"] == "demo"
+            n = int(args.get("version", 2))
+            if n == 2:
+                assert args["head"] == 2 and args["create"] == (args["experiment"] == "fresh")
+            source = docs if n == 2 else {"mainline.md":"Earlier theory"}
+            return dict(version=n, current=n==2, revision="revision", updated="date", documents=source)
+
+    class Host:
+        def create_conversation(self, name, **options):
+            calls.append(name)
+            return dict(id=str(uuid.uuid4()))
+
+        def __call__(self, method, **args):
+            calls.append(method)
+            if method == "thread/start":
+                thread.update(id=str(uuid.uuid4()), cwd=args["cwd"])
+                return dict(thread=thread, sandbox=dict(type="readOnly",networkAccess=False),approvalPolicy="never")
+            if method == "thread/inject_items":
+                item, = args["items"]
+                assert item["role"] == "developer"
+                messages.append(item["content"][0]["text"])
+            elif method == "thread/name/set":
+                thread["name"] = args["name"]
+            elif method == "thread/read":
+                return dict(thread=thread)
+            else:
+                assert method in ("thread/unsubscribe","thread/settings/update")
+            return {}
+
+    options = dict(client=lambda _: nullcontext(Host()), project_for=lambda *args: None)
+    if agy:
+        options.update(service_available=lambda: True)
+        from hooks.kuromimi_hook import handle
+    else:
+        options.update(executable=lambda: None, open_link=lambda tid: None)
+    with patch.multiple(chats, **options):
+        for exp, action in (("@mainline-1","add"),("existing","add"),("fresh","new")):
+            args = dict(pin, experiment=exp, note="label", environment="test")
+            result = chats.manage(action,args,API)
+            assert result["opened"]
+            if agy:
+                cid = result["conversationId"]
+                event = "PreInvocation" if exp=="existing" else "SessionStart"
+                step, = handle(dict(hookEventName=event,conversationId=cid))["injectSteps"]
+                text = step["systemMessage"]["systemMessage"]
+                assert handle(dict(hookEventName="PreInvocation",conversationId=cid)) == {}
+            else:
+                text = messages.pop()
+            for skill in ("kuromimi","occam-code-skill","cube-plot-style"):
+                assert ("/" if agy else "$")+skill in text
+            if exp.startswith("@"):
+                assert "Earlier theory" in text and "Research outline" not in text
+                assert "Use no tools" in text and "experiments/existing/" not in text
+                assert agy or "thread/settings/update" in calls
+            else:
+                assert "Earlier theory" not in text and all(text.count(v)==1 for v in docs.values())
+                assert f"experiments/{exp}/" in text and f"outputs/{exp}/" in text
+                assert "/demo/python" in text and "vector PDF" in text and "ensure_layout" in text
+        assert created == ["fresh"]
+        if agy:
+            pending = dict(args, experiment="@mainline-1", note="retry")
+            with patch.object(chats, "service_available", return_value=False):
+                waiting = chats.manage("add",pending,API)
+                pending["binding"] = waiting["binding"]
+                retry = chats.manage("open",pending,API)
+                assert not retry["serviceCreated"] and not retry["opened"]
+                assert retry["initialContext"] == waiting["initialContext"]
+                assert "Earlier theory" in retry["initialContext"]
+                with closing(chats.database()) as db:
+                    row = db.execute("SELECT state,thread FROM chats WHERE binding=?", (pending["binding"],)).fetchone()
+                    assert tuple(row) == ("pending", None)
+            bound = chats.manage("open",pending,API)
+            assert bound["binding"] == waiting["binding"] and bound["serviceCreated"]
+            event = dict(hookEventName="SessionStart", conversationId=bound["conversationId"])
+            step, = handle(event)["injectSteps"]
+            assert step["systemMessage"]["systemMessage"] == retry["initialContext"]
+            assert handle(event) == {}
+            with patch.object(chats, "service_available", return_value=False):
+                side = chats.manage("add",dict(args,experiment="existing",note="side"),API)
+                assert "Research outline" in side["initialContext"]
+                cid = str(uuid.uuid4())
+                chats.bind_external_conversation(side["binding"],cid)
+                assert handle(dict(hookEventName="PreInvocation",conversationId=cid)) == {}
+        before = len(calls)
+        docs.pop("mainline.md")
+        try:
+            chats.manage("new",dict(args,note="incomplete"),API)
+        except ValueError as error:
+            assert "主线文档" in str(error)
+        else:
+            raise AssertionError("Incomplete edition created a chat")
+        assert len(calls)==before and created == ["fresh"]
+    print("PASS isolated theory, existing and new experiment initialization, missing documents")
 
 
 def check_agy_hooks(chats):
@@ -68,6 +185,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert organize.pins("example","/demo")=={"experiment":[],"chat":[]}
     assert (home/"conversations"/occam.CLIENT.lower()/"chats.sqlite3").exists()
     assert len(list((home/"conversations").glob("*/chats.sqlite3")))==1
+    check_chat_start(chats, occam.AGY)
     if occam.AGY:
         check_agy_hooks(chats)
     scope=dict(server="example",workspace="/demo",id="demo")

@@ -16,7 +16,7 @@ from pathlib import Path, PurePosixPath
 
 from . import server as conn, sync
 from .layout import component
-from .bindings import theory_context, remember_edition, needs_edition
+from .bindings import prepare_chat, theory_context, remember_edition, needs_edition
 from .bindings import theory_key, title, stored_keys, instructions, thread_context, workspace_folder
 
 
@@ -406,21 +406,7 @@ def _manage(action, a, api):
         env = "只读" if theory else status["environment"]
         if not theory and env not in status["environments"]:
             raise ValueError("请先选择可用的解释器。")
-        if theory:
-            if not status.get("id"):
-                raise ValueError("请选择已注册工作区。")
-            updated,docs=theory_context(api,pin,status,exp)
-            existing=[exp]
-        else:
-            existing = api.call("list_experiments", pin)["experiments"]
-        if action == "add" and exp not in existing:
-            raise ValueError("找不到该实验，请刷新。")
-        if action == "new" and any(e.casefold() == exp.casefold() for e in existing):
-            raise ValueError("实验已存在，请展开该实验并新建对话。")
-        if action == "new" and status.get("id"):
-            archived = api.remote("archive_list", dict(pin, id=status["id"]))["archives"]
-            if any(n.casefold() == exp.casefold() for n in archived):
-                raise ValueError("同名实验已归档，请从归档列表恢复。")
+        updated, bootstrap = prepare_chat(api, pin, status, exp, action)
         project = project_for(server, workspace, status) if status.get("id") else None
     elif theory and action in ("open","restore","cite"):
         updated,docs=theory_context(api,pin,api.call("workspace_status",pin),exp)
@@ -451,7 +437,6 @@ def _manage(action, a, api):
                 raise ValueError("Codex 项目与当前同步路径不一致。")
             options = {}
             if theory:
-                context+=docs
                 options.update(sandbox="read-only",approvalPolicy="never",environments=[],
                     selectedCapabilityRoots=[],config={"features.shell_tool":False,"features.multi_agent":False})
             if project:
@@ -471,11 +456,11 @@ def _manage(action, a, api):
                            (server, workspace, exp, key, binding, tid, env))
                 if project:
                     db.execute("INSERT INTO chat_projects VALUES (?,?,?)", (binding, project[0], str(canonical)))
+                rpc("thread/inject_items", threadId=tid, items=[dict(type="message", role="developer",
+                    content=[dict(type="input_text", text=context + bootstrap)])])
                 if theory:
                     remember_edition(db,binding,updated)
                 db.commit()
-                rpc("thread/inject_items", threadId=tid, items=[dict(type="message", role="developer",
-                    content=[dict(type="input_text", text=context)])])
                 rpc("thread/name/set", threadId=tid, name=name)
                 rpc("thread/unsubscribe", threadId=tid)
             db.execute("BEGIN IMMEDIATE")

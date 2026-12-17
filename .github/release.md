@@ -1,9 +1,11 @@
-KuroMimi 2.4.2 fixes reopening unbound Antigravity conversations created without live `ConversationService` credentials or from the full-page sidebar view.
+KuroMimi 2.4.3 initializes new research conversations from the server edition and the installed workspace skills in both Codex and Antigravity.
 
-### Antigravity unbound chat recovery
+### Chat initialization
 
-- Reopening an unbound Antigravity chat (`thread = NULL`) now creates and binds the conversation automatically when `ConversationService` is available, or returns its full initial binding context so the conversation side-pane can create and bind it in one click via `sendMessage`.
-- In the full-page sidebar view (where host `sendMessage` is unavailable), clicking an unbound chat now keeps its `pending` state, explains how to bind it, and offers a one-click **Copy binding context** button instead of failing with a dead-end error.
+- A mainline conversation receives its selected edition's outline, baseline and evolution where available. It stays read-only, including when discussing figures.
+- An experiment conversation receives the current edition and one exact experiment binding with the remote environment, code, outputs and tmux session. Opening a conversation starts no jobs.
+- KuroMimi, Occam and Cube rules apply from the first message. Text attachments are included, other files are listed by name. If a required reference cannot be loaded, creation stops before starting a conversation.
+- Fix the incomplete Antigravity adapter import in the 2.4.2 source tag. Retain automatic recovery of unbound conversations, the pending state and the full-page copy option.
 
 ### Install
 

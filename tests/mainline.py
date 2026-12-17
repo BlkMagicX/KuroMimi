@@ -49,6 +49,11 @@ def verify(base):
     def read():
         return api.call("mainline_read",scope)
 
+    def experiment_context(exp, head, create=False):
+        status = dict(scope, mainlineVersion=head, environment="system", environments={"system":"python3"})
+        return bindings.prepare_chat(api, scope, status, exp, "new" if create else "add")[1]
+
+    assert '"version": 0' in experiment_context("trial", 0)
     first,second=conn.ROOT,base/"second"
     second.mkdir()
     panel("confirm",**prepare("publish",1,**{"mainline.md":"# First","baseline.md":"Reference"}))
@@ -80,6 +85,10 @@ def verify(base):
     assert read()["documents"]["mainline.md"]=="# Revised"
     updated,context=bindings.theory_context(api,scope,scope,"@mainline-1")
     assert updated and "# Revised" in context
+    trial = experiment_context("trial", 1)
+    assert "# Revised" in trial and "Reference" in trial and "experiments/trial/" in trial
+    reject(lambda:experiment_context("TRIAL", 1, True))
+    reject(lambda:experiment_context("missing", 1))
     assert not Path("core").exists()
     assert panel("state")["experiments"]==["trial"]
     before=read()
@@ -94,7 +103,7 @@ def verify(base):
     assert before==read()
     panel("confirm",**prepare("revise",1,**{"baseline.md":"Edited"}))
     frozen=read()["documents"]
-    panel("confirm",**prepare("publish",2,**{"mainline.md":"# Second","baseline.md":"Two","evolution.md":"Change"}))
+    panel("confirm",**prepare("publish",2,**{"mainline.md":"# Second","baseline.md":"Two","evolution.md":"Change","lemma.tex":"Proof","chart.png":"image"}))
     reject(lambda:prepare("revise",1,**{"mainline.md":"# Invalid"}))
     reject(lambda:host["_apply"](host["lineage"](),dict(action="revise",version=1,files={"mainline.md":"QQ=="})))
     panel("confirm",**prepare("revise",2,**{"evolution.md":"Details"}))
@@ -103,6 +112,16 @@ def verify(base):
     assert api.remote("explore_documents",dict(scope,version="1"))["documents"]==frozen
     assert not Path("core").exists()
     assert panel("state")["versions"][0]["experiments"]==["trial"]
+    reject(lambda:experiment_context("trial", 2))
+    reject(lambda:experiment_context("trial", 2, True))
+    reject(lambda:experiment_context("next", 1, True))
+    new = experiment_context("next", 2, True)
+    assert "# Second" in new and "Details" in new and "Proof" in new and "attachments/chart.png" in new
+    assert "# Revised" not in new and not Path("experiments/next").exists()
+    old = bindings.theory_context(api,scope,scope,"@mainline-1")[1]
+    assert "# Revised" in old and "# Second" not in old
+    Path(".explore/2/baseline.md").unlink()
+    reject(lambda:experiment_context("next", 2, True))
     print("PASS signed mainline edits, shared reads, local drafts, stale writes, rollback and frozen history")
 
 

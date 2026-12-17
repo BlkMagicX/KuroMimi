@@ -408,6 +408,15 @@ def bind_external_conversation(binding, conversation_id):
         row = db.execute("SELECT * FROM chats WHERE binding=? AND state!='deleted'", (binding,)).fetchone()
         if not row:
             raise ValueError("找不到匹配的 KuroMimi 对话。")
+        if row["thread"] and row["thread"] != conversation_id:
+            raise ValueError("此记录已绑定其他对话，请刷新。")
+        if db.execute("SELECT 1 FROM chats WHERE thread=? AND binding<>?",
+                      (conversation_id, binding)).fetchone():
+            raise ValueError("此对话已有其他绑定，请刷新。")
+        # The side-pane calls chat_bind only after sendMessage delivered initialContext.
+        # Keep pending citations and later edition changes for the next hook.
+        if not row["thread"]:
+            db.execute("UPDATE chat_injections SET delivered=1 WHERE binding=? AND kind='init'", (binding,))
         db.execute("UPDATE chats SET thread=?, state='ready' WHERE binding=?", (conversation_id, binding))
         db.commit()
     return dict(binding=binding, conversationId=conversation_id, bound=True)
