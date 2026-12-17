@@ -16,6 +16,10 @@ The default client runtime is `~/kuromimi`. On macOS or Linux, run `~/kuromimi/k
 
 ## Explore
 
+Use the current edition menu to edit the outline, baseline or change notes. You can type the change or ask the local Agent to draft it from the selected document. Review the proposed text and confirm before the signed update reaches the server. Other authorized clients refresh from the same registered project, even when output sync is paused. Publishing the next edition freezes the preceding one.
+
+Development agents can use `mainline_read` and `mainline_propose`. Pass server, workspace and id to both. To propose an edit include revision, path and the full Markdown content. A pending draft is local until the user confirms in Explore. Do not approve drafts programmatically.
+
 Select a version to read the outline and baseline. Select the link between two editions to review their evolution and compare the outlines. The experiment count opens that version in Experiments. Select a historical result for reading, or inherit source with a new name. Only the current version allows experiment execution.
 
 Use the chat menu to cite a published figure, table or report. Citations are explicit snapshots. A PDF citation uses at most eight rendered pages. No turn starts when a user creates a thread or attaches evidence. The panel requests a read-only Codex thread without network access, execution environments or the KuroMimi plugin. Do not override these settings.

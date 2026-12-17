@@ -9,9 +9,13 @@ Write skill instructions in English and desktop control labels in Simplified Chi
 
 ## Research mainline
 
-Treat `core/mainline.md` as the only active research direction. Only the user may publish through Explore. Never change the outline, the device list or `.explore/` with a shell, editor, tool call or automated migration. A registered workspace can stay unversioned until the user confirms adoption. The first edition takes the existing outline and experiments. It has no predecessor and may receive a missing baseline once.
+Each registered workspace on a server has one shared active edition. Authorized readers see the server copy in Explore independently of output sync. The current edition remains editable until the next edition is successfully published. Only then does the previous edition freeze, including its final edits and experiment membership. Never branch or rewrite history.
 
-Each later edition requires a changed `mainline.md` covering the question, background, prior work, insight, derivation and open problems, an `evolution.md` explaining changes from its immediate predecessor, and a `baseline.md` specifying comparison methods, models, datasets and algorithms. Hardware is outside the baseline. The user reviews the files, may attach additional material, and confirms publication on an authorized device. Never fork, switch the active direction to an earlier version, rewrite a published edition or keep parallel methods in the active code.
+For a requested edit in a development chat, call `mainline_read` with the pinned server, canonical workspace and registration ID. Use `mainline_propose` with that scope, the returned revision, one existing document path and the complete proposed Markdown as content. Keep unrelated material intact. This only stages a local draft. The user reviews and confirms the exact edit in Explore on an authorized device. If another client changed the revision, read again and reconcile before proposing. Never sign or confirm on the user's behalf. Store the outline, baseline and change notes exclusively in the server workspace under `.explore/<version>/`. Never mirror them in `core/`. Never edit the server index, documents or authorization outside Explore. In a restricted theory chat, use Explore’s separate local Agent editor to request a revision and keep the chat itself tool-free.
+
+A registered workspace can stay unversioned until the user publishes the first edition in Explore. The initial upload supplies the outline and binds existing experiments. It has no predecessor and may receive a missing baseline once.
+
+Each later edition requires a changed `mainline.md` covering the question, background, prior work, insight, derivation and open problems, an `evolution.md` explaining changes from its immediate predecessor, and a `baseline.md` specifying comparison methods, models, datasets and algorithms. Hardware is outside the baseline. The user reviews the files, may attach additional material, and confirms publication on an authorized device. Never fork, switch the active direction to an earlier version, rewrite a frozen edition or keep parallel methods in the active code.
 
 Explore stores the linear index and version documents in `.explore/`. It snapshots shared source and configuration when advancing. Reading an old version never changes the head. Leave historical experiments and all their results, including raw data, in place and read-only. Existing archives stay separate. Reserve old names, exclude historical experiments from runs, monitoring and synchronization, and inherit only source into a newly named experiment with empty output modules. Never copy chats, results or sessions. Verify current membership before executing any request from an older experiment chat.
 
@@ -67,7 +71,7 @@ Verify the selection with `workspace_status` and open VS Code with `open_vscode`
 
 ## Work
 
-Run the agent locally. Keep code, original data, environments and jobs on the remote host. Select a verified interpreter from the project, respect existing dependencies, and use `run_command` for bounded tasks. Never change or replace core/mainline.md through any interface, including shells, scripts, renames and cleanup.
+Run the agent locally. Keep code, original data, environments and jobs on the remote host. Select a verified interpreter from the project, respect existing dependencies, and use `run_command` for bounded tasks. Use Explore for confirmed changes. Keep core/ for shared code only.
 
 Apply [Occam](../occam-code-skill/SKILL.md) for research tasks, including follow-ups, without requiring another invocation. Apply [Cube](../cube-plot-style/SKILL.md) and its style guide to every new or changed scientific figure in this workspace. Select only the necessary operations. Opening a workspace allows read-only structure inspection. Do not launch experiments or plots on open.
 

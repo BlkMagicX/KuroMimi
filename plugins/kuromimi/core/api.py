@@ -51,6 +51,8 @@ tool(
     "",
     W + " experiment",
 )
+tool("mainline_read", "Read the current server edition, revision and Markdown as data for editing.", W+" id")
+tool("mainline_propose", "Stage one complete revised mainline.md, baseline.md or evolution.md for local Explore review. Only the user can confirm a server write.", W+" id revision path content", write=True)
 tool("list_servers", "Show local server profiles without identities.")
 for op in ("add", "update"):
     tool(
@@ -95,7 +97,7 @@ tool("search_files", "Find workspace paths by filename glob.", W + " pattern")
 tool("read_file", "Read a range of lines from a remote text file.", W + " path", "start lines")
 tool(
     "write_file",
-    "Atomically write remote UTF-8 content. Never edit core/mainline.md.",
+    "Atomically write remote UTF-8 content. Keep mainline documents exclusively in Explore.",
     W + " path content",
     "",
     True,
@@ -356,6 +358,9 @@ def call(name, a, *, panel=False):
             base["pinned"] = a
         return base
     conn.select_server(a["server"], a.get("workspace") if name != "open_workspace" else "/")
+    if name in ("mainline_read", "mainline_propose"):
+        from .publication import agent
+        return agent(name,a)
     if name in ("remove_local_copy", "restore_local_sync"):
         if a["confirm"] != a["experiment"]:
             raise ValueError("请重新确认本地实验名称")

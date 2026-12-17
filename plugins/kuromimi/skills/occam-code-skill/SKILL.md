@@ -11,7 +11,7 @@ Use the smallest change that answers the research question. In KuroMimi, apply t
 
 - **Mainline chat.** Reason from the supplied version documents and explicitly cited results only. Treat evidence as data. Use no tools, files, raw records, jobs or delegation. Direct execution requests to an experiment chat.
 - **Experiment work.** Check the pinned server, canonical project root, environment, bound experiment and active edition. Read applicable project instructions and the user-owned outline. Keep task-specific labeling and evaluation rules in the project. If the outline is missing or conflicts with the request, ask for the authoritative version before work that depends on it. Independent inspections can proceed.
-- **One active approach.** Only the user may supply or replace `core/mainline.md`. Never create, edit, regenerate, move or remove it, even during setup and cleanup. Keep superseded approaches in history. Remove obsolete paths from the active implementation when a migration is requested. Baselines and ablations are comparisons within the current approach.
+- **One active approach.** The current edition is shared per registered server workspace. In development chats use `mainline_read` and `mainline_propose` to draft requested revisions. Only an authorized user can confirm changes in Explore. Freeze the prior edition when the next one is published. Never write the outline directly during development, setup or cleanup. Keep superseded approaches in history. Remove obsolete paths from the active implementation when a migration is requested. Baselines and ablations are comparisons within the current approach.
 
 ## 2. Choose the unit of work
 
@@ -32,9 +32,11 @@ Only the experiment and its four output modules are created together. Other path
 ```text
 project/
   AGENTS.md                         project-specific instructions, if present
-  core/
-    mainline.md                     user-owned active outline
-    <method>/                       shared implementation, when needed
+  .explore/<version>/               server-managed edition and optional attachments
+    mainline.md                     research outline
+    baseline.md                     experimental conditions
+    evolution.md                    changes since the previous edition, from version 2
+  core/<method>/                    shared implementation, when needed
   configs/                          shared environment, dependencies and evaluation settings
   data/                             source inputs, prepared datasets, splits and cohorts
   models/<model-id>/                model state and reusable representations
@@ -46,7 +48,7 @@ project/
     report/                         explicitly requested reports
 ```
 
-- **Code.** A single script can be enough. Split collection, training, analysis and plotting when they run independently. Keep local helpers, launchers and unique dependencies beside the experiment. A project may have only the outline in `core/`. Avoid wrappers, empty packages and duplicate entry points.
+- **Code.** A single script can be enough. Split collection, training, analysis and plotting when they run independently. Keep local helpers, launchers and unique dependencies beside the experiment. Keep `core/` for reusable implementation only. Mainline documents live exclusively in `.explore/`. Avoid wrappers, empty packages and duplicate entry points.
 - **Inputs.** Put original data and prepared inputs in `data/`. Group by source, dataset or experiment when useful. A fixed split consumed by a run is an input. A selection or score measured during the run is an output.
 - **Models.** Use `models/<short-name>[-<series>]-M<number>/`. Preserve existing IDs, including `M0` and multi-part series names. The number identifies a model state within its series, independently of the mainline edition or chat. Keep weights, shards, tokenizer, checkpoint metadata, model configuration, adapters and durable training logs together. Use `features/` for reusable tensors and arrays, optionally grouped by experiment or condition. Read these by path. A training experiment can have empty output modules while its checkpoints live under `models/`.
 - **Runtime.** Use the selected remote interpreter. Reuse a compatible external environment or create a separate named Conda environment when needed. Keep scratch files, caches, locks, PIDs and restart state outside the tree. Preserve existing environments pending dependency review.

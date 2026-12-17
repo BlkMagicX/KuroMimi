@@ -8,7 +8,7 @@ def write_script(destination):
     if not destination or destination.startswith("/") or ".." in Path(destination).parts:
         raise ValueError("Use a path relative to the workspace without .. components.")
     if Path(destination).as_posix().casefold() == "core/mainline.md":
-        raise ValueError("Only the user can replace core/mainline.md")
+        raise ValueError("Use Explore for the mainline. Keep core/ for shared code.")
     target = shlex.quote(destination)
     # Resolve parents to prevent symlinks from silently writing outside the project.
     return """set -e

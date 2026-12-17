@@ -1,0 +1,115 @@
+"""Two independent publication keys, a shared project and the signed Explore path."""
+import base64
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]/"plugins/kuromimi"))
+
+
+def reject(fn):
+    try:
+        fn()
+    except (ValueError, OSError):
+        return
+    raise AssertionError("Expected rejection")
+
+
+def verify(base):
+    os.environ["KUROMIMI_HOME"] = str(base/"first")
+    import server
+    from core import api, publication, server as conn, bindings
+    # Use the same concatenated Python modules as the SSH transport.
+    host = dict(__name__="fixture", __package__=None)
+    for name in ("watch_outputs","experiment","monitor","remote","lifecycle","explore"):
+        exec((conn.PACKAGE/"core"/(name+".py")).read_text().split("if __name__ ==")[0], host)
+    host["REGISTRY"] = base/"registered.json"
+    project = base/"project"
+    (project/"experiments/trial").mkdir(parents=True)
+    os.chdir(project)
+    host["REGISTRY"].write_text(json.dumps({"demo":str(project)}))
+    if sys.platform != "linux":
+        host["_idle"] = lambda *args: None
+    api.remote = lambda name,args: host["remote_call"](name,args,{})
+    conn.SERVERS={"example":{"host":"example.invalid"}}
+    scope=dict(server="example",workspace=str(project),id="demo")
+
+    def panel(name,**extra):
+        return publication.handle("explore_"+name,dict(scope,**extra))
+
+    def prepare(action,n,**files):
+        state=panel("state")
+        data=dict(revision=state["revision"],version=n,scope=[state["experiments"],state["archived"]],
+                  files={k:base64.b64encode(v.encode()).decode() for k,v in files.items()})
+        return panel("prepare",action=action,content=json.dumps(data))
+
+    def read():
+        return api.call("mainline_read",scope)
+
+    first,second=conn.ROOT,base/"second"
+    second.mkdir()
+    panel("confirm",**prepare("publish",1,**{"mainline.md":"# First","baseline.md":"Reference"}))
+    conn.ROOT=second
+    assert not panel("state")["allowed"] and read()["version"]==1
+    key=panel("device")["device"]
+    reject(lambda:prepare("revise",1,**{"mainline.md":"# Unapproved"}))
+    conn.ROOT=first
+    grant=dict(revision=read()["revision"],version=1,target=key)
+    panel("confirm",**panel("prepare",action="approve",content=json.dumps(grant)))
+    doc=read()
+    draft=dict(scope,revision=doc["revision"],path="mainline.md",content="# Revised")
+    assert api.call("mainline_propose",draft)["status"]=="pending_user_review"
+    assert panel("draft",revision=doc["revision"])["draft"]["content"]=="# Revised"
+    assert panel("state")["draft"]
+    token=prepare("revise",1,**{"mainline.md":"# Revised"})
+    assert read()==doc
+    conn.ROOT=second
+    assert not panel("state")["draft"]
+    stale=prepare("revise",1,**{"mainline.md":"# Other"})
+    conn.ROOT=first
+    panel("confirm",**token)
+    reject(lambda:panel("confirm",**token))
+    reject(lambda:api.call("mainline_propose",draft))
+    assert not panel("state")["draft"]
+    assert not publication._draft(scope,doc["revision"])
+    conn.ROOT=second
+    reject(lambda:panel("confirm",**stale))
+    assert read()["documents"]["mainline.md"]=="# Revised"
+    updated,context=bindings.theory_context(api,scope,scope,"@mainline-1")
+    assert updated and "# Revised" in context
+    assert not Path("core").exists()
+    assert panel("state")["experiments"]==["trial"]
+    before=read()
+    token=prepare("revise",1,**{"mainline.md":"# Lost"})
+    real=os.replace
+    def fail_index(src,dst):
+        if Path(dst).name=="index.json":
+            raise OSError("Simulated failure")
+        real(src,dst)
+    with patch.object(os,"replace",fail_index):
+        reject(lambda:panel("confirm",**token))
+    assert before==read()
+    panel("confirm",**prepare("revise",1,**{"baseline.md":"Edited"}))
+    frozen=read()["documents"]
+    panel("confirm",**prepare("publish",2,**{"mainline.md":"# Second","baseline.md":"Two","evolution.md":"Change"}))
+    reject(lambda:prepare("revise",1,**{"mainline.md":"# Invalid"}))
+    reject(lambda:host["_apply"](host["lineage"](),dict(action="revise",version=1,files={"mainline.md":"QQ=="})))
+    panel("confirm",**prepare("revise",2,**{"evolution.md":"Details"}))
+    conn.ROOT=first
+    assert read()["documents"]["evolution.md"]=="Details"
+    assert api.remote("explore_documents",dict(scope,version="1"))["documents"]==frozen
+    assert not Path("core").exists()
+    assert panel("state")["versions"][0]["experiments"]==["trial"]
+    print("PASS signed mainline edits, shared reads, local drafts, stale writes, rollback and frozen history")
+
+
+if __name__=="__main__":
+    cwd=Path.cwd()
+    with tempfile.TemporaryDirectory() as tmp:
+        try:
+            verify(Path(tmp).resolve())
+        finally:
+            os.chdir(cwd)

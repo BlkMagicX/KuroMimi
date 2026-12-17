@@ -21,6 +21,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 -B tests/layout.py
+          python3 -B tests/mainline.py
           python3 -B release.py
           version=$(python3 -B -c 'import release; print(release.VERSION)')
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]

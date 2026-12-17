@@ -22,8 +22,6 @@ PLUGIN_ROOT = Path(__file__).resolve().parent.parent
 if str(PLUGIN_ROOT) not in sys.path:
     sys.path.insert(0, str(PLUGIN_ROOT))
 
-from core import chats
-
 
 def _is_protected_path(raw: str) -> bool:
     if not isinstance(raw, str) or not raw:
@@ -43,6 +41,9 @@ def handle(payload: dict) -> dict:
 
     if os.environ.get("KUROMIMI_ANALYSIS_ONLY") == "1":
         return {"decision":"deny", "reason":"Independent read-only classification"} if event=="PreToolUse" else {}
+
+    from core import chats
+
     if event in ("SessionStart", "PreInvocation"):
         if not conv_id:
             return {}
@@ -72,20 +73,27 @@ def handle(payload: dict) -> dict:
                 if _is_protected_path(args.get(key, "")):
                     return {
                         "decision": "deny",
-                        "reason": "core/mainline.md 和 .explore/ 受 KuroMimi 保护，只能通过探索页发布修改。",
+                        "reason": "主线只由探索页管理，不能直接写入或在 core 中创建副本。",
                     }
-        return {}
+        # Desktop requires an explicit decision even when the CLI accepts {}.
+        return {"decision": "allow"}
 
     return {}
 
 
 def main() -> None:
+    payload = {}
     try:
-        raw = sys.stdin.read()
-        payload = json.loads(raw) if raw.strip() else {}
-        result = handle(payload if isinstance(payload, dict) else {})
-    except Exception:
-        result = {}
+        payload = json.load(sys.stdin)
+        if not isinstance(payload, dict):
+            raise ValueError("Invalid event")
+        result = handle(payload)
+    except Exception as exc:
+        # Never echo hook inputs, paths, commands or chat content.
+        if isinstance(payload, dict) and payload.get("hookEventName") in ("SessionStart", "PreInvocation"):
+            result = {}
+        else:
+            result = {"decision": "deny", "reason": f"KuroMimi 无法检查工具权限（{type(exc).__name__}），请检查插件安装和对话索引。"}
     sys.stdout.write(json.dumps(result, ensure_ascii=False) + "\n")
     sys.stdout.flush()
 

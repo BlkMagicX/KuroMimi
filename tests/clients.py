@@ -1,10 +1,52 @@
 """Check the installed app interface and proposal boundary without a login."""
+from contextlib import closing
 import json
 import os
 from pathlib import Path
+import shlex
+import subprocess
 import sys
 import tempfile
 import time
+
+
+def check_agy_hooks(chats):
+    plugin = Path("plugins/kuromimi")
+    hooks = json.loads((plugin/"hooks.json").read_bytes())["kuromimi-guard"]
+    with closing(chats.database()) as db, db:
+        for thread, experiment in (("regular", "trial"), ("theory", "@mainline-1")):
+            db.execute("INSERT INTO chats VALUES (?,?,?,?,?,?,?,?)",
+                       ("example", "/demo", experiment, "note:test", thread, thread, "system", "ready"))
+        chats.queue_injection(db, "regular", "context", "sample")
+
+    def call(event, thread="regular", analysis=False, **extra):
+        entry = hooks[event][0]
+        if event == "PreToolUse":
+            assert entry["matcher"] == "*"
+            entry = entry["hooks"][0]
+        cmd = shlex.split(entry["command"])
+        assert cmd[0] == "python3"
+        payload = dict(hookEventName=event, conversationId=thread, **extra)
+        env = dict(os.environ, KUROMIMI_ANALYSIS_ONLY="1" if analysis else "0")
+        return json.loads(subprocess.check_output([sys.executable, *cmd[1:]], cwd=plugin,
+                          input=json.dumps(payload).encode(), env=env, timeout=entry["timeout"]))
+
+    assert call("SessionStart") == {"injectSteps":[{"systemMessage":{"systemMessage":"sample"}}]}
+    assert call("PreInvocation", invocationNum=0) == {}
+    for tool in ("read_file", "run_command", "update_focus", "write_file"):
+        tool_call = dict(name=tool, args={"Path":"README.md"})
+        for thread in ("regular", "unbound"):
+            assert call("PreToolUse", thread, toolCall=tool_call) == {"decision":"allow"}
+        for response in (call("PreToolUse", "theory", toolCall=tool_call),
+                         call("PreToolUse", analysis=True, toolCall=tool_call)):
+            assert response["decision"] == "deny" and response["reason"]
+    for args in ({"Path":"/demo/core/mainline.md"}, {"TargetFile":r"C:\demo\.explore\v1.md"}):
+        response = call("PreToolUse", toolCall=dict(name="edit_file", args=args))
+        assert response["decision"] == "deny" and response["reason"]
+    malformed = call("PreToolUse", toolCall=dict(name="write_file", args="private content"))
+    assert malformed["decision"] == "deny" and malformed["reason"] and "private" not in malformed["reason"]
+    print("PASS Antigravity explicit hook decisions, protected paths and one-time context")
+
 
 sys.path.insert(0, str(Path.cwd()/"plugins/kuromimi"))
 with tempfile.TemporaryDirectory() as tmp:
@@ -26,6 +68,8 @@ with tempfile.TemporaryDirectory() as tmp:
     assert organize.pins("example","/demo")=={"experiment":[],"chat":[]}
     assert (home/"conversations"/occam.CLIENT.lower()/"chats.sqlite3").exists()
     assert len(list((home/"conversations").glob("*/chats.sqlite3")))==1
+    if occam.AGY:
+        check_agy_hooks(chats)
     scope=dict(server="example",workspace="/demo",id="demo")
     counter=[]
     commits=[]

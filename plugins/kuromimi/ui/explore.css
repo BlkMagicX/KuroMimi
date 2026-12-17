@@ -70,3 +70,11 @@
   .toolbar .accent svg{display:none}
   .reader-bar button{gap:3px}
 }
+.revision textarea,.revision pre{box-sizing:border-box;width:100%;padding:10px;border:1px solid var(--rule);border-radius:var(--radius);background:transparent;color:inherit;font:13px/1.6 var(--font-mono,monospace);white-space:pre-wrap;overflow-wrap:anywhere}
+.revision textarea{height:32dvh;resize:vertical;margin:8px 0}
+.revision pre{max-height:20dvh;overflow:auto}
+.revision summary{font-size:13px;color:var(--sub);cursor:pointer}
+.revision input{min-width:0;flex:1}
+.revision button{flex:none}
+.revision button[aria-busy=true]{opacity:.55}
+.revision .error:empty{display:none}

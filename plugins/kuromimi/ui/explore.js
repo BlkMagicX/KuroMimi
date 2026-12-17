@@ -47,8 +47,9 @@ async function exploreView(reuse=false){
   };
   return pageRead('Explore',load,({data,local})=>{
     state.pins=local.pins;
+    const follow=state.history&&state.line===state.history.versions.length;
     state.history=data;
-    state.line=data.versions[state.line-1]?state.line:data.versions.length;
+    state.line=!follow&&data.versions[state.line-1]?state.line:data.versions.length;
     return showLine(state.line,'mainline.md',local.chats)
   },reuse&&nativeFiles)
 }
@@ -57,13 +58,15 @@ async function showLine(n,path='mainline.md',chats=visibleChats?.chats||[],fallb
   const data=state.history,versions=data.versions,head=versions.length,v=versions[n-1];
   const isHead=n===head;
   const native=nativeFiles&&!fallback;
-  const base64=!native&&(n||data.existing)?await readDoc(n,path):'';
+  const base64=!native&&n?await readDoc(n,path):'';
   async function documentClick(version,key){
     if(!native)return showLine(version,key);
     if(version!==state.line)await showLine(version);
     if(!await openNative({version:String(version),path:key}))return showLine(version,key,chats,true)
   }
   state.line=n;
+  state.linePath=path;
+  state.lineFallback=fallback;
   const root=node('div',null,'exploration'),rail=node('div',null,'lineage'),main=node('div',null,'line-doc');
   const tools=barOf();
   const label=node('strong',n?'主线 '+n+(isHead?'':' · 只读'):'主线','reader-name');
@@ -75,10 +78,17 @@ async function showLine(n,path='mainline.md',chats=visibleChats?.chats||[],fallb
   },false,'overview'));
   if(isHead&&data.allowed){
     const backfill=n===1&&!v.baseline;
-    const next=btn(!n?'建立首版':backfill?'补齐基线':'演进',async()=>publicationForm(backfill?'baseline':'publish',!n&&data.existing?(base64||await readDoc(0,'mainline.md')):null),false,'plus');
+    const next=btn(!n?'建立首版':backfill?'补齐基线':'演进',async()=>publicationForm(backfill?'baseline':'publish'),false,'plus');
+    if(n&&data.draft)tools.append(btn('核对修改',()=>editLine(),true));
     tools.append(next)
   }
   if(head)tools.append(moreButton('主线设置',entry=>{
+    if(isHead&&data.allowed){
+      for(const [file,label] of [['mainline.md','修改总纲'],['baseline.md','修改基线'],['evolution.md','修改变化说明']]){
+        if(file==='baseline.md'&&!v.baseline||file==='evolution.md'&&n===1)continue;
+        entry(label,'pencil',()=>editLine(file))
+      }
+    }
     entry('刷新','sync',()=>show('Explore'));
     entry('本机发布公钥','file',showDevice);
     if(data.allowed)entry('授权其他设备','plus',approveDevice)
@@ -105,7 +115,6 @@ async function showLine(n,path='mainline.md',chats=visibleChats?.chats||[],fallb
   if(active&&rail.scrollWidth>rail.clientWidth)rail.scrollLeft=active.offsetLeft-rail.offsetLeft-10;
   if(!head){
     visibleChats=null;
-    if(data.existing&&native)main.append(barOf(btn('查看总纲',()=>documentClick(0,'mainline.md'),false,'file')));
   }else{
     const tabs=barOf();
     for(const [key,title] of [['mainline.md','总纲'],['evolution.md','变化'],['baseline.md','基线']]){
@@ -157,6 +166,80 @@ async function comparePapers(n,body){
   }
   body.append(area);
 }
+// Read from the registered host on activation, independently of output sync.
+let refreshingLine=false,lastLineCheck=0;
+async function refreshLine(){
+  const current=state,previous=state.history,epoch=pageEpoch;
+  const idle=()=>current===state&&epoch===pageEpoch&&previous===state.history&&
+    !locked&&!document.hidden&&!owner&&!switcher.open&&document.querySelector('nav [data-page="Explore"].active')&&
+    !document.querySelector('dialog[open],.exp-actions:popover-open');
+  if(!previous||!idle()||refreshingLine||Date.now()-lastLineCheck<1200)return;
+  refreshingLine=true;lastLineCheck=Date.now();
+  try{
+    const data=await lineCall('state');
+    if(!idle()||(data.revision===previous.revision&&data.draft===previous.draft&&data.allowed===previous.allowed))return;
+    const follow=state.line===previous.versions.length;
+    invalidatePages();state.history=data;
+    await showLine(follow?data.versions.length:state.line,follow&&previous.versions.length!==data.versions.length?'mainline.md':state.linePath,
+      visibleChats?.chats||[],state.lineFallback)
+  }catch(e){if(idle())info('主线刷新失败。'+e.message,true)}
+  finally{refreshingLine=false}
+}
+window.addEventListener('focus',refreshLine);
+document.addEventListener('visibilitychange',refreshLine);
+setInterval(refreshLine,30000);
+
+async function editLine(path){
+  const data=state.history,version=data.versions.length,revision=data.revision;
+  const draft=path?null:(await lineCall('draft',{revision})).draft;
+  if(!path&&(!draft||draft.ticket!==data.draft))throw Error('草稿已变化，请刷新。');
+  path=path||draft.path;
+  const original=decodeDoc(await readDoc(version,path)).replace(/\r\n?/g,"\n");
+  const form=node('form',null,'publication revision'),editor=node('textarea');
+  editor.setAttribute('aria-label',path);editor.spellcheck=false;
+  editor.value=draft?.content??original;
+  const before=node('details'),source=node('pre',original);
+  before.append(node('summary','查看原文'),source);
+  const prompt=input('告诉本机 Agent 如何修改'),generate=node('button','生成修改');
+  const error=node('p',null,'error'),cancel=node('button','取消'),ok=node('button','继续','accent');
+  const discard=node('button','丢弃草稿');
+  for(const b of [generate,cancel,discard])b.type='button';
+  const update=()=>{ok.disabled=!editor.value.trim()||editor.value===original;generate.disabled=!prompt.value.trim()};
+  cancel.onclick=()=>form.closest('dialog').close();
+  discard.onclick=async()=>{
+    if(!await ask('丢弃这份本地草稿？','服务器上的主线不变。'))return;
+    try{
+      await lineCall('discard',{revision,ticket:draft.ticket});
+      form.closest('dialog').close('discard')
+    }catch(e){error.textContent=e.message}
+  };
+  generate.onclick=async()=>{
+    generate.disabled=ok.disabled=discard.disabled=true;editor.readOnly=prompt.readOnly=true;
+    error.textContent='';generate.setAttribute('aria-busy','true');
+    try{
+      const result=await lineCall('suggest',{revision,path,instruction:prompt.value,content:editor.value});
+      editor.value=result.content;before.open=true
+    }catch(e){error.textContent=e.message}
+    finally{
+      editor.readOnly=prompt.readOnly=discard.disabled=false;
+      generate.removeAttribute('aria-busy');update()
+    }
+  };
+  editor.oninput=prompt.oninput=update;
+  prompt.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing){e.preventDefault();generate.click()}};
+  form.onsubmit=e=>{e.preventDefault();if(!ok.disabled)form.closest('dialog').close('ok')};
+  form.append(node('h3','主线 '+version+' · '+path),before,editor,row(prompt,generate),error,draft?row(discard,cancel,ok):row(cancel,ok));
+  update();
+  while(await showForm(form,'修改当前主线')){
+    const value=await encodeUpload(new Blob([editor.value],{type:'text/markdown'}));
+    try{
+      if(!await commitLine('revise',{version,files:{[path]:value}},'确认修改主线 '+version+'？',
+          path+' 将写入服务器，授权成员可见。版本号和实验归属不变。'))continue;
+    }catch(e){error.textContent=e.message;continue}
+    return show('Explore')
+  }
+  if(draft)await show('Explore')
+}
 async function commitLine(action,fields,title,detail){
   const data=state.history;
   const payload={revision:data.revision,scope:[data.experiments,data.archived],...fields};
@@ -179,13 +262,12 @@ function encodeUpload(file){
     r.readAsDataURL(file)
   })
 }
-async function publicationForm(action,adopt){
+async function publicationForm(action){
   const head=state.history.versions.length,fill=action==='baseline',version=fill?1:head+1;
   const title=fill?'补齐首版基线':'发布主线 '+version;
   const slots=fill?['baseline.md']:Object.keys(docHints).filter(name=>head||name!=='evolution.md');
   const required=slots.filter(name=>head||name==='mainline.md');
   const files=new Map(),reviewed=new Set();
-  if(adopt)files.set('mainline.md',{data:adopt,existing:true});
   const form=node('form',null,'publication'),list=node('div',null,'publication-files');
   const error=node('p',null,'error'),preview=node('div',null,'preview-body');
   const picker=node('input'),ok=node('button','继续','accent'),cancel=node('button','取消');
@@ -225,7 +307,6 @@ async function publicationForm(action,adopt){
       const label=node('button',null,'publication-file');
       label.type='button';
       label.append(icon('file'),node('span',name));
-      if(item?.existing)label.append(node('small','现有'));
       if(!item){
         label.classList.add('empty');
         label.append(node('small',required.includes(name)?'必填':'可选'));
@@ -250,7 +331,7 @@ async function publicationForm(action,adopt){
         check.onclick=()=>{if(reviewed.has(name))reviewed.delete(name);else reviewed.add(name);mark();update()};
         mark();line.append(check)
       }
-      if(item&&!item.existing){
+      if(item){
         const remove=toolButton('移除 '+name,'close',()=>{
           files.delete(name);reviewed.delete(name);error.textContent='';draw();plus.focus()
         });
@@ -270,7 +351,6 @@ async function publicationForm(action,adopt){
         const key=file.name.toLowerCase();
         const name=Object.hasOwn(docHints,key)?key:target||file.name;
         const id=name.toLowerCase();
-        if(files.get(name)?.existing)throw Error('已有总纲不能在接入时替换。');
         if(names.has(id)||[...files.keys()].some(k=>k.toLowerCase()===id&&!slots.includes(k)))throw Error('文件名重复，'+name);
         if(Object.hasOwn(docHints,name)&&!slots.includes(name))throw Error('当前版本不需要 '+name);
         names.add(id);
@@ -290,17 +370,17 @@ async function publicationForm(action,adopt){
   };
   form.onsubmit=e=>{e.preventDefault();if(!ok.disabled)form.closest('dialog').close('ok')};
   draw();
-  const detail=fill?'基线只能补充一次。':head?
-    '当前实验将转为只读，保留全部结果。将保存共享代码与配置快照，并替换当前总纲。此操作无法撤销。':
-    '现有实验将归入首版，并授权本机发布。发布后无法覆盖总纲。';
+  const detail=fill?'补齐后仍可确认修改。':head?
+    '当前主线和实验将冻结，保留全部结果及共享代码与配置快照。此操作无法撤销。':
+    '现有实验将归入首版，并授权本机。演进到下一版时冻结本版。';
   while(await showForm(form,title)){
     const selected=Object.create(null);
     try{
       for(const [name,item] of files){
-        if(!item.existing)selected[name]=item.data||await encodeUpload(item.file)
+        selected[name]=item.data||await encodeUpload(item.file)
       }
     }catch{error.textContent='无法读取文件，请重新添加。';continue}
-    if(!await commitLine(action,{version,files:selected,adopt},title+'？',detail))continue;
+    if(!await commitLine(action,{version,files:selected},title+'？',detail))continue;
     state.line=version;state.filterVersion=0;
     if(head&&!fill){selectExperiment('');checks.delete(state)}
     return show('Explore')

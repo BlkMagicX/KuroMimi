@@ -17,7 +17,6 @@ import secrets
 import datetime
 
 HISTORY = Path(".explore")
-OUTLINE = Path("core/mainline.md")
 REQUIRED_DOCS = ("mainline.md", "baseline.md", "evolution.md")
 SOURCE_SUFFIXES = set(".py .pyi .r .m .jl .sh .bash .ps1 .c .cc .cpp .h .hpp .cu .cuh .rs .go .java .js .ts .lua .scala .ipynb".split())
 CONFIG_SUFFIXES = set(".toml .yaml .yml .ini .cfg .json .txt .conf .xml".split())
@@ -54,11 +53,8 @@ def _overview(data):
         raise ValueError("实验名与其他实验或归档重复，请核对。")
     if versions:
         versions = [*versions[:-1], dict(versions[-1], experiments=active, archived=archived)]
-    present = OUTLINE.exists()
-    if present:
-        _document(_physical(OUTLINE).read_bytes())
     return dict(versions=versions, revision=data["revision"], devices=data["devices"],
-                existing=present, experiments=active, archived=archived)
+                experiments=active, archived=archived)
 
 
 def _version(data, number):
@@ -79,8 +75,6 @@ def _evidence(data, number, extensions):
 
 
 def _read_version(data, number, name, extensions):
-    if not number and not data["versions"] and name=="mainline.md":
-        return OUTLINE
     v = _version(data, number)
     root = HISTORY / str(number)
     if name in REQUIRED_DOCS:
@@ -118,7 +112,7 @@ def _snapshot(source, dest, config=False):
     for p in source.rglob("*"):
         rel = p.relative_to(source)
         if (any(k.startswith(".") or k in {"__pycache__","node_modules","venv","raw","models","outputs","data"}
-                for k in rel.parts) or p==OUTLINE or p.is_symlink() or not p.is_file()):
+                for k in rel.parts) or p.is_symlink() or not p.is_file()):
             continue
         if p.suffix.lower() not in SOURCE_SUFFIXES | (CONFIG_SUFFIXES if config else set()):
             continue
@@ -159,14 +153,10 @@ def _publish(data, payload, stage, moves):
     files = payload["files"]
     versions = data["versions"]
     n = len(versions)+1
-    _folder(OUTLINE.parent, optional=n==1)
     if payload["version"]!=n:
         raise ValueError("只能从最新版本继续。")
     if n>1 and not versions[-1]["baseline"]:
         raise ValueError("请先补齐首版基线。")
-    existing = _physical(OUTLINE).read_bytes() if OUTLINE.exists() else None
-    if OUTLINE.is_symlink():
-        raise ValueError("总纲不能使用符号链接。")
     doc = stage/"edition"
     doc.mkdir()
     attachments = []
@@ -184,18 +174,12 @@ def _publish(data, payload, stage, moves):
             target=doc/"attachments"/name
         with target.open("xb") as f:
             f.write(raw)
-    if n==1 and existing is None and payload.get("adopt"):
-        raise ValueError("现有总纲已变化，请重新阅读。")
-    if n==1 and existing is not None:
-        if "mainline.md" in files or payload.get("adopt")!=base64.b64encode(existing).decode():
-            raise ValueError("现有总纲已变化，请重新阅读。")
-        (doc/"mainline.md").write_bytes(existing)
     if n==1 and "evolution.md" in files:
         raise ValueError("首版没有上个版本。")
     if not (doc/"mainline.md").exists() or (n>1 and not set(REQUIRED_DOCS)<=set(files)):
         raise ValueError("请补齐发布文档。")
     text = _document((doc/"mainline.md").read_bytes())
-    if n>1 and text.strip()==_document(existing).strip():
+    if n>1 and text.strip()==_document(_physical(HISTORY/str(n-1)/"mainline.md").read_bytes()).strip():
         raise ValueError("新版本的总纲需有实质变化。")
     current=_overview(data)
     if [current["experiments"],current["archived"]]!=payload["scope"]:
@@ -216,10 +200,32 @@ def _publish(data, payload, stage, moves):
     versions.append(dict(version=n,date=datetime.date.today().isoformat(),
         title=next((l.lstrip("# ").strip()[:120] for l in text.splitlines() if l.startswith("# ")),""),
         baseline="baseline.md" in files,attachments=attachments))
-    if n>1 or existing is None:
-        (stage/"next.md").write_bytes((doc/"mainline.md").read_bytes())
-        if existing is not None:
-            (stage/"previous.md").write_bytes(existing)
+
+
+def _revise(data, payload, stage):
+    """Stage one signed document change without advancing the edition."""
+    number = payload["version"]
+    v = _version(data, number)
+    files = payload["files"]
+    if number != len(data["versions"]) or len(files) != 1:
+        raise ValueError("只能修改当前主线的一份文档。")
+    name, encoded = next(iter(files.items()))
+    if name not in REQUIRED_DOCS or (name == "evolution.md" and number == 1):
+        raise ValueError("当前版本没有这份文档。")
+    raw = base64.b64decode(encoded, validate=True)
+    text = _document(raw)
+    if len(raw) > 24*1024*1024:
+        raise ValueError("主线文档不能超过 24 MiB。")
+    target = HISTORY / str(number) / name
+    previous = _physical(target).read_bytes()
+    if previous == raw:
+        raise ValueError("文档没有变化。")
+    if name == "mainline.md":
+        v["title"] = next((s[2:].strip()[:120] for s in text.splitlines() if s.startswith("# ")), "")
+    (stage/"saved.md").write_bytes(previous)
+    (stage/"revision.md").write_bytes(raw)
+    v["updated"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    return target
 
 
 def _apply(data, p):
@@ -231,7 +237,10 @@ def _apply(data, p):
     with tempfile.TemporaryDirectory(prefix=".pending-",dir=Path.cwd() if initial else HISTORY) as tmp:
         stage=Path(tmp)
         moves=[]
-        if action=="publish":
+        revision_target = None
+        if action=="revise":
+            revision_target = _revise(data,p,stage)
+        elif action=="publish":
             _publish(data,p,stage,moves)
         elif action=="baseline":
             if len(data["versions"])!=1 or data["versions"][0]["baseline"] or set(p["files"])!={"baseline.md"}:
@@ -240,7 +249,7 @@ def _apply(data, p):
             _document(raw)
             (stage/"baseline.md").write_bytes(raw)
             moves.append((stage/"baseline.md",HISTORY/"1/baseline.md"))
-            data["versions"][0]["baseline"]=True
+            data["versions"][0].update(baseline=True,updated=datetime.datetime.now(datetime.timezone.utc).isoformat())
         elif action=="approve":
             if not re.fullmatch(r"ssh-ed25519 [A-Za-z0-9+/]{68}",p["target"]) or p["target"] in data["devices"]:
                 raise ValueError("设备公钥无效或已授权。")
@@ -252,49 +261,52 @@ def _apply(data, p):
         data["revision"]=secrets.token_hex(16)
         index=stage/"index.json"
         index.write_text(json.dumps(data,ensure_ascii=False,indent=2),encoding="utf-8")
-        replaced=False
-        new_core=False
+        revised=False
         if initial:
             HISTORY.mkdir()
         try:
-            if initial and not OUTLINE.parent.exists():
-                OUTLINE.parent.mkdir()
-                new_core=True
             for src,dst in moves:
                 _move(src,dst)
                 moved.append((src,dst))
-            if (stage/"next.md").exists():
-                if (stage/"previous.md").exists():
-                    if OUTLINE.read_bytes()!=(stage/"previous.md").read_bytes():
-                        raise ValueError("总纲已变化。")
-                    os.replace(stage/"next.md",OUTLINE)
-                else:
-                    _move(stage/"next.md",OUTLINE)
-                replaced=True
+            if revision_target:
+                if _physical(revision_target).read_bytes() != (stage/"saved.md").read_bytes():
+                    raise ValueError("原文已变化，请重新核对。")
+                shutil.copymode(revision_target,stage/"revision.md")
+                os.replace(stage/"revision.md", revision_target)
+                revised=True
+            if not initial:
+                shutil.copymode(HISTORY/"index.json",index)
             os.replace(index,HISTORY/"index.json")
         except Exception:
-            if replaced:
-                if (stage/"previous.md").exists():
-                    os.replace(stage/"previous.md",OUTLINE)
-                else:
-                    OUTLINE.unlink()
+            if revised:
+                shutil.copymode(revision_target,stage/"saved.md")
+                os.replace(stage/"saved.md",revision_target)
             for src,dst in reversed(moved):
                 _move(dst,src)
             if initial:
                 HISTORY.rmdir()
-            if new_core:
-                OUTLINE.parent.rmdir()
             raise
     return {"version":len(data["versions"])}
 
 
 def explore(action,args,extensions):
+    # Different SSH users have distinct registries. Serialize on the shared project too.
     fd=os.open(REGISTRY.parent,os.O_RDONLY)
+    project_fd=None
     try:
+        project_fd=os.open(".",os.O_RDONLY)
         fcntl.flock(fd,fcntl.LOCK_EX if action=="explore_apply" else fcntl.LOCK_SH)
+        fcntl.flock(project_fd,fcntl.LOCK_EX if action=="explore_apply" else fcntl.LOCK_SH)
         if registration()!=args["id"] or str(Path.cwd())!=args["workspace"]:
             raise ValueError("请重新选择已注册工作区。")
         data=lineage()
+        if action=="explore_documents":
+            n=int(args.get("version") or len(data["versions"]))
+            v=_version(data,n)
+            names=["mainline.md"]+(["baseline.md"] if v["baseline"] else [])+(["evolution.md"] if n>1 else [])
+            docs={k:_document(_physical(HISTORY/str(n)/k).read_bytes()) for k in names}
+            return dict(version=n, revision=data["revision"], current=n==len(data["versions"]),
+                        updated=v.get("updated",""), documents=docs)
         if action=="explore_state":
             return _overview(data)
         if action=="explore_apply":
@@ -310,4 +322,6 @@ def explore(action,args,extensions):
             return dict(data=base64.b64encode(file.read_bytes()).decode())
         raise ValueError("未知的主线操作。")
     finally:
+        if project_fd is not None:
+            os.close(project_fd)
         os.close(fd)

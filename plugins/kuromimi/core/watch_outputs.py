@@ -83,11 +83,9 @@ def lineage():
             reserved.update(n.casefold() for n in names)
         if v["version"] != i or (root / str(i)).is_symlink():
             raise ValueError("主线版本异常。")
-    current = Path("core/mainline.md")
-    snapshot = root / str(len(versions)) / "mainline.md"
-    if (any(p.is_symlink() or not p.is_file() for p in (current,snapshot))
-            or current.parent.is_symlink() or current.read_bytes()!=snapshot.read_bytes()):
-        raise ValueError("当前总纲与发布版本不一致，请先核对。")
+    outline = root / str(len(versions)) / "mainline.md"
+    if outline.is_symlink() or not outline.is_file():
+        raise ValueError("当前主线缺少有效的 .explore 总纲。")
     return data
 
 

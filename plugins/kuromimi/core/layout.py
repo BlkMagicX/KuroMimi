@@ -80,7 +80,7 @@ def extend(root, args, quiet=False):
     if args.area in {"model", "features"} and not MODEL_ID.fullmatch(args.name):
         raise ValueError("use a model ID in <short-name>-M<number> form, for example llama-M1")
     if args.area == "method" and args.name.casefold() == "mainline.md":
-        raise ValueError("core/mainline.md is reserved for the user-uploaded mainline document")
+        raise ValueError("Mainline documents belong exclusively in Explore.")
     if args.module and args.area != "output":
         raise ValueError("--module applies only to output")
     if args.area in {"experiment", "output"}:
