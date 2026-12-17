@@ -1,11 +1,20 @@
-KuroMimi 2.4.0 brings the same experiment workflow to Codex and Antigravity on macOS and Windows.
+KuroMimi 2.4.1 lets a research team revise its current mainline without starting a new edition or moving experiments.
 
-- Open a workspace with one remote snapshot. Structure checks and server diagnostics run in the background.
-- Occam prepares the current experiment's missing output directories before managed writes and runs. Opening the panel does not alter the remote project.
-- In Experiments, expand suggestions or choose the structure check from an experiment menu. The signed-in native CLI reviews new eligible files independently. Only anonymous file categories and selected hints are passed to the model. This can use model quota. Unchanged items reuse cached decisions.
-- Review exact moves and confirm once. Uncertain files stay put. Reopen the structure check to undo the last batch per experiment from either client. Changes, conflicts or running tasks stop the operation.
-- Both clients share workspace data, experiment pins, preferences, preview files, review decisions and one sync job. Chat bindings, pins and citations stay separate.
-- The rabbit in the toolbar reflects SSH connectivity, active experiment tasks and file transfers. It respects reduced motion and pauses when the panel is hidden.
+### Edit the current mainline
+
+- In Explore, open the current edition’s menu to edit the outline, baseline or change notes. Write directly or ask your local Codex or Antigravity client to draft a revision. Review the text and confirm before the server changes.
+- In a development chat, ask the agent to propose an edit. The draft stays on your machine until you confirm it in Explore. A newer server revision blocks stale submissions.
+- Publishing the next edition freezes the previous edition and its experiment membership. Reopening a theory chat through Explore picks up revisions to its own edition.
+
+### Share one server copy
+
+Explore stores the documents in `.explore/<version>/` in each registered server workspace. Readers with workspace access see the same documents even when output sync is paused. Publishing requires an authorized device.
+
+Upgrade every client that uses the workspace. Earlier versions expect a matching `core/mainline.md`. KuroMimi now reads only the Explore copy and leaves any existing files in `core/` untouched. For an unversioned project, select your outline when publishing the first edition.
+
+### Antigravity fix
+
+The pre-tool hook now returns an explicit decision for ordinary tool calls. Read-only theory chats and independent analysis retain their restrictions.
 
 ### Install
 
