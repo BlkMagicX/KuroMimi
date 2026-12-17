@@ -1,66 +1,150 @@
 ![KuroMimi](docs/banner.png)
 
-# Keep the insight. Kick out the clutter.
+> **Keep the insight. Kick out the clutter.**
 
-KuroMimi brings a remote research project into **Codex** and **Antigravity**. Follow a question from its first derivation to a running experiment and the figure that answers it. The code runs on your server. The evidence stays within reach of the conversation.
+KuroMimi brings a remote research workflow into **Codex** and **Antigravity**. It organizes a project along one clear hierarchy:
+
+```text
+Workspace ──► Single Mainline ──► Mainline Versions ──► Experiments ──► Chats · Monitor · Sync
+```
+
+The mainline governs research direction, experiments govern execution, conversations carry research questions, Monitor reflects live runs, Sync delivers experimental evidence, and Occam and Cube unify structure and visual language across the entire project.
 
 [Get KuroMimi 2.4.0](https://github.com/BlkMagicX/KuroMimi/releases/tag/v2.4.0) · [Codex guide](plugins/kuromimi/skills/kuromimi/references/install.md) · [Antigravity guide](adapters/agy/plugins/kuromimi/skills/kuromimi/references/install.md)
 
+---
+
 ## Research First
 
-Imagine a forecasting study. A smaller model seems more accurate on rainy days. Is it learning weather patterns, or did the split leak future observations?
+Research stalls when hypotheses, terminal logs, stray scripts, and half-remembered plots compete for the same attention. KuroMimi separates thinking from running so you can stay on the scientific question.
 
-Start a **theory conversation** to derive what leakage would look like. Cite an existing result directly. Theory chats can reason about the supplied evidence but cannot run experiments. When a prediction is testable, open an experiment conversation to test it.
+Consider a fictional rainfall-forecasting study. A compact model appears to outperform a deeper baseline on storm days. Is it capturing real synoptic structure, or did a random split leak nearby timestamps?
+
+- **Start in a theory conversation** under the active mainline to work through the derivation, establish intuition, and cite published results from the current version. Theory chats reason over supplied documents and evidence only—they cannot run code or launch jobs.
+- **Move to an experiment conversation** once you have a testable prediction. Every code edit, live run, and generated figure stays tied to the experiment that tests it.
+
+---
 
 ## One Mainline
 
-Explore keeps one active line of inquiry. Read an earlier version without changing the working version. Publishing a revision is a deliberate, signed action. Each experiment remains attached to the version that motivated it.
+**Explore** maintains a single active line of inquiry for each workspace. Every mainline version bundles its research thesis (`mainline.md`), experimental conditions (`baseline.md`), attachments, theory conversations, and attached experiments. Revisions are connected linearly by `evolution.md`.
 
 | Version | Question in `mainline.md` | Change in `evolution.md` | Conditions in `baseline.md` |
 | --- | --- | --- | --- |
-| 1 | Does model size affect forecast error? | Initial hypothesis | Fixed data and forecast horizon |
-| 2 | Does the advantage survive a time split? | Prevent overlap between train and test | Same models, chronological split |
+| V1 (Frozen) | Does model capacity reduce rainfall forecast error? | Initial hypothesis | Fixed station set, random split |
+| V2 (Frozen) | Does the gain survive a chronological split? | Remove train–test temporal overlap | Same models, strict time split |
+| V3 (Active) | Does a storm-weighted loss improve peak-event skill? | Shift from uniform MSE to tail-weighted loss | Chronological split, storm-day evaluation |
+
+You can read any earlier mainline version at any time without disturbing active work. Publishing a new mainline version is a deliberate, user-confirmed step:
+
+- **The previous version freezes in place.** Its original code, full outputs (including `raw/`), and conversation ownership remain intact, while further execution is blocked and it exits live monitoring and automatic sync.
+- **The new version becomes the sole active mainline.** New experiments can optionally inherit code from a prior experiment while starting with fresh conversations, a dedicated `tmux` session, and an empty output tree.
+
+Mainline versioning and experiment archiving serve two distinct purposes:
+
+| Behavior | Mainline Versioning (Freeze) | Experiment Archiving |
+| --- | --- | --- |
+| Experiment code | Preserved | Preserved |
+| `raw/` outputs | Preserved on server | Permanently discarded |
+| `fig/`, `tab/`, `report/` | Preserved | Preserved |
+| Storage location | Original path | `.archive/<experiment>/` |
+| Continue work | Inherit code into a new experiment | Restore archived experiment |
+| Monitor & auto-sync | Exited | Exited |
+
+---
 
 ## Everything Is an Experiment
 
-Select **time-split** once. The experiments, monitor and sync views follow that same folder. Give each conversation one question. Reuse evidence from a neighboring experiment when it helps.
+An experiment folder under `experiments/<name>/` is the atomic unit of execution. One folder unifies code, multiple focused conversations, a live terminal session, and structured outputs:
 
-| What you want to do | Where it lives |
-| --- | --- |
-| Inspect the split and change its implementation | `experiments/time-split/` |
-| Follow the running job | The read-only `time-split` tmux session |
-| Compare predictions against observations | `outputs/time-split/tab/` |
-| Inspect the error curve | `outputs/time-split/fig/` |
-| Read a requested write-up | `outputs/time-split/report/` |
+```text
+                experiments/time-split/
+                           │
+         ┌─────────────────┼─────────────────┐
+         │                 │                 │
+   Conversations        Monitor            Sync
+         │                 │                 │
+    ┌────┼────┐            │        outputs/time-split/
+    │    │    │            │                 │
+  Impl  Run  Plot   tmux: time-split    ┌────┼────┐
+                                       fig  tab  report
+```
 
-Archive an experiment to remove it from active work. **Archiving discards raw outputs.** You can restore its code, figures, tables and reports. Permanent deletion requires separate confirmation.
+Multiple conversations inside the same experiment share its code, `tmux` session, and output directory while keeping independent contexts—give each chat one concrete question. Switching experiments in the panel never alters the ownership of existing conversations, and you can still cite evidence from a neighboring experiment whenever needed.
+
+### How the Four Modules Stay Linked
+
+KuroMimi coordinates views across two selection levels:
+
+- **Mainline version level:** Explore lets you browse any historical version independently; clicking a version's experiment count opens that version in Experiments. Experiments and Sync share the selected version filter, while Monitor always tracks the active mainline.
+- **Active experiment level:** Experiments, Monitor, and Sync share the selected experiment bidirectionally. Opening `time-split` in Experiments switches Monitor to `tmux: time-split` and Sync to `outputs/time-split/`; switching in Monitor or Sync updates the other two views in lockstep.
+
+From the Experiments panel you can create, rename, pin, reveal locally, archive, restore, or permanently delete experiments (with explicit confirmation for destructive actions).
+
+---
 
 ## Occam
 
-Opening a workspace inspects its structure. Missing folders are created when a managed write or run needs them. For misplaced results, the native agent reviews anonymous file hints in a separate request. Repeated findings reuse the decision. This can use model quota.
+Research repositories accumulate dead scripts, temporary dumps, and unnamed plots faster than anyone cleans them up. **Occam** keeps project complexity bounded without getting in the way:
 
-Review the proposed moves together. Only confirmed moves run. Ambiguous files stay put. Either client can undo the most recent batch for an experiment while the files remain unchanged.
+- **Inspect first, scaffold on demand.** Opening a workspace only inspects its structure. Required directories (`experiments/<name>/`, `outputs/<name>/{raw,fig,tab,report}/`) are created when a managed write or run actually needs them.
+- **Reviewable cleanup proposals.** When misplaced outputs appear, the native agent reviews anonymized file hints in a separate request and proposes a structured organization plan. Repeated findings reuse prior decisions.
+- **User-confirmed and reversible.** Proposals never move files on their own. You review and confirm the plan in the Experiments panel, ambiguous files stay untouched, and the most recent batch for an experiment can be undone while files remain unchanged.
+
+---
 
 ## Cube
 
-[Cube Plot Style](plugins/kuromimi/skills/cube-plot-style/SKILL.md) keeps color and mark choices consistent across figures. Trajectories use depth 4, comparison lines use depth 3 and bars use depth 2. Scatter plots adapt to density. Keep semantic color pairs stable and export PDF by default.
+[Cube Plot Style](plugins/kuromimi/skills/cube-plot-style/SKILL.md) enforces one consistent visual language across every figure in a workspace—whether generated during an experiment or revised in a follow-up chat.
 
-![Cube palette with six color families and four depths](plugins/kuromimi/skills/cube-plot-style/references/palette.png)
+![Cube palette with six color families, four shades, neutrals, derived bar edges, and continuous scales](plugins/kuromimi/skills/cube-plot-style/references/palette.png)
+
+- **Structured color semantics:** Six categorical families across four shades, paired with neutral inks/frames, derived bar edges (75% fill), and continuous/density scales. Use **Shade 4** for trajectories, **Shade 3** for statistical lines, **Shade 2** for bars, and size-aware shades for scatter plots. Within a single family, pick shades `1, 3` for two ordered groups, `1, 3, 4` for three, and `1–4` for four.
+- **Minimal, publication-ready layout:** Draw only what the comparison needs. Place each legend once (a shared centered legend above multi-panel figures or one complete in-axis legend per panel) and target ~90% useful canvas coverage.
+- **Checked vector export:** Export vector PDF by default and verify rendered paint colors against the Cube palette before saving.
+
+---
 
 ## Remote by Design
 
-SSH connects your desktop to Linux or WSL. Code, environments, model weights and raw data stay on the host. Monitor GPU activity across the machine and inspect the selected experiment’s terminal without opening a monitoring port. The small rabbit in the toolbar signals connection, task and transfer activity.
+KuroMimi connects your desktop agent to a remote **Linux** or **Windows/WSL** host over standard SSH. Source code, Python environments, model weights, datasets, and heavy `raw/` artifacts stay on the server.
 
-Sync is opt-in. Once enabled, file changes bring published figures, tables and reports to the desktop. Pause it and keep browsing results on demand.
+- **Agentless SSH monitoring:** Monitor inspects global server GPU metrics (device info, VRAM usage, utilization, active compute processes) alongside read-only `tmux` terminal snapshots and run status for the active mainline's experiments—without deploying a monitoring daemon or opening any extra port.
+- **Selective, opt-in sync:** `raw/` never leaves the server. Only `fig/`, `tab/`, and `report/` sync to your desktop for fast local preview. Enable workspace-level automatic sync driven by remote file changes, run one-time incremental downloads, preview pending changes, configure local exclusion rules, or browse historical outputs read-only even when sync is paused.
+
+---
 
 ## One Workspace, Multiple Agents
 
-Both plugins share connections, workspace results, experiment pins, preferences and organization history under `~/kuromimi/`. Each keeps its own open view, conversations, chat pins and citations. You can read a derivation in one client while checking a run in the other.
+Use **Codex** and **Antigravity** on the same remote research project without duplicating state or tangling conversation histories:
+
+```text
+                      ~/kuromimi/
+                           │
+             ┌─────────────┴─────────────┐
+             │                           │
+           Codex                    Antigravity
+             │                           │
+   • Independent mainline chats   • Independent mainline chats
+   • Independent experiment chats • Independent experiment chats
+   • Independent browsing state   • Independent browsing state
+             │                           │
+             └─────────────┬─────────────┘
+                           │
+               Shared Workspace State
+     Mainline & versions · Experiments & pins · Remote tmux
+     Outputs · Sync state · Occam history · Cube standards
+```
+
+Work through a mathematical derivation in one client while watching a training run or inspecting synced figures in the other.
+
+---
 
 ## Get Started
 
-Download the [release](https://github.com/BlkMagicX/KuroMimi/releases/latest) for your desktop client and operating system. Extract the folder and run `Install-macOS.command` or `Install-Windows.cmd`. Reopen the client and choose KuroMimi. Add your SSH server in Settings, select a workspace and choose its environment. Register that workspace to use monitoring and sync.
-
-Open the plugin with `$kuromimi` in Codex or `/kuromimi` in Antigravity.
+1. Download the [latest release](https://github.com/BlkMagicX/KuroMimi/releases/latest) for your client (**Codex** or **Antigravity**) and operating system (**macOS** or **Windows**).
+2. Extract the archive and run `Install-macOS.command` on macOS or `Install-Windows.cmd` on Windows (or pass `--config` to `install.py` with a trusted team configuration).
+3. Reopen your desktop client and launch KuroMimi with `$kuromimi` in Codex or `/kuromimi` in Antigravity.
+4. Add your SSH server in **Settings**, choose a remote workspace and Python environment, and register the workspace when you are ready to enable monitoring and sync.
 
 [MIT license](LICENSE) · [Brand rights and third-party notices](NOTICE.md)
