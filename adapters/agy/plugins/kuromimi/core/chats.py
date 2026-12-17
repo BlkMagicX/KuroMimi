@@ -19,7 +19,7 @@ from pathlib import Path, PurePosixPath
 
 from . import server as conn, sync
 from .layout import component
-from .bindings import theory_context, remember_edition, needs_edition
+from .bindings import prepare_chat, theory_context, remember_edition, needs_edition
 from .bindings import theory_key, title, stored_keys, instructions, thread_context, workspace_folder
 
 AGY_DB_NAME = "chats.sqlite3"
@@ -454,21 +454,7 @@ def _manage(action, a, api):
         env = "只读" if theory else status["environment"]
         if not theory and env not in status["environments"]:
             raise ValueError("请先选择可用的解释器。")
-        if theory:
-            if not status.get("id"):
-                raise ValueError("请选择已注册工作区。")
-            updated, docs = theory_context(api, pin, status, exp)
-            existing = [exp]
-        else:
-            existing = api.call("list_experiments", pin)["experiments"]
-        if action == "add" and exp not in existing:
-            raise ValueError("找不到该实验，请刷新。")
-        if action == "new" and any(e.casefold() == exp.casefold() for e in existing):
-            raise ValueError("实验已存在，请展开该实验并新建对话。")
-        if action == "new" and status.get("id"):
-            archived = api.remote("archive_list", dict(pin, id=status["id"]))["archives"]
-            if any(n.casefold() == exp.casefold() for n in archived):
-                raise ValueError("同名实验已归档，请从归档列表恢复。")
+        updated, bootstrap = prepare_chat(api, pin, status, exp, action)
         project = project_for(server, workspace, status) if status.get("id") else None
     elif theory and action in ("open","restore","cite"):
         updated,docs=theory_context(api,pin,api.call("workspace_status",pin),exp)
@@ -497,14 +483,13 @@ def _manage(action, a, api):
             marker_text = instructions(scope, name, env)
             (folder / "AGENTS.md").write_text(marker_text, encoding="utf-8")
             context = thread_context(marker_text)
-            if theory:
-                context += docs
             if project:
                 context = context.replace(
                     "This local folder holds only the KuroMimi chat binding.",
                     "This project shares workspace rules. This chat has a fixed binding.",
                 )
 
+            context += bootstrap
             tags = ["kuromimi", "kuromimi-theory" if theory else "kuromimi-experiment"]
             conv_id = None
             service_created = False
@@ -590,6 +575,13 @@ def _manage(action, a, api):
             db.execute("UPDATE chats SET state='archived' WHERE binding=?", (binding,))
             db.commit()
             return dict(archived=True)
+        elif not tid and action in ("open", "restore") and service_available():
+            tags = ["kuromimi", "kuromimi-theory" if theory else "kuromimi-experiment"]
+            with client(conn.ROOT) as rpc:
+                ag_project_id = os.environ.get("ANTIGRAVITY_PROJECT_ID", "").strip() or None
+                conv = rpc.create_conversation(name, tags=tags, project_id=ag_project_id)
+                tid = conv["id"]
+            db.execute("UPDATE chats SET thread=?, state='ready' WHERE binding=?", (tid, binding))
 
         if action == "delete":
             if tid and service_available():
@@ -612,7 +604,14 @@ def _manage(action, a, api):
                 pass
             return dict(deleted=True)
 
-        db.execute("UPDATE chats SET state='ready' WHERE binding=?", (binding,))
+        db.execute("UPDATE chats SET state=? WHERE binding=?", ("ready" if tid else "pending", binding))
+        initial_context = None
+        if not tid:
+            init_row = db.execute(
+                "SELECT payload FROM chat_injections WHERE binding=? AND kind='init' ORDER BY id ASC LIMIT 1",
+                (binding,),
+            ).fetchone()
+            initial_context = init_row["payload"] if init_row else (thread_context(expected) + (docs if theory else ""))
         db.commit()
         context_text = thread_context(expected)
         return dict(
@@ -620,7 +619,9 @@ def _manage(action, a, api):
             binding=binding,
             conversationId=tid,
             opened=bool(tid),
+            serviceCreated=bool(tid),
             theory=theory,
             contextText=context_text,
+            initialContext=initial_context,
             agyCommand=f"agy --conversation {tid}" if tid else None,
         )

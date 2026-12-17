@@ -10,7 +10,7 @@ Workspace ──► Single Mainline ──► Mainline Versions ──► Experi
 
 The mainline governs research direction, experiments govern execution, conversations carry research questions, Monitor reflects live runs, Sync delivers experimental evidence, and Occam and Cube unify structure and visual language across the entire project.
 
-[Get KuroMimi 2.4.0](https://github.com/BlkMagicX/KuroMimi/releases/tag/v2.4.0) · [Codex guide](plugins/kuromimi/skills/kuromimi/references/install.md) · [Antigravity guide](adapters/agy/plugins/kuromimi/skills/kuromimi/references/install.md)
+[Get KuroMimi 2.4.2](https://github.com/BlkMagicX/KuroMimi/releases/tag/v2.4.2) · [Codex guide](plugins/kuromimi/skills/kuromimi/references/install.md) · [Antigravity guide](adapters/agy/plugins/kuromimi/skills/kuromimi/references/install.md)
 
 ---
 

@@ -1,20 +1,9 @@
-KuroMimi 2.4.1 lets a research team revise its current mainline without starting a new edition or moving experiments.
+KuroMimi 2.4.2 fixes reopening unbound Antigravity conversations created without live `ConversationService` credentials or from the full-page sidebar view.
 
-### Edit the current mainline
+### Antigravity unbound chat recovery
 
-- In Explore, open the current edition’s menu to edit the outline, baseline or change notes. Write directly or ask your local Codex or Antigravity client to draft a revision. Review the text and confirm before the server changes.
-- In a development chat, ask the agent to propose an edit. The draft stays on your machine until you confirm it in Explore. A newer server revision blocks stale submissions.
-- Publishing the next edition freezes the previous edition and its experiment membership. Reopening a theory chat through Explore picks up revisions to its own edition.
-
-### Share one server copy
-
-Explore stores the documents in `.explore/<version>/` in each registered server workspace. Readers with workspace access see the same documents even when output sync is paused. Publishing requires an authorized device.
-
-Upgrade every client that uses the workspace. Earlier versions expect a matching `core/mainline.md`. KuroMimi now reads only the Explore copy and leaves any existing files in `core/` untouched. For an unversioned project, select your outline when publishing the first edition.
-
-### Antigravity fix
-
-The pre-tool hook now returns an explicit decision for ordinary tool calls. Read-only theory chats and independent analysis retain their restrictions.
+- Reopening an unbound Antigravity chat (`thread = NULL`) now creates and binds the conversation automatically when `ConversationService` is available, or returns its full initial binding context so the conversation side-pane can create and bind it in one click via `sendMessage`.
+- In the full-page sidebar view (where host `sendMessage` is unavailable), clicking an unbound chat now keeps its `pending` state, explains how to bind it, and offers a one-click **Copy binding context** button instead of failing with a dead-end error.
 
 ### Install
 

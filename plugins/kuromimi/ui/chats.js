@@ -70,7 +70,7 @@ async function chatResult(result,scope,binding){
           return
         }
       }
-      info('已创建本地绑定「'+result.title+'」。');
+      info('「'+result.title+'」尚未绑定 Antigravity 会话。请在对话侧边栏打开 KuroMimi 自动创建，或复制绑定上下文粘贴到新对话。');
       const copyCtx=btn('复制绑定上下文',async()=>{
         const ok=await AgyHost.copyText(result.initialContext);
         info(ok?'已复制绑定上下文，可粘贴到新对话。':'复制失败，请手动查看本地 AGENTS.md。',!ok);
