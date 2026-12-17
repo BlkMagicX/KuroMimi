@@ -1,0 +1,398 @@
+"use strict";
+// Version selection changes only the reader. Execution always follows the head.
+const lineCall=(op,args={})=>call('explore_'+op,{id:state.id,...args});
+const from64=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
+const readDoc=async(n,path)=> (await lineCall('read',{version:String(n),path})).data;
+const decodeDoc=data=>new TextDecoder('utf-8',{fatal:true}).decode(from64(data));
+const docHints={
+  'mainline.md':'研究主题、背景、已有工作、洞见、核心推导与待解问题',
+  'evolution.md':'相对上一版的变化与原因',
+  'baseline.md':'对比基线、模型、数据与算法'
+};
+function plainPaper(text){
+  // Preserve TeX through Markdown parsing and use the bundled KaTeX fonts for layout.
+  const math=[];
+  const clean=text.replace(/\x60{3}[\s\S]*?\x60{3}|\x60[^\x60\n]*\x60|\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]|\\\([\s\S]+?\\\)|\$[^\s$](?:[^$\n]*?[^\s$])?\$/g,s=>{
+    if(s.startsWith('\x60'))return s;
+    return '\ue010'+(math.push(s)-1)+'\ue011'
+  });
+  const article=markdown(clean),walker=document.createTreeWalker(article,NodeFilter.SHOW_TEXT);
+  const found=[];
+  while(walker.nextNode())if(walker.currentNode.data.includes('\ue010'))found.push(walker.currentNode);
+  for(const el of found){
+    const parts=el.data.split(/\ue010(\d+)\ue011/g);
+    el.replaceWith(...parts.map((s,i)=>{
+      if(!(i%2)||!math[s])return s;
+      const raw=math[s],block=raw.startsWith('$$')||raw.startsWith('\\['),cut=raw.startsWith('$')&&!block?1:2;
+      const out=node('span',null,block?'math-block':'math-inline');
+      try{katex.render(raw.slice(cut,-cut),out,{output:'htmlAndMathml',displayMode:block,trust:false,strict:'ignore',maxSize:16,maxExpand:500})}
+      catch{out.textContent=raw}
+      return out
+    }))
+  }
+  return article
+}
+function paintTheory(chats){
+  const list=$('theory-list');
+  if(!list)return;
+  const key='@mainline-'+state.line;
+  visibleChats={theory:true,chats};
+  list.replaceChildren();
+  chatRows(list,key,chats.filter(c=>c.experiment===key));
+}
+async function exploreView(reuse=false){
+  const load=async()=>{
+    const [data,local]=await Promise.all([lineCall('state'),call('chat_list')]);
+    return {data,local}
+  };
+  return pageRead('Explore',load,({data,local})=>{
+    state.pins=local.pins;
+    state.history=data;
+    state.line=data.versions[state.line-1]?state.line:data.versions.length;
+    return showLine(state.line,'mainline.md',local.chats)
+  },reuse&&nativeFiles)
+}
+async function showLine(n,path='mainline.md',chats=visibleChats?.chats||[],fallback=false){
+  closeReader();
+  const data=state.history,versions=data.versions,head=versions.length,v=versions[n-1];
+  const isHead=n===head;
+  const native=nativeFiles&&!fallback;
+  const base64=!native&&(n||data.existing)?await readDoc(n,path):'';
+  async function documentClick(version,key){
+    if(!native)return showLine(version,key);
+    if(version!==state.line)await showLine(version);
+    if(!await openNative({version:String(version),path:key}))return showLine(version,key,chats,true)
+  }
+  state.line=n;
+  const root=node('div',null,'exploration'),rail=node('div',null,'lineage'),main=node('div',null,'line-doc');
+  const tools=barOf();
+  const label=node('strong',n?'主线 '+n+(isHead?'':' · 只读'):'主线','reader-name');
+  tools.append(label);
+  if(n)tools.append(btn('实验 '+v.experiments.length,()=>{
+    state.filterVersion=isHead?0:n;
+    if(!isHead)selectExperiment('');
+    return show('Overview')
+  },false,'overview'));
+  if(isHead&&data.allowed){
+    const backfill=n===1&&!v.baseline;
+    const next=btn(!n?'建立首版':backfill?'补齐基线':'演进',async()=>publicationForm(backfill?'baseline':'publish',!n&&data.existing?(base64||await readDoc(0,'mainline.md')):null),false,'plus');
+    tools.append(next)
+  }
+  if(head)tools.append(moreButton('主线设置',entry=>{
+    entry('刷新','sync',()=>show('Explore'));
+    entry('本机发布公钥','file',showDevice);
+    if(data.allowed)entry('授权其他设备','plus',approveDevice)
+  }));
+  if(!head)tools.append(toolButton('刷新','sync',()=>guard(()=>show('Explore'))));
+  for(const item of [...versions].reverse()){
+    const k=item.version;
+    const pick=btn('主线 '+k,()=>showLine(k));
+    pick.title=item.title||item.date;
+    pick.setAttribute('aria-current',String(k===n));
+    if(k===head)pick.append(node('small','当前'));
+    rail.append(pick);
+    if(k>1){
+      const link=btn('变化',()=>documentClick(k,'evolution.md'));
+      link.className='edge-link';link.title='主线 '+(k-1)+' → '+k;
+      link.setAttribute('aria-pressed',String(k===n&&path==='evolution.md'));
+      rail.append(link)
+    }
+  }
+  if(head)root.append(rail);
+  root.append(main);
+  content.replaceChildren(tools,root);
+  const active=rail.querySelector('[aria-current=true]');
+  if(active&&rail.scrollWidth>rail.clientWidth)rail.scrollLeft=active.offsetLeft-rail.offsetLeft-10;
+  if(!head){
+    visibleChats=null;
+    if(data.existing&&native)main.append(barOf(btn('查看总纲',()=>documentClick(0,'mainline.md'),false,'file')));
+  }else{
+    const tabs=barOf();
+    for(const [key,title] of [['mainline.md','总纲'],['evolution.md','变化'],['baseline.md','基线']]){
+      if(key==='evolution.md'&&n===1||key==='baseline.md'&&!v.baseline)continue;
+      const b=btn(title,()=>documentClick(n,key));
+      if(!native)b.setAttribute('aria-pressed',String(path===key));
+      tabs.append(b)
+    }
+    if(v.attachments.length||native&&n>1)tabs.append(moreButton('更多文档',entry=>{
+      if(native&&n>1)entry('对照上版总纲','diff',async()=>{
+        if(!await openNative({version:String(n),path:'mainline.md',action:'compare'})){
+          await showLine(n,'evolution.md',chats,true);
+          await comparePapers(n,content.querySelector('.line-paper'))
+        }
+      });
+      for(const a of v.attachments)entry(a,'file',()=>previewDocument(n,'attachments/'+a))
+    }));
+    tabs.append(node('small',v.date));
+    main.append(tabs);
+    const theory=node('details',null,'theory');
+    const summary=node('summary','主线对话');
+    const list=node('div',null,'chat-list');list.id='theory-list';
+    theory.append(summary,list);
+    theory.open=state.theoryOpen??true;
+    theory.ontoggle=()=>{if(theory.isConnected)state.theoryOpen=theory.open};
+    main.append(theory);paintTheory(chats)
+  }
+  if(!base64)return;
+  const body=node('div',null,'preview-body line-paper');
+  if(path==='evolution.md'){
+    const compare=btn('对照上版总纲',async()=>{
+      if(body.querySelector('.previous')){body.querySelector('.previous').remove();compare.textContent='对照上版总纲';return}
+      await comparePapers(n,body);compare.textContent='收起对照'
+    });
+    main.append(barOf(node('small','主线 '+(n-1)+' → '+n),compare));
+    body.classList.add('evolution')
+  }
+  const text=decodeDoc(base64);
+  await previewAssets('md',text);
+  body.append(plainPaper(text));main.append(body)
+}
+async function comparePapers(n,body){
+  const [before,after]=await Promise.all([readDoc(n-1,'mainline.md'),readDoc(n,'mainline.md')]);
+  const area=node('div',null,'previous');
+  for(const [k,raw] of [[n-1,before],[n,after]]){
+    const text=decodeDoc(raw);
+    await previewAssets('md',text);
+    const side=node('section');side.append(node('strong','主线 '+k),plainPaper(text));area.append(side)
+  }
+  body.append(area);
+}
+async function commitLine(action,fields,title,detail){
+  const data=state.history;
+  const payload={revision:data.revision,scope:[data.experiments,data.archived],...fields};
+  const receipt=await lineCall('prepare',{action,content:JSON.stringify(payload)});
+  if(!await ask(title,detail))return false;
+  await lineCall('confirm',receipt);
+  return true
+}
+function showForm(form,title){
+  const dialog=node('dialog',null,'chat-dialog line-dialog');
+  dialog.setAttribute('aria-label',title);dialog.append(form);document.querySelector('main').append(dialog);
+  dialog.showModal();
+  return new Promise(done=>{dialog.onclose=()=>{dialog.remove();done(dialog.returnValue==='ok')}})
+}
+function encodeUpload(file){
+  return new Promise((resolve,reject)=>{
+    const r=new FileReader();
+    r.onerror=()=>reject(Error('文件读取失败。'));
+    r.onload=()=>resolve(r.result.split(',')[1]);
+    r.readAsDataURL(file)
+  })
+}
+async function publicationForm(action,adopt){
+  const head=state.history.versions.length,fill=action==='baseline',version=fill?1:head+1;
+  const title=fill?'补齐首版基线':'发布主线 '+version;
+  const slots=fill?['baseline.md']:Object.keys(docHints).filter(name=>head||name!=='evolution.md');
+  const required=slots.filter(name=>head||name==='mainline.md');
+  const files=new Map(),reviewed=new Set();
+  if(adopt)files.set('mainline.md',{data:adopt,existing:true});
+  const form=node('form',null,'publication'),list=node('div',null,'publication-files');
+  const error=node('p',null,'error'),preview=node('div',null,'preview-body');
+  const picker=node('input'),ok=node('button','继续','accent'),cancel=node('button','取消');
+  picker.type='file';picker.hidden=true;
+  error.setAttribute('role','alert');
+  let target='',busy=false;
+  function choose(name=''){
+    target=name;
+    picker.value='';
+    picker.multiple=!name;
+    picker.accept=name?'.md':'';
+    picker.click()
+  }
+  const plus=toolButton('添加文件','plus',()=>choose(fill?slots[0]:''));
+  plus.type=cancel.type='button';
+  cancel.onclick=()=>form.closest('dialog').close();
+  const actions=row(plus,cancel,ok);
+  actions.classList.add('publication-actions');
+  form.append(node('h3',title),picker,list,preview,error,actions);
+  function update(){
+    ok.disabled=busy||!required.every(k=>files.has(k)&&reviewed.has(k));
+    plus.disabled=busy;
+    list.inert=busy
+  }
+  async function read(name,item){
+    const text=decodeDoc(item.data);
+    if(await openNative({path:name,content:item.data}))return;
+    await previewAssets('md',text);
+    if(files.get(name)===item)preview.replaceChildren(plainPaper(text))
+  }
+  function draw(){
+    list.replaceChildren();preview.replaceChildren();
+    const attachments=[...files.keys()].filter(k=>!slots.includes(k));
+    for(const name of [...slots,...attachments]){
+      const item=files.get(name),doc=slots.includes(name);
+      const line=node('div',null,'publication-item');
+      const label=node('button',null,'publication-file');
+      label.type='button';
+      label.append(icon('file'),node('span',name));
+      if(item?.existing)label.append(node('small','现有'));
+      if(!item){
+        label.classList.add('empty');
+        label.append(node('small',required.includes(name)?'必填':'可选'));
+        label.title='添加 '+name;
+        label.onclick=()=>choose(name)
+      }else if(doc){
+        label.title='预览 '+(item.file?.name||name);
+        label.onclick=()=>read(name,item)
+      }else{
+        label.disabled=true;label.title=name
+      }
+      line.append(label);
+      if(item&&required.includes(name)){
+        const check=node('button',null,'publication-review');check.type='button';
+        check.title=docHints[name];
+        check.setAttribute('aria-label','核对 '+name);
+        function mark(){
+          const done=reviewed.has(name);
+          check.setAttribute('aria-pressed',String(done));
+          check.replaceChildren(...(done?[icon('check'),'已核对']:['核对']))
+        }
+        check.onclick=()=>{if(reviewed.has(name))reviewed.delete(name);else reviewed.add(name);mark();update()};
+        mark();line.append(check)
+      }
+      if(item&&!item.existing){
+        const remove=toolButton('移除 '+name,'close',()=>{
+          files.delete(name);reviewed.delete(name);error.textContent='';draw();plus.focus()
+        });
+        remove.type='button';line.append(remove)
+      }
+      list.append(line)
+    }
+    update()
+  }
+  picker.onchange=async()=>{
+    const batch=[...picker.files];
+    if(!batch.length)return;
+    const pending=new Map(),names=new Set();
+    busy=true;error.textContent='';update();
+    try{
+      for(const file of batch){
+        const key=file.name.toLowerCase();
+        const name=Object.hasOwn(docHints,key)?key:target||file.name;
+        const id=name.toLowerCase();
+        if(files.get(name)?.existing)throw Error('已有总纲不能在接入时替换。');
+        if(names.has(id)||[...files.keys()].some(k=>k.toLowerCase()===id&&!slots.includes(k)))throw Error('文件名重复，'+name);
+        if(Object.hasOwn(docHints,name)&&!slots.includes(name))throw Error('当前版本不需要 '+name);
+        names.add(id);
+        if(slots.includes(name)){
+          if(!key.endsWith('.md'))throw Error('请选择 Markdown 文件。');
+          const data=await encodeUpload(file);
+          let text;
+          try{text=decodeDoc(data)}catch{}
+          if(!text?.trim()||text.includes('\0'))throw Error(name+' 需要非空的 UTF-8 文档。');
+          pending.set(name,{file,data})
+        }else pending.set(name,{file})
+      }
+      for(const [name,item] of pending){files.set(name,item);reviewed.delete(name)}
+      draw()
+    }catch(e){error.textContent=e.message}
+    finally{busy=false;update()}
+  };
+  form.onsubmit=e=>{e.preventDefault();if(!ok.disabled)form.closest('dialog').close('ok')};
+  draw();
+  const detail=fill?'基线只能补充一次。':head?
+    '当前实验将转为只读，保留全部结果。将保存共享代码与配置快照，并替换当前总纲。此操作无法撤销。':
+    '现有实验将归入首版，并授权本机发布。发布后无法覆盖总纲。';
+  while(await showForm(form,title)){
+    const selected=Object.create(null);
+    try{
+      for(const [name,item] of files){
+        if(!item.existing)selected[name]=item.data||await encodeUpload(item.file)
+      }
+    }catch{error.textContent='无法读取文件，请重新添加。';continue}
+    if(!await commitLine(action,{version,files:selected,adopt},title+'？',detail))continue;
+    state.line=version;state.filterVersion=0;
+    if(head&&!fill){selectExperiment('');checks.delete(state)}
+    return show('Explore')
+  }
+}
+async function showDevice(){
+  const key=state.history.device||(await lineCall('device')).device;
+  const form=node('form'),field=input('本机发布公钥',key);
+  field.readOnly=true;field.onfocus=()=>field.select();field.onclick=()=>field.select();
+  form.method='dialog';form.append(node('h3','本机发布公钥'),field,node('p','将公钥交给已授权设备，在主线菜单中选择“授权其他设备”。'),row(node('button','完成')));
+  await showForm(form,'本机发布公钥')
+}
+async function approveDevice(){
+  const target=await renamePrompt('授权其他设备','','粘贴对方在探索页提供的发布公钥。','继续');
+  if(target&&await commitLine('approve',{version:state.history.versions.length,target},'允许这台设备发布主线？',target))await show('Explore')
+}
+async function inheritExperiment(n,name){
+  const target=await renamePrompt('继承实验代码','','只复制「'+name+'」的代码，使用新实验名，不带入结果、会话或对话。','继续');
+  if(!target)return;
+  const data=await lineCall('state');state.history=data;
+  if(data.versions.length!==state.versions.length)throw Error('主线已变化，请重新打开实验栏。');
+  if(!data.allowed)throw Error('请先在探索页授权本机。');
+  if(await commitLine('inherit',{version:n,experiment:name,target},'创建「'+target+'」？','新实验归入当前主线 '+data.versions.length+'。')){
+    state.filterVersion=0;checks.delete(state);await overview(target)
+  }
+}
+async function resultPicker(n,name='',cite=false){
+  const {files}=await lineCall('files',{version:String(n)});
+  const form=node('form'),list=node('div',null,'browser-rows');
+  const title=cite?'引用实验成果':name;
+  const cancel=node('button','取消');cancel.type='button';cancel.onclick=()=>form.closest('dialog').close();
+  const search=input('筛选成果');
+  let value;
+  for(const path of Object.keys(files).sort()){
+    if(name&&path.split('/')[0]!==name)continue;
+    if(cite&&!/\.(pdf|png|webp|jpe?g|md|txt|jsonl?|csv|tex|rst|html?)$/i.test(path))continue;
+    const b=node('button',null,'browser-item');b.type='button';b.title=path;
+    b.append(icon('file'),node('span',name?path.slice(name.length+1):path),node('small',size(files[path])));
+    b.onclick=()=>{value='outputs/'+path;form.closest('dialog').close('ok')};
+    list.append(b)
+  }
+  if(!list.childElementCount){info('暂无可用的实验成果。');return}
+  search.oninput=()=>{for(const b of list.children)b.hidden=!b.title.toLowerCase().includes(search.value.toLowerCase())};
+  form.onsubmit=e=>e.preventDefault();
+  form.append(node('h3',title),search,list,row(cancel));
+  if(await showForm(form,title))return value
+}
+async function oldResults(n,name){
+  const path=await resultPicker(n,name);
+  if(path)await previewDocument(n,path)
+}
+async function previewDocument(n,path){
+  if(await openNative({version:String(n),path}))return;
+  const bytes=from64(await readDoc(n,path)),ext=extOf(path);
+  await previewAssets(ext);
+  const dlg=node('dialog',null,'line-preview'),body=node('div',null,'preview-body'),tools=barOf();
+  const done=node('button','完成');done.onclick=()=>dlg.close();
+  dlg.append(barOf(node('strong',path.split('/').pop(),'reader-name'),done),tools,body);
+  document.querySelector('main').append(dlg);
+  let dispose;
+  dlg.onclose=()=>{dispose?.();dlg.remove()};
+  dlg.showModal();
+  if(ext==='pdf'||Object.hasOwn(imageTypes,ext))dispose=visualPreview(bytes,ext,body,tools);
+  else{
+    try{
+      const text=new TextDecoder('utf-8',{fatal:true}).decode(bytes);
+      if(text.includes('\0'))throw Error();
+      await previewAssets(ext,text);
+      if(ext==='md')body.append(plainPaper(text));else textPreview(text,ext,body,tools)
+    }catch{body.replaceChildren(node('p','此附件已保存，暂不支持在线预览。'))}
+  }
+}
+async function citeResult(scope,binding){
+  const n=Number(scope.experiment.split('-')[1]);
+  const path=await resultPicker(n,'',true);
+  if(!path||!await ask('引用到「'+scope.note+'」？',path))return;
+  const args={...scope,binding,path};
+  if(extOf(path)==='pdf'){
+    await renderer('pdf');
+    const pdf=await globalThis.pdfjsLib.getDocument({data:from64(await readDoc(n,path)),isEvalSupported:false,enableXfa:false,useWasm:false,useSystemFonts:true}).promise;
+    const pages=[];
+    try{
+      if(pdf.numPages>8)throw Error('一次最多引用 8 页，请改选较短的文档。');
+      for(let i=1;i<=pdf.numPages;i++){
+        const page=await pdf.getPage(i),unit=page.getViewport({scale:1}),canvas=node('canvas');
+        const viewport=page.getViewport({scale:1500/Math.max(unit.width,unit.height)});
+        canvas.width=Math.ceil(viewport.width);canvas.height=Math.ceil(viewport.height);
+        await page.render({canvas,viewport}).promise;
+        pages.push(canvas.toDataURL('image/png').split(',')[1]);page.cleanup()
+      }
+    }finally{await pdf.destroy()}
+    args.images=JSON.stringify(pages)
+  }
+  await chatResult(await call('chat_cite',args),scope,binding)
+}

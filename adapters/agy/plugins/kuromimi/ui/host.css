@@ -1,0 +1,24 @@
+:root {
+  --paper:var(--color-background-primary,light-dark(#fff,#14171c));
+  --control:var(--color-background-primary,light-dark(#fff,#1c2128));
+  --ink:var(--color-text-primary,light-dark(#1b1f24,#e6edf3));
+  --sub:var(--color-text-secondary,light-dark(#57606a,#9da7b3));
+  --dim:var(--color-text-tertiary,light-dark(#7d8590,#768390));
+  --edge:var(--color-border-primary,light-dark(#d8dee4,#30363d));
+  --rule:var(--color-border-secondary,light-dark(#e6ebf1,#262c34));
+  --hover:color-mix(in srgb,var(--ink) 6%,transparent);
+  --active:var(--color-background-secondary,light-dark(#f0f2f5,#252c35));
+  --ring:var(--color-ring-primary,color-mix(in srgb,var(--ink) 55%,transparent));
+  accent-color:var(--color-text-info,var(--ink));
+}
+[data-theme="dark"] {
+  --paper:var(--color-background-primary,#14171c);
+  --control:var(--color-background-primary,#1c2128);
+  --ink:var(--color-text-primary,#e6edf3);
+  --sub:var(--color-text-secondary,#9da7b3);
+  --dim:var(--color-text-tertiary,#768390);
+  --edge:var(--color-border-primary,#30363d);
+  --rule:var(--color-border-secondary,#262c34);
+  --active:var(--color-background-secondary,#252c35);
+}
+:focus-visible{outline:1.5px solid var(--ring);outline-offset:1px}

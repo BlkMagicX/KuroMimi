@@ -1,0 +1,12 @@
+{
+  "name": "kuromimi-local",
+  "interface": {"displayName":"KuroMimi Research"},
+  "plugins": [
+    {
+      "name":"kuromimi",
+      "source":{"source":"local","path":"./plugins/kuromimi"},
+      "policy":{"installation":"AVAILABLE","authentication":"ON_INSTALL"},
+      "category":"Developer Tools"
+    }
+  ]
+}

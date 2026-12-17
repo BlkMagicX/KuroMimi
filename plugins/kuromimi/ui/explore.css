@@ -1,0 +1,72 @@
+/* Inherit host navigation, file readers, menus and conversation rows. */
+.exploration{display:flex;gap:18px;align-items:flex-start;border-top:1px solid var(--rule);padding-top:6px}
+.line-doc{flex:1;min-width:0}
+.line-doc>.reader-bar{margin:0 0 4px}
+.line-doc>.reader-bar small:last-child{margin-left:auto}
+.lineage{display:flex;flex-direction:column;flex:none;min-width:124px;margin-top:2px}
+.lineage button{background:transparent;border:0;justify-content:flex-start;position:relative;padding:4px 8px 4px 26px;height:var(--control-height);font-size:13px;color:var(--sub);border-radius:var(--radius)}
+.lineage button::before{content:"";position:absolute;left:9px;width:7px;height:7px;box-sizing:border-box;border:1px solid var(--dim);border-radius:50%}
+.lineage button:first-child::before{background:var(--ink);border-color:var(--ink)}
+.lineage button[aria-current=true],.lineage button:hover,.lineage button[aria-pressed=true]{background:var(--hover);color:var(--ink)}
+.lineage button small{margin-left:auto;font-size:12px}
+.lineage .edge-link{font-size:12px;color:var(--dim);height:24px}
+.lineage .edge-link::before{border:0;border-radius:0;background:var(--edge);height:calc(100% + 22px);width:1px;left:12px}
+.line-paper.preview-body{max-height:none;overflow:visible;overscroll-behavior:auto}
+.line-paper article>:first-child{margin-top:12px}
+/* Let KaTeX lay out the whole expression. Never put scrollbars on inline math. */
+.preview-body .katex{position:relative;font-size:1.1em;overflow-wrap:normal;word-break:normal}
+.preview-body .katex .cjk_fallback{font-family:var(--font-sans,-apple-system,BlinkMacSystemFont,"PingFang SC","Segoe UI","Microsoft YaHei",sans-serif)}
+.math-block{position:relative;display:block;max-width:100%;overflow-x:auto;scrollbar-width:thin;scrollbar-color:var(--edge) transparent;margin:12px 0}
+.math-block .katex-display{width:max-content;min-width:100%;margin:0;padding:3px 0}
+.math-block .katex-html:has(>.tag){padding-inline:2.6em}
+.math-block .katex-html>.tag{top:50%;transform:translateY(-50%)}
+.math-block .katex-html>.tag>.strut{display:none}
+.lineage button{white-space:nowrap}
+.theory{border-bottom:1px solid var(--rule);padding:2px 0 5px}
+.theory summary{font-size:13px;color:var(--sub);cursor:pointer;line-height:28px}
+.previous{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(290px,100%),1fr));gap:14px;border-top:1px solid var(--rule);padding-top:16px}
+.previous section{min-width:0}
+.line-dialog{width:min(440px,94vw);max-width:94vw;max-height:90dvh;overflow:auto}
+.publication h3{margin-bottom:12px}
+.publication-files{display:grid;gap:2px;max-height:46dvh;overflow:auto;margin-inline:-6px}
+.publication-item{display:flex;align-items:center;gap:4px;min-width:0;padding:2px 4px}
+.publication-item button,.publication-actions .tool-icon{background:transparent;border:0;height:var(--control-height);font-weight:400;padding:4px 7px}
+.publication-item .publication-file{flex:1;justify-content:flex-start;padding-inline:3px 6px;gap:8px}
+.publication-file span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;text-align:left}
+.publication-file svg,.publication-file.empty,.publication-item .tool-icon{color:var(--dim)}
+.publication-file small{font-size:12px}
+.publication-file.empty small{margin-left:auto}
+.publication-file:disabled{opacity:1;cursor:default}
+.publication-item button.publication-review{font-size:12px;background:var(--hover);border-radius:99px;gap:3px;padding:3px 10px;min-height:26px;height:26px}
+.publication-review[aria-pressed=true]{color:var(--sub)}
+.publication-review svg{width:13px;height:13px}
+.publication .preview-body{max-height:28dvh}
+.publication .preview-body:empty,.publication .error:empty{display:none}
+.publication .publication-actions{margin-top:16px;flex-wrap:nowrap}
+.publication .publication-actions .tool-icon{width:30px;flex:none;padding:0;margin-right:auto;border-radius:50%;background:var(--hover)}
+.publication-actions .tool-icon svg{width:18px;height:18px}
+.publication-item .tool-icon{padding:5px}
+.publication-actions .tool-icon:hover:not(:disabled),.publication-item button:hover:not(:disabled){background:var(--active)}
+.line-dialog .browser-rows{max-height:52dvh;overflow:auto;margin-top:8px}
+.line-preview{width:min(860px,96vw);max-width:96vw}
+.old-run span{min-width:0;overflow-wrap:anywhere;flex:1}
+.toolbar>.picker{max-width:38%;min-width:0}
+.toolbar>.picker .value{white-space:nowrap}
+@media(prefers-reduced-motion:no-preference){
+  .evolution{animation:line-in .15s ease-out}
+  @keyframes line-in{from{opacity:.35;transform:translateY(-2px)}}
+}
+@media(max-width:630px){
+  .exploration{display:block}
+  .lineage{flex-direction:row;align-items:center;overflow:auto;gap:3px;margin:0 0 6px;padding-bottom:6px;border-bottom:1px solid var(--rule)}
+  .lineage button{flex:none}
+  .lineage .edge-link{padding-inline:8px}
+  .lineage .edge-link::before{display:none}
+  .lineage .edge-link::after{content:"›"}
+}
+@media(max-width:362px){
+  nav [data-page]{padding-inline:4px}
+  #project-name{display:none}
+  .toolbar .accent svg{display:none}
+  .reader-bar button{gap:3px}
+}

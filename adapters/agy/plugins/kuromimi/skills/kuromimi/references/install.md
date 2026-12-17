@@ -1,0 +1,42 @@
+# Install KuroMimi for Antigravity
+
+Use Python 3.9+ and an OpenSSH client. Run `python3 install.py` from the distribution root (on Windows use `py -3 install.py`). The installer copies the runtime under `~/kuromimi/clients/antigravity`, preserves existing personal state and credentials in `~/kuromimi`, and installs the native Antigravity plugin bundle directly into `~/.gemini/config/plugins/kuromimi/`. Antigravity discovers new plugins automatically with no manual config edits required. Repeating installation upgrades the plugin without resetting the selected project. Use `--runtime-only` for a CLI-only installation.
+
+## Install from a trusted team configuration
+
+Extract the plugin. Keep the internal configuration separate. Run one command from the extracted KuroMimi folder with the path to the supplied ZIP or JSON:
+
+- macOS or Linux — `python3 -B -X utf8 install.py --config "/path/to/team.zip"`
+- Windows PowerShell — `py -3 -B -X utf8 install.py --config "C:\path\to\team.zip"`
+
+Alternatively, place the trusted `KuroMimi-config.json` beside `install.py` and run the standard installer. It checks the server host key, SSH access, registered workspace, environment, and monitoring before saving the selection. Open **KuroMimi** from Antigravity's left sidebar or the conversation side-pane `+` menu. No registration or automatic sync is enabled by setup.
+
+Use your own SSH key, already authorized on the target and on both SSH hops for a Windows/WSL server. An existing profile or managed identity takes priority. Otherwise the installer uses a single standard `id_ed25519` or `id_rsa`. If ambiguous, supply `--identity PATH` to select a key. Never share a private key. Resolve any host key conflict with the administrator.
+
+## Manual setup
+
+Add a server through Settings or edit `~/kuromimi/config/servers.json` using `assets/servers.example.json`. Run `~/kuromimi/kuromimi-agy setup`, `~/kuromimi/kuromimi-agy --server NAME bootstrap`, and for a Windows target only `~/kuromimi/kuromimi-agy --server NAME authorize-wsl` in a trusted local terminal. Confirm host identities and perform first login interactively. For native Linux set `transport` to `linux`. Windows hosts need OpenSSH and WSL with SSH, an Ed25519 host public key, and `nc`. VS Code requires its CLI and Remote - SSH extension. Select the remote project with `~/kuromimi/kuromimi-agy start NAME PATH`.
+
+Use remote `tmux` for persistent runs. The optional native GPU layout needs `nvitop` and GNU `tail`. A registered workspace uses SSH alone for monitoring. Install `tmux` and `nvidia-smi` on the remote host for terminal snapshots and GPU data respectively. No monitoring port or daemon is needed. Use Git for reviewing text changes. Cube requires `matplotlib >= 3.7`, `pypdf`, and `numpy`. macOS sync needs `rsync` on both ends.
+
+## Antigravity conversations and hooks
+
+Opening a registered workspace in KuroMimi prepares the local sync root at `~/kuromimi/workspaces/<server>/<workspace-id>/` with shared instructions in `AGENTS.md` and local results in `outputs/`, plus a directory alias under `~/kuromimi/workspaces/.projects/<server>/agy-<workspace-id>`.
+
+Managed chats are tracked in `~/kuromimi/conversations/antigravity/chats.sqlite3`. When Antigravity's `ConversationService` is available, creating/renaming/archiving/deleting a chat in KuroMimi synchronizes directly with Antigravity conversations. Bundled `hooks.json` (`hooks/kuromimi_hook.py`) automatically injects experiment binding context, mainline theory documents, experiment rename updates, and cited evidence on the next turn, and hard-blocks all tool calls in read-only mainline theory conversations (`@mainline-*`) as well as direct edits to `core/mainline.md` and `.explore/`.
+
+## Verification
+
+After installation, validate the plugin bundle with:
+
+```sh
+agy plugin validate ~/.gemini/config/plugins/kuromimi --strict
+```
+
+If an older MCP server instance was already running, restart it in Antigravity's **MCP Servers** settings or reopen the KuroMimi panel.
+
+## Two clients on one computer
+
+Install the matching package for each client. Codex uses `~/kuromimi/clients/codex` and Antigravity uses `~/kuromimi/clients/antigravity`. Both read the same server profiles, workspace selection and sync state under `~/kuromimi`. Bindings stay in separate databases. Leave sync paused until explicitly requested.
+
+Sign in to the corresponding native CLI for automatic Occam proposals. Eligible new files can use model quota. No extra API key is required. If the client fails, return to the Experiments menu after resolving the CLI issue and explicitly request reanalysis. Checks and proposals never move files. Confirmation uses current server state. Undo is stored beside the server registry, outside the workspace.

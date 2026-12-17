@@ -1,0 +1,11 @@
+{
+  "myserver": {
+    "host": "192.0.2.10",
+    "port": 22,
+    "user": "your-ssh-user",
+    "identity_file": "private/id_ed25519",
+    "transport": "windows-wsl",
+    "distribution": "Ubuntu-22.04",
+    "linux_user": "your-linux-user"
+  }
+}

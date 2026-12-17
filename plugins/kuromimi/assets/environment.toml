@@ -1,0 +1,17 @@
+version = 1
+name = "KuroMimi"
+
+[setup]
+script = ""
+
+[[actions]]
+name = "监控会话"
+icon = "run"
+command = '"$HOME/kuromimi/kuromimi" monitor --terminal'
+platform = "darwin"
+
+[[actions]]
+name = "审查同步"
+icon = "run"
+command = '"$HOME/kuromimi/kuromimi" review-sync'
+platform = "darwin"

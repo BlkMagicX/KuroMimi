@@ -1,0 +1,6 @@
+interface:
+  display_name: "KuroMimi"
+  short_description: "管理远程工作区、实验监控和文件同步"
+  default_prompt: "使用 $kuromimi 打开远程工作区。"
+  icon_small: "./assets/kuromimi.png"
+  icon_large: "./assets/kuromimi.png"

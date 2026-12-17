@@ -1,0 +1,6 @@
+interface:
+  display_name: "Cube Plot Style"
+  short_description: "Publication styling for quantitative and qualitative figures"
+  default_prompt: "Use $cube-plot-style to create or revise this scientific figure."
+policy:
+  allow_implicit_invocation: false

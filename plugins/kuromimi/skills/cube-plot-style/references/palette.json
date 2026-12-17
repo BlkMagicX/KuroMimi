@@ -1,0 +1,63 @@
+{
+  "ramps": {
+    "red": [
+      "#D1A6A9",
+      "#AF6369",
+      "#8C2029",
+      "#76171D"
+    ],
+    "blue": [
+      "#BFDBED",
+      "#8FC1E0",
+      "#5FA6D2",
+      "#123F64"
+    ],
+    "green": [
+      "#D3E5B5",
+      "#B0D27D",
+      "#8EBF45",
+      "#6CAC0D"
+    ],
+    "yellow": [
+      "#FAE5A7",
+      "#F6D264",
+      "#F3BE21",
+      "#F0AA00"
+    ],
+    "pink": [
+      "#FACEE6",
+      "#F6AAD4",
+      "#F285C1",
+      "#EE60AE"
+    ],
+    "purple": [
+      "#DCD2E3",
+      "#C1B0CD",
+      "#A78EB8",
+      "#8D6CA3"
+    ]
+  },
+  "neutral": {
+    "ink": "#000000",
+    "baseline": "#333333",
+    "frame": "#444444",
+    "guide": "#777777",
+    "muted": "#999999",
+    "separator": "#B0B0B0",
+    "grid": "#D9D9D9",
+    "paper": "#FFFFFF"
+  },
+  "edge_factor": 0.75,
+  "scalar_maps": {
+    "signed": "RdBu_r",
+    "magnitude": "YlGnBu",
+    "ordered_blue": "Blues"
+  },
+  "density_stops": [
+    "paper",
+    1,
+    2,
+    3,
+    4
+  ]
+}

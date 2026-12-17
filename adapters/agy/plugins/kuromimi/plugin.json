@@ -1,0 +1,12 @@
+{
+  "name": "kuromimi",
+  "displayName": "KuroMimi",
+  "version": "2.4.0",
+  "description": "Remote research workspaces, linear mainline exploration, SSH GPU/tmux monitoring, managed experiment chats, and published result sync for Antigravity.",
+  "logo": "assets/kuromimi.png",
+  "suggestedPrompts": [
+    "打开 KuroMimi 工作区",
+    "查看当前实验会话",
+    "审查待同步文件"
+  ]
+}

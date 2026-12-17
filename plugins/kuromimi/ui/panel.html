@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>KuroMimi</title>
+<style>/*STYLE*//*HOST_STYLE*/</style>
+</head>
+<body><main>
+<nav aria-label="工作区">
+  <button data-page="Explore" data-icon="explore">探索</button>
+  <button data-page="Overview" data-icon="overview">实验</button>
+  <button data-page="Monitor" data-icon="terminal">监控</button>
+  <button data-page="Sync" data-icon="sync">同步</button>
+  <button data-page="Settings" data-icon="settings">设置</button>
+  <div class="project">
+    <span id="mimi" role="img"><!--MASCOT--></span>
+    <span id="project-name"></span>
+    <button id="switch-project" data-icon="swap" aria-label="切换工作区" title="切换工作区" aria-haspopup="dialog" aria-controls="switcher" hidden></button>
+    <button id="code" data-icon="editor" aria-label="在 VS Code 中打开" title="在 VS Code 中打开" hidden></button>
+  </div>
+</nav>
+<div id="notice" role="status" aria-live="polite"></div>
+<section id="content"></section>
+<dialog id="switcher" aria-labelledby="switch-title">
+  <form id="switch-form">
+    <h3 id="switch-title">切换工作区</h3>
+    <div id="scope">
+      <label>服务器<button id="server" type="button"></button></label>
+      <label>工作区<button id="workspace" type="button"></button></label>
+      <label id="manual-path" hidden>远程路径<input id="path" placeholder="/home/user/project" spellcheck="false" autocomplete="off"></label>
+      <label>环境<button id="env" type="button"></button></label>
+    </div>
+    <p id="switch-error" role="alert"></p>
+    <div class="row">
+      <button type="button" id="switch-cancel">取消</button>
+      <button type="submit" id="use" class="accent" disabled>切换</button>
+    </div>
+  </form>
+</dialog>
+<dialog id="confirm" aria-labelledby="question" aria-describedby="detail"><form method="dialog">
+  <h3 id="question"></h3><p id="detail"></p>
+  <div class="row"><button value="cancel">取消</button><button class="accent" value="ok">确认</button></div>
+</form></dialog>
+</main><script>/*EXT_APPS*/</script><script>/*HOST*/</script><script>/*OCCAM*/</script><script>/*MONITOR*/</script><script>/*CHATS*/</script>
+<script>/*MARKED*/</script><script>/*READER*/</script><script>/*EXPLORE*/</script><script>/*STATUS*/</script><script>/*PANEL*/</script></body></html>

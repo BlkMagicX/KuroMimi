@@ -1,0 +1,5 @@
+#!/bin/sh
+base=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+script="$base/clients/codex/plugins/kuromimi/cli.py"
+[ -f "$script" ] || script="$base/clients/antigravity/plugins/kuromimi/cli.py"
+exec python3 -B -X utf8 "$script" "$@"

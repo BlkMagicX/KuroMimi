@@ -1,0 +1,30 @@
+{
+  "kuromimi-guard": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "python3 -B -X utf8 ./hooks/kuromimi_hook.py",
+        "timeout": 10
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "python3 -B -X utf8 ./hooks/kuromimi_hook.py",
+        "timeout": 10
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -B -X utf8 ./hooks/kuromimi_hook.py",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

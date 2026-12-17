@@ -1,0 +1,64 @@
+name: Publish KuroMimi
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: kuromimi-release
+  cancel-in-progress: false
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, 'Release KuroMimi '))
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify both clients and all four installers
+        run: |
+          set -euo pipefail
+          python3 -B tests/layout.py
+          python3 -B release.py
+          version=$(python3 -B -c 'import release; print(release.VERSION)')
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            test "$(git log -1 --format=%s)" = "Release KuroMimi $version"
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          for client in AGY Codex; do
+            for platform in macOS Windows; do
+              dest="$RUNNER_TEMP/$client-$platform"
+              unzip -q "$HOME/kuromimi/exports/KuroMimi-$client-$platform-$version.zip" -d "$dest"
+              (
+                cd "$dest/KuroMimi"
+                python3 -B "$GITHUB_WORKSPACE/tests/clients.py"
+                for file in plugins/kuromimi/ui/*.js; do node --check "$file"; done
+              )
+            done
+          done
+          python3 -B tests/shared.py "$RUNNER_TEMP/Codex-macOS/KuroMimi" "$RUNNER_TEMP/AGY-macOS/KuroMimi"
+      - name: Publish and verify the latest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="v$VERSION"
+          cd "$HOME/kuromimi/exports"
+          assets=(KuroMimi-{AGY,Codex}-{macOS,Windows}-$VERSION.zip)
+          if gh release view "$tag" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo 'This release already exists. No changes made.'
+            exit 1
+          fi
+          gh release create "$tag" "${assets[@]}" -R "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" --title "KuroMimi $VERSION" --latest --notes-file "$GITHUB_WORKSPACE/.github/release.md"
+          gh release view "$tag" -R "$GITHUB_REPOSITORY" --json isDraft,isPrerelease,assets \
+            --jq 'select(.isDraft == false and .isPrerelease == false) | .assets[].name' | sort > "$RUNNER_TEMP/actual"
+          printf '%s\n' "${assets[@]}" | sort | diff - "$RUNNER_TEMP/actual"
+          gh release download "$tag" -R "$GITHUB_REPOSITORY" --dir "$RUNNER_TEMP/downloads"
+          for name in "${assets[@]}"; do
+            cmp "$name" "$RUNNER_TEMP/downloads/$name"
+          done
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = "$tag"
