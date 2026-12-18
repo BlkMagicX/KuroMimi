@@ -1,4 +1,3 @@
-.reader-filters{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px}
 .reader-bar{display:flex;align-items:center;gap:3px;min-width:0;min-height:32px;margin:5px 0}
 .reader-bar:empty{display:none}
 .reader-bar small{font-size:12px;white-space:nowrap}
@@ -37,12 +36,45 @@
 .md-link{text-decoration:underline}
 .preview-visual img,.preview-visual canvas{display:block;margin:auto}
 .reader-bar .source-toggle{font-size:12px}
-.reader-filters.versioned{grid-template-columns:minmax(0,1fr) minmax(0,1.5fr) minmax(0,1fr)}
-.reader-filters>.picker{min-width:0}
 .native-row.line{border:0;min-height:32px;padding:0;gap:2px}
 .native-row .browser-item{min-width:0;flex:1}
 .native-row.line .browser-item:not(.accent){color:var(--ink)}
-@media(max-width:520px){
-  .reader-filters.versioned{grid-template-columns:minmax(0,1.4fr) minmax(0,1fr)}
-  .reader-filters.versioned>.picker:first-child{grid-column:1/-1}
+.sync-controls{display:flex;align-items:center;gap:5px;padding-bottom:6px}
+.sync-controls .picker{flex:1;min-width:0;width:0}
+.sync-controls .tool-icon{height:var(--control-height);width:var(--control-height);padding:0;background:none;border:none;color:var(--sub)}
+.sync-controls .tool-icon[aria-pressed=true]{background:var(--hover)}
+.sync-detail,.sync-children{min-width:0;min-height:0;overflow:hidden;padding-left:16px}
+.sync-detail>.reader-bar{margin:1px 0 4px;gap:2px}
+.sync-detail>.reader-bar.sync-placeholder{display:flex}
+.sync-detail>.reader-bar input{min-width:0;min-height:27px;padding:3px 7px}
+.sync-detail>.reader-bar small{padding:0 4px;font-size:11px}
+.sync-detail .browser-rows{border:0;padding:0 0 5px}
+.sync-detail .chat-fold{border:0}
+.sync-detail .reader-spin{margin:8px auto}
+.sync-detail .browser-item{gap:6px;min-height:var(--control-height);font-size:13px}
+.sync-detail .browser-item svg{width:14px;height:14px}
+.sync-detail .sync-folder svg:first-child{width:11px;transform:rotate(-90deg)}
+.sync-detail .sync-folder[aria-expanded=true] svg:first-child{transform:none}
+.sync-detail button:focus-visible{outline-offset:-2px}
+.sync-tree .chat-fold[inert]>:is(.sync-children,.sync-detail){opacity:0;transform:translateY(-3px)}
+@media(max-width:380px){
+  .sync-children,.sync-detail{padding-left:10px}
+  .sync-detail>.reader-bar small{max-width:72px}
+  .sync-controls .picker{padding-inline:7px}
 }
+@media(prefers-reduced-motion:no-preference){
+  .sync-detail,.sync-children{transition:opacity 130ms ease-out,transform 160ms cubic-bezier(.2,0,0,1)}
+  .sync-folder svg:first-child{transition:transform 150ms cubic-bezier(.2,0,0,1)}
+  .sync-tree .browser-item,.sync-controls .tool-icon{transition:background-color 100ms ease-out}
+  .sync-tree,.reader>.browser-list:not([hidden]),.sync-detail .browser-rows>*:not(.chat-fold,.reader-spin){animation:line-in 145ms ease-out}
+}
+@media(prefers-reduced-motion:reduce){.sync-detail .reader-spin{animation:none}}
+
+:is(.reader-bar,.browser-item,.publication-file,.exp-actions button) svg[data-file-icon]{
+  display:block;width:16px;height:16px;stroke-width:1.7;color:var(--file-tint,var(--dim))
+}
+svg[data-file-icon=pdf]{--file-tint:var(--color-file-pdf,#fa423e)}
+svg[data-file-icon=photo]{--file-tint:var(--color-file-image,#ff66ad)}
+svg[data-file-icon=spreadsheet]{--file-tint:var(--color-file-spreadsheet,#04b84c)}
+svg[data-file-icon=document]{--file-tint:var(--color-file-document,#0285ff)}
+svg[data-file-icon=code]{--file-tint:light-dark(#e2601a,#ff9952)}

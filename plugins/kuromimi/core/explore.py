@@ -11,6 +11,7 @@ from pathlib import Path
 if __package__:
     from .watch_outputs import (registration, directory, all_experiments, experiment_names,
         frozen_experiments, inventory, lineage, REGISTRY)
+    from .watch_outputs import device_role
     from .lifecycle import _folder, _idle, _move, _unused, KEEP
 import fcntl
 import secrets
@@ -54,6 +55,7 @@ def _overview(data):
     if versions:
         versions = [*versions[:-1], dict(versions[-1], experiments=active, archived=archived)]
     return dict(versions=versions, revision=data["revision"], devices=data["devices"],
+                members=data.get("members",{}), accessRevision=data.get("accessRevision",""),
                 experiments=active, archived=archived)
 
 
@@ -88,18 +90,15 @@ def _read_version(data, number, name, extensions):
 
 def _verify(data, payload, signature):
     key = payload["device"]
-    if not re.fullmatch(r"ssh-ed25519 [A-Za-z0-9+/]{68}",key) or (data["versions"] and key not in data["devices"]):
-        raise ValueError("请先在已授权设备上批准此设备。")
-    with tempfile.TemporaryDirectory() as d:
-        allowed = Path(d)/"allowed"
-        allowed.write_text("kuromimi "+key+"\n")
-        sig = Path(d)/"signature"
-        sig.write_text(signature)
-        result = subprocess.run(["ssh-keygen","-Y","verify","-f",str(allowed),"-I","kuromimi",
-            "-n","kuromimi-explore","-s",str(sig)],capture_output=True,timeout=10,
-            input=json.dumps(payload,sort_keys=True).encode())
-        if result.returncode:
-            raise ValueError("设备签名验证失败。")
+    role = device_role(data,key)
+    if role!="full" and not (role=="experiment" and payload["action"]=="inherit"):
+        raise ValueError("当前设备未获授权。")
+    if __package__:
+        from . import remote
+    verify = remote.verify_device if __package__ else verify_device
+    verify(key,payload,signature,"kuromimi-explore")
+    if payload.get("accessRevision","")!=data.get("accessRevision",""):
+        raise ValueError("协作权限已变化，请刷新后重试。")
     if (payload["revision"]!=data["revision"] or payload["workspace"]!=str(Path.cwd())
             or payload["id"]!=registration() or payload["expires"] < time.time()):
         raise ValueError("主线已更新或确认已过期，请刷新。")
@@ -251,14 +250,24 @@ def _apply(data, p):
             moves.append((stage/"baseline.md",HISTORY/"1/baseline.md"))
             data["versions"][0].update(baseline=True,updated=datetime.datetime.now(datetime.timezone.utc).isoformat())
         elif action=="approve":
-            if not re.fullmatch(r"ssh-ed25519 [A-Za-z0-9+/]{68}",p["target"]) or p["target"] in data["devices"]:
-                raise ValueError("设备公钥无效或已授权。")
-            data["devices"].append(p["target"])
+            key, role, label = p["target"], p["role"], p["label"]
+            if (key==p["device"] or not re.fullmatch(r"ssh-ed25519 [A-Za-z0-9+/]{68}",key)
+                    or not base64.b64decode(key.split()[1],validate=True).startswith(b"\0\0\0\x0bssh-ed25519\0\0\0 ")):
+                raise ValueError("请提供其他设备的有效公钥。")
+            if role not in ("full","experiment","read") or len(label)>48 or not all(c.isprintable() for c in label):
+                raise ValueError("请检查权限和设备备注。")
+            if role=="full" and key not in data["devices"]:
+                data["devices"].append(key)
+            if role!="full" and key in data["devices"]:
+                data["devices"].remove(key)
+            data.setdefault("members",{})[key] = dict(role=role,label=label)
+            data["accessRevision"]=secrets.token_hex(16)
         elif action=="inherit":
             _inherit(data,p,stage,moves)
         else:
             raise ValueError("无效的主线操作。")
-        data["revision"]=secrets.token_hex(16)
+        if action!="approve":
+            data["revision"]=secrets.token_hex(16)
         index=stage/"index.json"
         index.write_text(json.dumps(data,ensure_ascii=False,indent=2),encoding="utf-8")
         revised=False
@@ -289,17 +298,85 @@ def _apply(data, p):
     return {"version":len(data["versions"])}
 
 
-def explore(action,args,extensions):
+def _conclusion(data, args, save):
+    """A short user-authored report. The report module follows the experiment lifecycle."""
+    name = args["experiment"]
+    versions = data["versions"]
+    version = int(args.get("version") or 0)
+    if version:
+        edition = _version(data, version)
+        if save or version >= len(versions) or name in edition.get("archived", []):
+            raise ValueError("历史实验只能阅读。")
+        allowed = edition["experiments"]
+    else:
+        allowed = experiment_names(data)
+    if name not in allowed or name not in all_experiments():
+        raise ValueError("实验归属已变化，请刷新。")
+    root = Path("outputs")
+    report = root / name / "report"
+    path = report / "conclusion.md"
+    for folder in (root, root/name, report):
+        _folder(folder, optional=True)
+    if path.is_symlink() or (path.exists() and not path.is_file()):
+        raise ValueError("实验结论路径异常。")
+    if not path.exists() and report.is_dir():
+        _unused(path)
+    def stamp(file):
+        s = file.stat()
+        return f"{s.st_dev}:{s.st_ino}:{s.st_mtime_ns}:{s.st_ctime_ns}:{s.st_size}"
+    def revision():
+        exp = (Path("experiments")/name).stat()
+        token = stamp(path) if path.exists() else "new"
+        return f"{len(versions)}:{exp.st_dev}:{exp.st_ino}:{token}"
+    rev = revision()
+    if not save:
+        if path.exists() and path.stat().st_size > 24004:
+            raise ValueError("已有同名报告超过结论长度限制，请从同步页查看。")
+        text = _document(_physical(path).read_bytes()).replace("\r\n","\n").replace("\r","\n") if path.exists() else ""
+        if len(text)>1500:
+            raise ValueError("已有同名报告超过 1500 字符，请从同步页查看。")
+        return dict(text=text, revision=rev)
+    text = args["content"].replace("\r\n","\n").replace("\r","\n")
+    if not text.strip() or "\0" in text or len(text)>1500:
+        raise ValueError("结论不能为空，且不能超过 1500 个字符。")
+    if rev != args["revision"]:
+        raise ValueError("结论或实验已变化，请重新打开后核对。")
+    report.mkdir(parents=True,exist_ok=True)
+    temp = report / (".conclusion-" + secrets.token_hex(12))
+    # Respect the workspace umask on creation and preserve permissions on edits.
+    with temp.open("x", encoding="utf-8") as out:
+        try:
+            out.write(text)
+            out.close()
+            if path.is_symlink() or revision() != rev:
+                raise ValueError("结论已变化，请重新打开后核对。")
+            if path.exists():
+                os.chmod(temp, path.stat().st_mode & 0o777)
+            os.replace(temp, path)
+        finally:
+            temp.unlink(missing_ok=True)
+    return dict(text=text, revision=revision())
+
+
+def explore(action,args,extensions,proof=None):
     # Different SSH users have distinct registries. Serialize on the shared project too.
     fd=os.open(REGISTRY.parent,os.O_RDONLY)
     project_fd=None
     try:
         project_fd=os.open(".",os.O_RDONLY)
-        fcntl.flock(fd,fcntl.LOCK_EX if action=="explore_apply" else fcntl.LOCK_SH)
-        fcntl.flock(project_fd,fcntl.LOCK_EX if action=="explore_apply" else fcntl.LOCK_SH)
+        lock = fcntl.LOCK_EX if action in ("explore_apply", "explore_conclusion_save") else fcntl.LOCK_SH
+        fcntl.flock(fd,lock)
+        fcntl.flock(project_fd,lock)
         if registration()!=args["id"] or str(Path.cwd())!=args["workspace"]:
             raise ValueError("请重新选择已注册工作区。")
         data=lineage()
+        if action=="explore_conclusion_save":
+            if __package__:
+                from . import remote
+            authorize = remote.require_write if __package__ else require_write
+            authorize(action,args,proof or {},data)
+        if action in ("explore_conclusion_read", "explore_conclusion_save"):
+            return _conclusion(data, args, action=="explore_conclusion_save")
         if action in ("explore_documents", "explore_chat"):
             if action == "explore_chat" and "experiment" in args:
                 # Check membership and read the head while holding the same project lock.

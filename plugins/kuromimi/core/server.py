@@ -310,8 +310,8 @@ printf 'distribution=%s\\n' "$WSL_DISTRO_NAME"
 printf 'linux_user=%s\\n' "$(id -un)"
 printf 'kernel=%s\\n' "$(uname -r)"
 printf 'project=%s\\n' "$PWD"
-test -d . && test -r . && test -w .
-printf 'project_access=read-write\\n'
+test -d . && test -r . && test -x .
+if test -w .; then echo project_access=read-write; else echo project_access=read-only; fi
 if git rev-parse --show-toplevel >/dev/null 2>&1; then
   printf 'git_root=%s\\n' "$(git rev-parse --show-toplevel)"
 fi

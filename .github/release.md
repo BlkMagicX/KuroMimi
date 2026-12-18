@@ -1,10 +1,24 @@
-KuroMimi 2.4.4 lets you start a research conversation directly from Antigravity's full-page view. Choose a mainline or experiment, enter a note and open the new conversation in the desktop sidebar. You can start with your question without copying any context.
+KuroMimi 2.4.5 brings device permissions, shared experiment conclusions and a folder view for published results to Codex and Antigravity.
 
-### Antigravity full-page conversations
+### Collaborate on one research workspace
 
-- KuroMimi creates an empty native conversation and binds its ID. The first turn receives the edition documents, scope and KuroMimi, Occam and Cube rules. No model prompt or experiment runs during creation.
-- Reopening an older pending row refreshes its context and preserves citations. If the desktop reply was lost, KuroMimi checks the binding tag before creating another conversation.
-- The bundled conversations sidecar runs under Antigravity and opens no listening port. If disabled, enable the KuroMimi conversations entry in Sidecars and reopen the pending row.
+After the first mainline publication, existing authorized publication devices keep full access. Other devices with SSH access to the registered workspace start with read access. In Explore, use the mainline menu to share your device public key. A full-access member can add it under Collaboration permissions, change an existing role and confirm the update.
+
+| Device role | Read editions, changes and conclusions | Sync results | Edit experiments | Edit the mainline and manage access |
+| --- | --- | --- | --- | --- |
+| Full access | Yes | Yes | Yes | Yes |
+| Experiment access | Yes | Yes | Yes | No |
+| Read access | Yes | Yes | No | No |
+
+Access changes apply to the workspace without publishing a new edition. Devices cannot change their own role. General shell commands and external editor launches require full access. Unversioned workspaces retain the previous development behavior.
+
+Upgrade all collaborators to 2.4.5. These controls govern KuroMimi operations. Use separate SSH accounts and filesystem permissions when direct shell access, older clients or custom experiment scripts must also be restricted.
+
+### Results and reading
+
+- Add or edit an experiment conclusion of up to 1,500 characters. Type it or import Markdown or text. Expand it to read Markdown and math. The report follows the experiment through sync, archiving and restoration.
+- Import and review Markdown when editing a mainline document. Publishing the next edition still freezes the previous one.
+- Browse Sync by experiment and expand folders in place. File icons distinguish PDFs, images, tables, documents and code.
 
 ### Install
 

@@ -7,6 +7,7 @@ from contextlib import closing
 import subprocess
 import time
 from . import api, server as conn
+from .watch_outputs import device_role
 
 _pending = {}
 AREA = "server workspace id"
@@ -36,6 +37,25 @@ def identity(create=False):
     if key.exists()!=public.exists():
         raise ValueError("本机发布密钥不完整，请先核对。")
     return " ".join(public.read_text().split()[:2]) if public.exists() else ""
+
+
+def sign(payload, namespace):
+    signed = subprocess.run(["ssh-keygen", "-Y", "sign", "-f", str(conn.ROOT/"private/publication"),
+                             "-n", namespace], input=json.dumps(payload,sort_keys=True).encode(),
+                            capture_output=True, check=True, timeout=15)
+    return signed.stdout.decode()
+
+
+def workspace_proof(action, args):
+    from .watch_outputs import WORKSPACE_WRITES
+    if action not in WORKSPACE_WRITES and action not in ("workspace_status", "panel_start", "list_experiments"):
+        return {}
+    key = identity()
+    proof = dict(device=key)
+    if key and action in WORKSPACE_WRITES:
+        proof.update(workspace=conn.PROFILE["project"], expires=int(time.time())+90)
+        proof["signature"] = sign(dict(proof, action=action, arguments=args), "kuromimi-workspace")
+    return proof
 
 
 def _draft(scope, revision, *, save=None, discard=None):
@@ -104,7 +124,12 @@ def handle(name,args):
     if name=="explore_state":
         info=api.remote(name,args)
         key=identity()
-        allowed=not info["versions"] or key in info["devices"]
+        role=device_role(info,key)
+        allowed=role=="full"
+        if not allowed:
+            info.pop("members",None)
+            info.pop("devices",None)
+        info["role"]=role
         draft=_draft(scope,info["revision"]) if allowed and info["versions"] else None
         return {**info,"device":key,"allowed":allowed,"draft":draft["ticket"] if draft else None}
     if name in ("explore_read","explore_files"):
@@ -121,12 +146,20 @@ def handle(name,args):
         if state["revision"]!=data["revision"]:
             raise ValueError("版本已变化，请刷新后重试。")
         key=identity(True)
-        if state["versions"] and key not in state["devices"]:
-            raise ValueError("请先授权此设备。")
+        role = device_role(state, key)
+        if role!="full" and not (action=="inherit" and role=="experiment"):
+            raise ValueError("当前设备没有此操作的权限。")
         payload=dict(scope,device=key,revision=state["revision"],expires=int(time.time())+180,
             action=action,version=data["version"],target=data.get("target",""),
             experiment=data.get("experiment",""),files=data.get("files",{}),
             scope=data.get("scope"))
+        if action=="approve":
+            payload.update(role=data["role"],label=data.get("label","").strip())
+            if not state["versions"] or payload["target"]==key or payload["role"] not in ("full","experiment","read"):
+                raise ValueError("请选择其他设备及有效权限。")
+            if data.get("accessRevision","")!=state.get("accessRevision",""):
+                raise ValueError("协作权限已变化，请刷新。")
+        payload["accessRevision"]=state.get("accessRevision","")
         if action=="revise":
             if payload["version"]!=len(state["versions"]) or not state["versions"] or len(payload["files"])!=1:
                 raise ValueError("只能修改当前版本。")
@@ -155,10 +188,7 @@ def handle(name,args):
     payload=record[-1]
     if payload["device"]!=identity():
         raise ValueError("本机设备已变化。")
-    signed=subprocess.run(["ssh-keygen","-Y","sign","-f",str(conn.ROOT/"private/publication"),
-        "-n","kuromimi-explore"],input=json.dumps(payload,sort_keys=True).encode(),
-        capture_output=True,check=True,timeout=15)
-    result=api.remote("explore_apply",dict(scope,payload=payload,signature=signed.stdout.decode()))
+    result=api.remote("explore_apply",dict(scope,payload=payload,signature=sign(payload,"kuromimi-explore")))
     # A local cache failure must never report a successful server write as failed.
     if payload["action"]=="revise":
         try:

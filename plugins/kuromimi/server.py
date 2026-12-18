@@ -53,7 +53,9 @@ EXPLORE = set(publication.OPS)
 for op,(fields,optional) in publication.OPS.items():
     api.tool(op,"Manage the linear research history from the KuroMimi panel.", AREA+" "+fields, optional,
              op in ("explore_device","explore_prepare","explore_confirm"))
-READER = {"published_files", "published_read", "native_preview"}
+READER = {"published_files", "published_read", "native_preview", "conclusion_read", "conclusion_save"}
+api.tool("conclusion_read", "Read the selected experiment's Markdown conclusion.", AREA+" experiment", "version")
+api.tool("conclusion_save", "Save a user-entered experiment conclusion.", AREA+" experiment revision content", "", True)
 api.tool("native_preview", "Prepare one selected file for Codex's native viewer.", AREA+" path",
          "experiment listing version content action", True)
 api.tool("published_files", "List all experiments in one edition and index only the selected experiment.", AREA, "experiment version")
@@ -302,7 +304,7 @@ def invoke(params):
     if AGY:
         tid = next((meta[k] for k in ("conversationId","antigravity/conversationId","com.google.antigravity/conversationId")
                     if isinstance(meta.get(k),str)),os.environ.get("ANTIGRAVITY_CONVERSATION_ID"))
-    if name not in (CHAT | EXPLORE | READER | {"kuromimi"}) and chats.bound_theory(tid):
+    if name not in (CHAT | EXPLORE | (READER - {"conclusion_save"}) | {"kuromimi"}) and chats.bound_theory(tid):
         raise ValueError("主线对话只读，请在实验栏执行。")
     if name not in TOOLS:
         raise ValueError("Unknown tool")

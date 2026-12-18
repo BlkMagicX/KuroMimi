@@ -88,8 +88,8 @@ def verify(root, name, profile, config, host_line):
             status = api.call("workspace_status", scope)
             if status["workspace"] != scope["workspace"] or status["id"] != config["id"]:
                 raise ValueError("The workspace path or registration does not match the team configuration.")
-            if not status["writable"] or config["environment"] not in status["environments"]:
-                raise ValueError("Check project permissions and the selected Python environment.")
+            if config["environment"] not in status["environments"]:
+                raise ValueError("Check the selected Python environment.")
             summary = api.call("monitor_frame", scope)
             if (summary["id"] != config["id"] or not summary["connected"]
                     or (summary["sessions"] and not summary["frames"])):

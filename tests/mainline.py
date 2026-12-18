@@ -33,7 +33,7 @@ def verify(base):
     host["REGISTRY"].write_text(json.dumps({"demo":str(project)}))
     if sys.platform != "linux":
         host["_idle"] = lambda *args: None
-    api.remote = lambda name,args: host["remote_call"](name,args,{})
+    api.remote = lambda name,args: host["remote_call"](name,args,{},publication.workspace_proof(name,args))
     conn.SERVERS={"example":{"host":"example.invalid"}}
     scope=dict(server="example",workspace=str(project),id="demo")
 
@@ -62,7 +62,7 @@ def verify(base):
     key=panel("device")["device"]
     reject(lambda:prepare("revise",1,**{"mainline.md":"# Unapproved"}))
     conn.ROOT=first
-    grant=dict(revision=read()["revision"],version=1,target=key)
+    grant=dict(revision=read()["revision"],version=1,target=key,role="full")
     panel("confirm",**panel("prepare",action="approve",content=json.dumps(grant)))
     doc=read()
     draft=dict(scope,revision=doc["revision"],path="mainline.md",content="# Revised")
@@ -91,6 +91,85 @@ def verify(base):
     reject(lambda:experiment_context("missing", 1))
     assert not Path("core").exists()
     assert panel("state")["experiments"]==["trial"]
+    # A conclusion is a user-authored report. Reads never create output directories.
+    from core import reader
+    def conclusion(op="read", **extra):
+        return reader.handle("conclusion_"+op,dict(scope,experiment="trial",**extra))
+    report=Path("outputs/trial/report")
+    first_read=conclusion()
+    assert not first_read["text"] and not report.exists()
+    stamp=first_read["revision"]
+    reject(lambda:conclusion("save",revision=stamp,content="🧪"*1501))
+    reject(lambda:conclusion("save",revision=stamp,content="  "))
+    assert not Path("outputs").exists()
+    report.parent.mkdir(parents=True)
+    report.symlink_to(base, target_is_directory=True)
+    reject(lambda:conclusion("save",revision=stamp,content="test"))
+    report.unlink()
+    text="**结论**\n"+"🧪"*1493
+    assert len(text)==1500
+    saved=conclusion("save",revision=stamp,content=text)
+    assert saved==conclusion() and saved["text"]==text
+    assert (report/"conclusion.md").read_text()==text
+    reject(lambda:conclusion("save",revision=stamp,content="stale"))
+    saved=conclusion("save",revision=saved["revision"],content="# Updated\r\nFinding")
+    assert saved["text"]=="# Updated\nFinding"
+    reject(lambda:api.remote("explore_conclusion_save",dict(scope,experiment="../trial",revision=stamp,content="test")))
+    assert set(report.iterdir())=={report/"conclusion.md"}
+    # The same project is opened by a third, initially unlisted client.
+    owner,third=conn.ROOT,base/"third"
+    third.mkdir()
+    conn.ROOT=third
+    third_key=panel("device")["device"]
+    def grant_role(role, target=third_key):
+        state=panel("state")
+        msg=dict(version=1,revision=state["revision"],accessRevision=state["accessRevision"],
+                 role=role,target=target,label="Lab")
+        return panel("prepare",action="approve",content=json.dumps(msg))
+    def check_role(role):
+        assert panel("state")["role"]==role
+        assert api.remote("list_experiments",scope)["role"]==role
+        assert bool(panel("state")["allowed"])==(role=="full")
+        assert conclusion()["text"]==saved["text"]
+        snapshot=api.remote("published_inventory",dict(scope,experiment="trial"))
+        assert snapshot["experiments"]==["trial"]
+        assert "trial/report/conclusion.md" in snapshot["units"]["trial/report"]
+        assert read()["documents"]["mainline.md"]=="# Revised"
+    check_role("read")
+    reject(lambda:bindings.prepare_chat(api,scope,dict(role="read",mainlineVersion=1),"new-trial","new"))
+    reject(lambda:grant_role("full"))
+    reject(lambda:conclusion("save",revision=saved["revision"],content="denied"))
+    reject(lambda:api.remote("access_check",dict(scope="experiment")))
+    for op in host["WORKSPACE_WRITES"]:
+        reject(lambda:host["require_write"](op,scope,publication.workspace_proof(op,scope),host["lineage"]()))
+    conn.ROOT=owner
+    revision=read()["revision"]
+    reject(lambda:grant_role("read",key))
+    reject(lambda:grant_role("unknown"))
+    old_ticket=grant_role("full")
+    panel("confirm",**grant_role("experiment"))
+    reject(lambda:panel("confirm",**old_ticket))
+    assert read()["revision"]==revision
+    conn.ROOT=third
+    check_role("experiment")
+    reject(lambda:grant_role("full"))
+    reject(lambda:prepare("revise",1,**{"mainline.md":"# Not allowed"}))
+    reject(lambda:api.call("mainline_propose",dict(draft,revision=revision)))
+    reject(lambda:api.remote("access_check",dict(scope="full")))
+    assert api.remote("access_check",dict(scope="experiment"))["allowed"]
+    saved=conclusion("save",revision=saved["revision"],content="Updated by collaborator")
+    update=dict(scope,experiment="trial",revision=saved["revision"],content="Not saved")
+    op="explore_conclusion_save"
+    proof=publication.workspace_proof(op,update)
+    reject(lambda:host["remote_call"](op,dict(update,content="tampered"),{},proof))
+    reject(lambda:host["remote_call"](op,update,{},dict(proof,device=key)))
+    conn.ROOT=owner
+    panel("confirm",**grant_role("read"))
+    reject(lambda:host["remote_call"](op,update,{},proof))
+    conn.ROOT=third
+    check_role("read")
+    conn.ROOT=owner
+    print("PASS editor, reader, signed workspace writes, demotion, stale grants and shared conclusions")
     before=read()
     token=prepare("revise",1,**{"mainline.md":"# Lost"})
     real=os.replace
@@ -112,6 +191,9 @@ def verify(base):
     assert api.remote("explore_documents",dict(scope,version="1"))["documents"]==frozen
     assert not Path("core").exists()
     assert panel("state")["versions"][0]["experiments"]==["trial"]
+    reject(lambda:conclusion("save",revision=saved["revision"],content="frozen"))
+    reject(lambda:conclusion())
+    assert conclusion(version="1")["text"]==saved["text"]
     reject(lambda:experiment_context("trial", 2))
     reject(lambda:experiment_context("trial", 2, True))
     reject(lambda:experiment_context("next", 1, True))

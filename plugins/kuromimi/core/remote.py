@@ -14,6 +14,10 @@ if __package__:
 import fcntl
 import fnmatch
 import tempfile
+import time
+import subprocess
+if __package__:
+    from .watch_outputs import WORKSPACE_WRITES, device_role
 
 
 def registry(action, args):
@@ -265,7 +269,49 @@ def gpu_inventory(include_arguments):
     return devices, [jobs[k] for k in sorted(jobs)]
 
 
-def remote_call(action, args, extensions):
+def verify_device(key, payload, signature, namespace):
+    if not re.fullmatch(r"ssh-ed25519 [A-Za-z0-9+/]{68}",key):
+        raise ValueError("无效的设备公钥。")
+    with tempfile.TemporaryDirectory() as d:
+        allowed = Path(d)/"allowed"
+        allowed.write_text("kuromimi "+key+"\n")
+        sig = Path(d)/"signature"
+        sig.write_text(signature)
+        result = subprocess.run(["ssh-keygen","-Y","verify","-f",str(allowed),"-I","kuromimi",
+            "-n",namespace,"-s",str(sig)],capture_output=True,timeout=10,
+            input=json.dumps(payload,sort_keys=True).encode())
+        if result.returncode:
+            raise ValueError("设备签名验证失败。")
+
+
+def require_write(action, args, proof, data):
+    if not data["versions"]:
+        # Never treat an experiment subdirectory as a fresh unmanaged workspace.
+        if any((parent/".explore").exists() for parent in Path.cwd().parents):
+            raise ValueError("请从主线所在的工作区根目录操作。")
+        return
+    request = dict(proof)
+    signature = request.pop("signature","")
+    key = request.get("device","")
+    role = device_role(data,key)
+    if role=="read":
+        raise ValueError("当前设备仅可阅读和同步，请在探索页申请编辑权限。")
+    if role!="full" and (action=="unregister_workspace" or
+                         action=="access_check" and args.get("scope")!="experiment"):
+        raise ValueError("当前设备仅可编辑实验，不能执行工作区级操作。")
+    if request.get("workspace")!=str(Path.cwd()) or not time.time()<=request.get("expires",0)<=time.time()+180:
+        raise ValueError("设备请求已过期或工作区已变化。")
+    verify_device(key,dict(request,action=action,arguments=args),signature,"kuromimi-workspace")
+
+
+def remote_call(action, args, extensions, proof=None):
+    proof = proof or {}
+    if action in WORKSPACE_WRITES and action!="explore_conclusion_save":
+        require_write(action,args,proof,lineage())
+        if action=="access_check":
+            return {"allowed":True}
+    if action=="explore_conclusion_save":
+        return explore(action,args,extensions,proof)
     if action.startswith("occam_"):
         return occam_remote(action, args)
     if action.startswith("explore_"):
@@ -275,7 +321,7 @@ def remote_call(action, args, extensions):
         names = experiment_names(data)
         registered = any(Path(v).resolve() == Path.cwd()
                          for v in registry("list_workspaces", {})["workspaces"].values())
-        return dict(experiments=names, versions=data["versions"],
+        return dict(experiments=names, versions=data["versions"], role=device_role(data,proof.get("device")),
                     running=busy_experiments(names) if registered else [])
     if action in ("archive_list", "experiment_prepare", "experiment_confirm"):
         return lifecycle(action, args, REGISTRY, registry)
@@ -324,10 +370,11 @@ def remote_call(action, args, extensions):
             workspace=str(root),
             experiments=names,
             mainlineVersion=len(data["versions"]),
+            role=device_role(data,proof.get("device")),
             **initial,
             id=id_,
             system=os.getenv("WSL_DISTRO_NAME", "Linux"),
-            writable=os.access(root, os.W_OK),
+            writable=device_role(data,proof.get("device"))!="read" and os.access(root, os.W_OK),
             **environments(),
         )
     if action == "published_inventory":

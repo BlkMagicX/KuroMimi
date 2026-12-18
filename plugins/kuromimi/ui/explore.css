@@ -78,3 +78,35 @@
 .revision button{flex:none}
 .revision button[aria-busy=true]{opacity:.55}
 .revision .error:empty{display:none}
+.revision h3{overflow-wrap:anywhere}
+.revision details{margin-block:8px}
+.revision .publication-item{margin-bottom:4px}
+.revision .publication-item .publication-file{color:var(--sub);min-width:0}
+.revision .publication-item .publication-file span{min-width:0}
+.revision .publication-actions small{font-variant-numeric:tabular-nums;white-space:nowrap;font-size:12px}
+.conclusion-head{display:flex;align-items:center;gap:3px}
+.conclusion-head button{border:0;border-radius:var(--row);background:transparent;color:var(--sub);font-size:13px;padding:4px 8px}
+.conclusion-head .conclusion-toggle{flex:1;justify-content:flex-start}
+.conclusion-head .tool-icon{width:28px;padding:4px}
+.conclusion-toggle[aria-expanded=true] svg{transform:rotate(90deg)}
+.conclusion .preview-body{max-height:none;overflow-wrap:anywhere;padding:0 10px 6px 28px;font-size:13px}
+.conclusion article>:first-child{margin-top:3px}
+.conclusion article>:last-child{margin-bottom:3px}
+@media(prefers-reduced-motion:no-preference){
+  .conclusion .preview-body{animation:line-in .15s ease-out}
+  .conclusion-toggle svg{transition:transform 150ms cubic-bezier(.2,0,0,1)}
+}
+@media(max-width:370px){
+  .chat-dialog .revision .publication-actions button:not(.tool-icon){padding-inline:9px;font-size:13px}
+  .revision .publication-actions small{font-size:11px}
+  .publication.revision .publication-actions{gap:4px}
+}
+
+.members>input{margin-bottom:8px}
+.member-list,.member-options{max-height:45dvh;overflow:auto;margin:10px -5px}
+.member-list button,.member-options label{display:flex;align-items:center;gap:9px;padding:7px 8px;width:100%;background:none;border:0;border-radius:var(--radius);cursor:pointer}
+.member-list button:hover,.member-options label:hover{background:var(--hover)}
+.member-list span,.member-options span{flex:1;text-align:left;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.member-list small,.member-options small{display:block;color:var(--sub);font-size:12px;font-weight:400}
+.member-list svg{height:12px;width:12px;color:var(--dim)}
+.members .member-options input{appearance:auto;width:15px;min-height:0;height:15px;padding:0;margin:0;accent-color:var(--ink)}

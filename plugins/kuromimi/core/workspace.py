@@ -36,7 +36,7 @@ def resolve_workspace(path):
     script = (
         "set -e; target="
         + expression
-        + '; cd -- "$target"; test -r .; test -w .; printf "KUROMIMI_WORKSPACE=%s\\n" "$(pwd -P)"'
+        + '; cd -- "$target"; test -r .; test -x .; printf "KUROMIMI_WORKSPACE=%s\\n" "$(pwd -P)"'
     )
     result = conn.remote(script, project=False, capture=True, fresh=True)
     if result.returncode:

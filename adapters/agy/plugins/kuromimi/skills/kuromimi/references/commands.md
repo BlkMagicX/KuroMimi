@@ -16,7 +16,7 @@ The default client runtime is `~/kuromimi`. On macOS or Linux, run `~/kuromimi/k
 
 ## Explore
 
-Use the current edition menu to edit the outline, baseline or change notes. You can type the change or ask the local Agent to draft it from the selected document. Review the proposed text and confirm before the signed update reaches the server. Other authorized clients refresh from the same registered project, even when output sync is paused. Publishing the next edition freezes the preceding one.
+Use the current edition menu to edit the outline, baseline or change notes. Import a Markdown file or ask the local Agent to draft it from the selected document. Review the proposed text and confirm before the signed update reaches the server. Other authorized clients refresh from the same registered project, even when output sync is paused. Publishing the next edition freezes the preceding one.
 
 Development agents can use `mainline_read` and `mainline_propose`. Pass server, workspace and id to both. To propose an edit include revision, path and the full Markdown content. A pending draft is local until the user confirms in Explore. Do not approve drafts programmatically.
 
@@ -25,6 +25,16 @@ Select a version to read the outline and baseline. Select the link between two e
 Use the chat menu to cite a published figure, table or report. Citations are explicit snapshots. A PDF citation uses at most eight rendered pages. No turn starts when a user creates a conversation or attaches evidence. KuroMimi's Antigravity `PreToolUse` hook hard-blocks all tool calls in bound mainline theory conversations (`@mainline-*`), while `SessionStart` / `PreInvocation` hooks inject the read-only mainline documents and cited evidence automatically. Do not override these settings.
 
 Publication uses a separate local key under the private runtime directory and signed requests verified with OpenSSH on the remote host. For a second device, copy its publication public key from the Explore menu and approve it from an authorized device. Never distribute the private key. These controls govern KuroMimi operations. Independent clients with direct filesystem access require separate operating system permissions.
+
+## Collaborators
+
+After the first edition, existing publication keys keep full access. Other devices with SSH access to this registered project default to read access. Open Explore and use the mainline menu to share the local public key. On a full-access device, open Collaboration permissions, add the key or select a member, choose a role and confirm. Reload Explore after a change. A grant applies to this server project, independently of the chat client.
+
+- Full access permits mainline edits, member management and experiment changes.
+- Experiment access permits active experiment edits, lifecycle actions, conclusions and scoped tasks. Use experiment paths and tools. General commands, shared source edits and the external editor require full access.
+- Read access permits inspecting documents, results and conclusions. Every role can pull results. The original project stays on the server.
+
+Use the same release on every client. These roles apply to KuroMimi operations. For isolation from other SSH clients, older versions and user-supplied scripts, provision separate server accounts and filesystem permissions. Unversioned projects retain their existing development behavior.
 
 ## Shared experiment selection
 

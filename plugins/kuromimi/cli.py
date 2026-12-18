@@ -14,6 +14,32 @@ from core.server import ROOT, SERVERS, STATE
 from core.workspace import choose_workspace, open_editor, session_context
 
 
+def check_access(args):
+    # The CLI also backs MCP writes and editor launches. Recheck live, never trust
+    # the last panel snapshot. Read-only operations and local pulls need no grant.
+    action = args.action
+    scope = "full"
+    if action == "layout":
+        options = args.arguments
+        if args.python == "python3" and options in (["audit"], ["inspect"]):
+            return
+        if (args.python == "python3" and not any(x.startswith("--root") for x in options)
+                and (options[:1] == ["ensure"] or options[:2] in (["extend","experiment"], ["extend","output"]))):
+            scope = "experiment"
+    elif action in ("write", "plot"):
+        from pathlib import PurePosixPath
+        path = args.path if action == "write" else args.script
+        parts = PurePosixPath(path).parts
+        if (len(parts)==4 and parts[0].casefold()=="outputs" and parts[2].casefold()=="report"
+                and parts[3].casefold()=="conclusion.md"):
+            raise ValueError("请在实验栏手动填写实验结论。")
+        if parts and parts[0] in ("experiments","outputs"):
+            scope = "experiment"
+    elif action not in ("run","shell","tunnel","bootstrap","check-figure","start","use"):
+        return
+    api.remote("access_check",dict(scope=scope,operation=action))
+
+
 def main():
     import os
     from core.chats import bound_theory
@@ -124,6 +150,8 @@ def main():
     conn.setup(quiet=True)
     if not conn.KEY.exists():
         raise ValueError("Configured private key not found: " + str(conn.KEY))
+    if args.action not in ("start","use"):
+        check_access(args)
     if args.action == "sync":
         return sync.pull(args, ROOT, conn.SERVER, conn.PROFILE, conn.editor_host)
     if args.action == "start":
@@ -139,6 +167,7 @@ def main():
         if code == 0:
             session_context()
             if not args.no_editor:
+                check_access(args)
                 return open_editor()
         return code
     if args.action == "connect":
@@ -148,6 +177,7 @@ def main():
         if code == 0:
             session_context()
             if not args.no_editor:
+                check_access(args)
                 return open_editor()
         return code
     if args.action == "authorize-wsl":

@@ -122,6 +122,8 @@ def preview(args, native=False):
 def handle(name, args):
     api.validate(name, args)
     conn.select_server(args["server"], args["workspace"])
+    if name in ("conclusion_read", "conclusion_save"):
+        return api.remote("explore_" + name, args)
     if name=="native_preview":
         return native_file(args)
     return (index if name=="published_files" else preview)(args)

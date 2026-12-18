@@ -49,6 +49,7 @@ const tokens = [
   '--color-background-primary','--color-background-secondary','--color-background-tertiary',
   '--color-text-primary','--color-text-secondary','--color-text-tertiary','--color-text-danger',
   '--color-border-primary','--color-border-secondary','--color-border-tertiary',
+  '--color-file-pdf','--color-file-image','--color-file-document','--color-file-spreadsheet',
   '--font-sans','--font-mono','--font-text-sm-size','--font-text-sm-line-height',
   '--border-radius-md','--border-radius-lg','--border-radius-xl'
 ];
@@ -69,9 +70,13 @@ const glyphs={
   download:'M12 3v12m-5-5 5 5 5-5M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3',
   pause:'M8 5v14M16 5v14',play:'M6 4v16l13-8Z',minus:'M5 12h14',
   filter:'M3 6h18M6 12h12M9 18h6',back:'m15 5-7 7 7 7',right:'m9 5 7 7-7 7',
-  diff:'M4 7h8M8 3v8M12 17h8',table:'M3 4h18v16H3ZM3 10h18M3 15h18M10 10v10',
+  diff:'M4 7h8M8 3v8M12 17h8',
   file:'M5 3h9l5 5v13H5ZM14 3v6h5M9 13h6M9 17h4',
-  picture:'M3 4h18v16H3ZM3 17l5-6 5 5 3-3 5 5M15 8h1v1h-1Z',
+  pdf:'M4.5 11V6a3 3 0 0 1 3-3h6.2q1 0 1.7.7l3.4 3.4q.7.7.7 1.7V11M14 3v4a1.5 1.5 0 0 0 1.5 1.5h4M4 21v-6h2a1.8 1.8 0 1 1 0 3.6H4M10.5 15h1a3 3 0 0 1 0 6h-1ZM17 21v-6h3.5M17 18h2.7',
+  spreadsheet:'M6.5 4h11A3.5 3.5 0 0 1 21 7.5v9a3.5 3.5 0 0 1-3.5 3.5h-11A3.5 3.5 0 0 1 3 16.5v-9A3.5 3.5 0 0 1 6.5 4ZM9 4v16M3 10h18',
+  photo:'M6.5 4h11A3.5 3.5 0 0 1 21 7.5v9a3.5 3.5 0 0 1-3.5 3.5h-11A3.5 3.5 0 0 1 3 16.5v-9A3.5 3.5 0 0 1 6.5 4ZM3 16l4-4q1.5-1.5 3 0l8 8M17.5 9.5a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0',
+  code:'M6 8l-3.5 4L6 16m12-8 3.5 4-3.5 4M14.5 7l-5 10',
+  document:'M4.5 6a3 3 0 0 1 3-3h6.8L19.5 8v10a3 3 0 0 1-3 3h-9a3 3 0 0 1-3-3ZM14 3v4a1.5 1.5 0 0 0 1.5 1.5h4M8 12h8M8 16h5',
   pin:'M8 3h8M9 3v7l-4 4v1h14v-1l-4-4V3M12 15v6',
   pencil:'m4 16 12-12a2 2 0 0 1 3 0l1 1a2 2 0 0 1 0 3L8 20l-5 1ZM14 6l4 4',
   more:'M5 12h.2M12 12h.2M19 12h.2',
@@ -313,7 +318,7 @@ function choices(items){return Object.fromEntries(items.map(v=>[v,v]))}
 // Only short-lived display metadata is cached. Each activation gets its own
 // map, including when two profiles use the same absolute workspace path.
 let pageEpoch=0;
-const invalidates=new Set(['chat_confirm','panel_pin','experiment_confirm','explore_confirm',
+const invalidates=new Set(['conclusion_save','chat_confirm','panel_pin','experiment_confirm','explore_confirm',
   'create_experiment','register_workspace','unregister_workspace','remove_local_copy',
   'restore_local_sync','sync_outputs','enable_sync','disable_sync','update_server']);
 function invalidatePages(){
@@ -371,12 +376,20 @@ async function requestTool(name,args,scoped){
 }
 const switcher=$('switcher'),switchButton=$('switch-project');
 let draftId=0,saving=false;
+const roleLabels={full:'完全访问',experiment:'仅访问实验',read:'仅阅读'};
+function canEditExperiment(){return state.role==='full'||state.role==='experiment'||(!state.role&&!state.mainlineVersion)}
+function updateRole(role){
+  if(!role||state.role===role)return;
+  state.role=role;
+  invalidatePages();
+  paintProject()
+}
 function paintProject(){
   const label=state.id||state.workspace?.split('/').pop()||(state.workspace?'/':'');
   $('project-name').textContent=label;
   $('project-name').title=label?[pin.server,state.workspace,state.environment].join(' · '):'';
   switchButton.hidden=!Object.keys(profiles).length;
-  $('code').hidden=!state.workspace;
+  $('code').hidden=!state.workspace||!!state.role&&state.role!=='full';
   document.title=label?'KuroMimi · '+pin.server+' / '+label:'KuroMimi';
 }
 async function activate(server,status,view='Overview',experiment=''){
@@ -392,7 +405,7 @@ async function activate(server,status,view='Overview',experiment=''){
   const current=state;
   if(status.versions){
     const local=status.chats?status:await call('chat_list');
-    rememberPage('Overview',{experiments:status.experiments,versions:status.versions,chats:local.chats,pins:local.pins})
+    rememberPage('Overview',{role:status.role,experiments:status.experiments,versions:status.versions,chats:local.chats,pins:local.pins})
   }
   const page=show(view,true);
   if(status.id&&status.workspace!=='/'){
@@ -424,7 +437,7 @@ async function init(data){
 }
 function context(){
   if(!pin.workspace)return;
-  const view={...pin,experiment:state.experiment||null};
+  const view={...pin,role:state.role,experiment:state.experiment||null};
   const text='KuroMimi panel selection (existing chat bindings stay fixed) '+JSON.stringify(view);
   if(agy){
     if(AgyHost.canUpdateContext)AgyHost.updateContext('KuroMimi · '+(state.id||pin.server)+(state.experiment?' / '+state.experiment:''),text).catch(()=>{});
@@ -559,7 +572,7 @@ async function show(view,reuse=false){
   if(!state.id)return add(node('p','当前工作区尚未注册。'),btn('管理注册',()=>show('Settings')));
   if(view==='Explore')return exploreView(reuse);
   if(view==='Monitor'){state.filterVersion=0;liveMonitor=mountMonitor({...pin});return}
-  await syncView('',[],null,reuse)
+  await syncView(reuse)
 }
 function fileLabel(){return state.sync.windows?'在资源管理器中显示':'在访达中显示'}
 // One read-only check per workspace opening. Cache the pending promise as
@@ -741,7 +754,7 @@ function moreButton(title,fill){
     const popup=node('div',null,'menu exp-actions');
     popup.popover='auto';popup.setAttribute('role','menu');popup.setAttribute('aria-label',title);
     const entry=(label,glyph,fn)=>{
-      const b=node('button',label);b.prepend(icon(glyph));b.setAttribute('role','menuitem');
+      const b=node('button',label);b.prepend(typeof glyph==='string'?icon(glyph):glyph);b.setAttribute('role','menuitem');
       b.onclick=()=>{popup.hidePopover();if(button.isConnected)guard(fn)};
       popup.append(b);return b
     };
@@ -774,19 +787,21 @@ function moreButton(title,fill){
 }
 function experimentMenu(name,local){
   return moreButton('管理实验 '+name,entry=>{
-    entry('重命名','pencil',()=>renameExperiment(name));
+    if(canEditExperiment())entry('重命名','pencil',()=>renameExperiment(name));
     pinEntry(entry,name);
-    entry('检查项目结构','check',()=>recheckLayout());
+    if(canEditExperiment())entry('检查项目结构','check',()=>recheckLayout());
     if(local){
       if(!local.excluded())entry(fileLabel(),state.sync.windows?'folder':'finder',()=>call('open_folder',{experiment:name}));
       entry(local.excluded()?'恢复本地同步':'移除本地副本',local.excluded()?'sync':'trash',local.run)
     }
+    if(!canEditExperiment())return;
     entry('归档实验','archive',()=>changeExperiment('archive',name)).className='section-start';
     entry('永久删除实验','trash',()=>changeExperiment('delete',name)).className='permanent'
   })
 }
 async function overview(expanded=state.filterVersion?'':state.experiment,reuse=false){
-  return pageRead('Overview',()=>call('list_experiments'),({experiments:list,chats=[],pins,versions=[]})=>{
+  return pageRead('Overview',()=>call('list_experiments'),({experiments:list,chats=[],pins,versions=[],role})=>{
+    updateRole(role);
     state.versions=versions;
     if(expanded&&list.includes(expanded))state.filterVersion=0;
     state.pins=pins;
@@ -820,25 +835,30 @@ function renderOverview(list,chats,expanded){
       const label=node('span',name);
       const item=row(icon('folder'),label);item.className='line old-run';
       if(archived)item.append(node('small','已归档'));
-      else item.append(btn('查看成果',()=>oldResults(n,name)),moreButton('历史实验 '+name,entry=>{
-        entry('继承代码','plus',()=>inheritExperiment(n,name))
-      }));
-      add(item)
+      else{
+        item.append(btn('查看成果',()=>oldResults(n,name)));
+        if(canEditExperiment())item.append(moreButton('历史实验 '+name,entry=>{
+          entry('继承代码','plus',()=>inheritExperiment(n,name))
+        }))
+      }
+      add(item);
+      if(!archived&&state.id)add(conclusionRow(name,n))
     }
     if(!old.experiments.length)add(node('p','此版本没有实验。'));
     return
   }
   bar.append(issues);
-  if(state.id){
+  if(state.id&&canEditExperiment()){
     const archive=btn('',archivedExperiments,false,'archive');
     archive.className='archive-open';archive.title='已归档的实验';
     archive.setAttribute('aria-label',archive.title);archive.setAttribute('aria-haspopup','dialog');
     bar.append(archive)
   }
-  bar.append(toggle);
+  if(canEditExperiment())bar.append(toggle);
+  if(state.role&&state.role!=="full")bar.prepend(node("small",roleLabels[state.role]));
   add(bar);
   const current=state;
-  const check=()=>{if(current===state&&issues.isConnected)backgroundChecks(issues)};
+  const check=()=>{if(current===state&&canEditExperiment()&&issues.isConnected)backgroundChecks(issues)};
   if(checks.has(current))check();
   else setTimeout(check,400);
   const groups=new Map(ordered(list,'experiment',n=>n).map(name=>[name,[]]));
@@ -869,7 +889,8 @@ function renderOverview(list,chats,expanded){
 function settings(){
   if(state.workspace){
     const id=input('工作区标识',state.id||'');id.disabled=!!state.id;
-    add(node('h3','工作区注册'),node('p',pin.workspace),row(id,btn(state.id?'取消注册':'注册',async()=>{
+    if(state.role&&state.role!=='full'&&state.id)add(node('h3','工作区权限'),node('p',roleLabels[state.role]));
+    else add(node('h3','工作区注册'),node('p',pin.workspace),row(id,btn(state.id?'取消注册':'注册',async()=>{
       if(!await ask(state.id?'取消工作区注册？':'注册工作区？',state.id?'将停止此工作区的监控和同步。':'注册后可使用监控和同步功能。'))return;
       await call(state.id?'unregister_workspace':'register_workspace',{id:id.value});await activate(pin.server,await call('workspace_status'))
     })))

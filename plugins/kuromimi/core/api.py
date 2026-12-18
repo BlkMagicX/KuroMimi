@@ -300,6 +300,8 @@ def remote(action, a, python="python3"):
         parts.append((conn.PACKAGE / "core/lifecycle.py").read_text(encoding="utf-8"))
     if action.startswith("explore_"):
         parts.append((conn.PACKAGE / "core/explore.py").read_text(encoding="utf-8"))
+    from .publication import workspace_proof
+    proof = workspace_proof(action,a)
     parts.append(
         "try:\n    print(json.dumps(remote_call("
         + repr(action)
@@ -307,6 +309,7 @@ def remote(action, a, python="python3"):
         + repr(a)
         + ","
         + repr(sync.EXTENSIONS)
+        + "," + repr(proof)
         + ")))\n"
         'except Exception as e:\n    print(json.dumps({"error":str(e)}))'
     )
@@ -386,8 +389,8 @@ def call(name, a, *, panel=False):
         # Resolve and validate the entire selection before changing saved preferences.
         resolved = workspace.resolve_workspace(a["workspace"])
         status = call("workspace_status", dict(server=conn.SERVER, workspace=resolved), panel=True)
-        if status["workspace"] != resolved or not status["writable"]:
-            raise ValueError("工作区不可写或路径已变化，请重新选择。")
+        if status["workspace"] != resolved:
+            raise ValueError("工作区路径已变化，请重新选择。")
         env = a.get("environment", status["environment"])
         if env not in status["environments"]:
             raise ValueError("Select an available environment")

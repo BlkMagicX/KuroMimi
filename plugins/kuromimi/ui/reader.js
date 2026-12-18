@@ -4,6 +4,18 @@ let closeReader=()=>{};
 const kinds={fig:'图片',tab:'表格',report:'报告'};
 const extOf=path=>path.split('.').pop().toLowerCase();
 const imageTypes={png:'png',jpg:'jpeg',jpeg:'jpeg',webp:'webp',svg:'svg+xml'};
+// File tabs belong to the host. Panel rows share these small, theme-aware glyphs.
+function fileIcon(path){
+  const ext=extOf(path);
+  const type=ext==='pdf'?'pdf':
+    Object.hasOwn(imageTypes,ext)||['eps','tif','tiff'].includes(ext)?'photo':
+    ['csv','tsv','xls','xlsx'].includes(ext)?'spreadsheet':
+    ['json','jsonl','ipynb','htm','html','py','js','yaml','yml'].includes(ext)?'code':
+    ['md','markdown','txt','docx','tex','rst'].includes(ext)?'document':'file';
+  const svg=icon(type);
+  svg.dataset.fileIcon=type;
+  return svg
+}
 function toolButton(label,key,run){
   const b=node('button',null,'tool-icon');b.append(icon(key));b.title=label;
   b.setAttribute('aria-label',label);b.onclick=run;return b
@@ -29,150 +41,221 @@ async function openNative(args){
     return !result?.isError&&result?.success!==false
   }catch{return false}
 }
-async function syncView(kind='',trail=[],packet=null,reuse=false){
-  closeReader();
-  content.replaceChildren();
+// Share the experiment disclosure with the chat list. Only index the open experiment.
+async function syncView(reuse=false){
   if(!state.sync.supported)return add(node('p','同步功能需要 macOS 或 Windows。'));
-  const old=state.filterVersion||0;
-  const exp=(old?state.historySelections?.[old]:state.experiment)||'';
-  const scope={id:state.id,...(exp?{experiment:exp}:{})};
-  const inventory={...scope,...(old?{version:String(old)}:{})};
-  const key=JSON.stringify(['Sync',old,exp]);
-  if(!packet){
-    const load=async()=>{
-      const data=await call('published_files',inventory);
-      if(data.id!==inventory.id)throw Error('工作区已变更，请重新打开。');
-      return data
-    };
-    try{return await pageRead(key,load,data=>syncView(kind,trail,data),reuse)}
-    catch(e){add(btn('刷新列表',()=>syncView(kind,trail),false,'sync'));throw e}
-  }
-  const data=packet;
-  if(data.id!==state.id)throw Error('工作区已变更，请重新打开。');
-  state.sync=data;
-  const names=data.experiments,valid=names.includes(exp),excluded=!old&&data.excluded.includes(exp);
-  if(!old){
-    state.experiments=names;
-    if(exp&&!valid)selectExperiment('')
-  }
-  const files=data.files,view=node('div',null,'reader'),listing=node('div',null,'browser-list');
-  let changedOnly=false,preview=null,dispose=()=>{},query='';
-  const refresh=()=>syncView(kind,trail);
-  const a=select(valid?choices(names):{'':names.length?'选择实验':'暂无实验',...choices(names)},valid?exp:'',v=>{
-    if(!v)return;
-    if(old){state.historySelections??={};state.historySelections[old]=v}
-    else selectExperiment(v);
-    return syncView(kind,kind?[kind]:[],null,true)
-  },'实验范围');
-  a.disabled=!names.length;
-  const types=select({'':'全部类型',...kinds},kind,v=>{kind=v;trail=v?[v]:[];browse()},'文件类型');
-  types.disabled=!valid||excluded;
-  const controls=row(a,types);controls.className='reader-filters';
-  if(data.versionCount>1){
-    const head=data.versionCount;
-    const versions=Object.fromEntries(Array.from({length:head},(_,i)=>['v'+(head-i),'主线 '+(head-i)+(i?' · 只读':' · 当前')]));
-    controls.prepend(select(versions,'v'+(old||head),value=>{
-      const n=Number(value.slice(1));
-      state.filterVersion=n===head?0:n;
-      return syncView('',[],null,true)
-    },'主线范围'));
-    controls.classList.add('versioned')
-  }
-  mimi.observe(data.enabled);
-  const auto=toolButton(data.enabled?'暂停工作区自动同步':'启用工作区自动同步',data.enabled?'pause':'play',()=>guard(async()=>{
+  const current=state,old=state.filterVersion||0;
+  let exp=(old?state.historySelections?.[old]:state.experiment)||'';
+  let data,kind='',changedOnly=false,query='',preview=null,dispose=()=>{},request=0,refreshed=0;
+  const key=name=>JSON.stringify(['Sync',old,name]);
+  const branches=new Map(),folders=(state.openFolders??=new Set());
+  const view=node('div',null,'reader'),tree=node('div',null,'sync-tree'),listing=node('div',null,'browser-list');
+  const count=node('small'),controls=node('div',null,'sync-controls');
+  const types=select({'':'全部类型',...kinds},kind,v=>{kind=v;changedOnly=false;query='';browse()},'文件类型');
+  const actions=barOf(),reload=toolButton('刷新列表','sync',()=>guard(()=>load(false)));
+  const auto=toolButton('','play',()=>guard(async()=>{
     if(!await ask(auto.title+'？',data.enabled?'保留已下载的文件。':'仅在成果变更时下载，可能覆盖本地同名文件。'))return;
-    await call(data.enabled?'disable_sync':'enable_sync');await refresh()
+    await call(data.enabled?'disable_sync':'enable_sync');await load(false)
   }));
-  auto.setAttribute('aria-pressed',String(data.enabled));
-  const reload=toolButton('刷新列表','sync',()=>guard(refresh));
   const pull=toolButton('同步当前实验或所选类型','download',()=>guard(async()=>{
-    const module=kind||trail[0],range=module?kinds[module]:'全部成果';
+    const range=kind?kinds[kind]:'全部成果';
     if(!await ask('同步「'+exp+'」的'+range+'？','仅下载新增或变化的文件，可能覆盖本地同名文件。'))return;
-    await call('sync_outputs',{experiment:exp,...(module?{module}:{})});await refresh()
+    await call('sync_outputs',{experiment:exp,...(kind?{module:kind}:{})});await load(false)
   }));
   const diff=toolButton('仅看变更','filter',()=>{changedOnly=!changedOnly;browse()});
-  const reveal=toolButton(fileLabel(),data.windows?'folder':'finder',()=>guard(()=>call('open_folder',{experiment:exp,...(trail[0]?{module:trail[0]}:{})})));
-  const count=node('small'),actions=barOf(count,diff,reveal,reload,pull,auto);
-  if(old)actions.replaceChildren(count,reload);
-  view.append(controls,actions,listing);add(view);
-  function leave(){dispose();dispose=()=>{};preview=null}
-  let refreshed=Date.now(),checking=false;
-  async function onReturn(){
-    if(locked||checking||preview||owner||switcher.open||document.hidden||!data.enabled||
-       !view.isConnected||Date.now()-refreshed<1500||view.contains(document.activeElement))return;
-    checking=true;
+  const reveal=toolButton(fileLabel(),state.sync.windows?'folder':'finder',()=>guard(()=>call('open_folder',{experiment:exp,...(kind?{module:kind}:{})})));
+  const find=input('搜索文件名');find.type='search';
+  find.oninput=()=>{query=find.value;draw()};
+  controls.append(types,reload);
+  if(!old)controls.append(auto);
+  actions.append(find,count);
+  if(!old)actions.append(diff,reveal,pull);
+  types.disabled=auto.disabled=true;
+  listing.hidden=true;
+  view.append(controls,tree,listing);add(view);
+  const active=()=>state===current&&view.isConnected&&(state.filterVersion||0)===old;
+  const pathOf=f=>f.path.split('/').slice(1);
+  const inventory=name=>({id:current.id,...(name?{experiment:name}:{}),...(old?{version:String(old)}:{})});
+  function selectName(name){
+    if(old){state.historySelections??={};state.historySelections[old]=name}
+    else selectExperiment(name);
+    exp=name;query='';changedOnly=false;request++
+  }
+  function leave(){
+    dispose();dispose=()=>{};preview=null;
+    listing.hidden=true;tree.hidden=controls.hidden=false;listing.replaceChildren()
+  }
+  function toggleBranch(name){
+    if(locked)return;
+    const next=exp===name?'':name;
+    if(exp&&branches.has(exp))foldExperiment(branches.get(exp).toggle,false);
+    selectName(next);info('');
+    types.disabled=true;
+    if(!next){
+      if(!data)load(true).catch(e=>info(e.message,true));
+      return
+    }
+    const branch=branches.get(name);
+    // Keep the previous fold at its natural height during collapse.
+    if(actions.isConnected&&actions.parentNode!==branch.detail){
+      actions.replaceWith(node('div',null,'reader-bar sync-placeholder'))
+    }
+    actions.remove();
+    branch.detail.querySelector('.sync-placeholder')?.remove();
+    branch.rows.replaceChildren(node('div',null,'reader-spin'));
+    foldExperiment(branch.toggle,true);
+    load(true).catch(e=>info(e.message,true))
+  }
+  let displayedVersionCount;
+  function outline(experiments,head){
+    const names=ordered(experiments,'experiment',n=>n);
+    if(head!==displayedVersionCount){
+      displayedVersionCount=head;
+      controls.querySelector('[aria-label="主线范围"]')?.remove();
+      if(head>1){
+        const versions=Object.fromEntries(Array.from({length:head},(_,i)=>['v'+(head-i),'主线 '+(head-i)+(i?' · 只读':' · 当前')]));
+        controls.prepend(select(versions,'v'+(old||head),value=>{
+          const n=Number(value.slice(1));state.filterVersion=n===head?0:n;
+          return show('Sync',true)
+        },'主线范围'))
+      }
+    }
+    if(!tree.childNodes.length||JSON.stringify([...branches.keys()])!==JSON.stringify(names)){
+      branches.clear();tree.replaceChildren();
+      for(const name of names){
+        const branch=experimentDisclosure(name,exp===name,'同步成果');
+        const rows=node('div',null,'browser-rows');
+        branch.detail.className='sync-detail';
+        branch.detail.append(rows);
+        branch.toggle.onclick=()=>toggleBranch(name);
+        tree.append(branch.line,branch.fold);
+        branches.set(name,{...branch,rows})
+      }
+      if(!names.length)tree.append(node('p','暂无实验。'))
+    }
+  }
+  function setup(packet){
+    if(!old)state.experiments=packet.experiments;
+    if(exp&&!packet.experiments.includes(exp))selectName('');
+    outline(packet.experiments,packet.versionCount);
+    data=packet;state.sync=packet;
+    types.disabled=!exp||!old&&packet.excluded.includes(exp);
+    auto.disabled=false;
+    auto.title=packet.enabled?'暂停工作区自动同步':'启用工作区自动同步';
+    auto.setAttribute('aria-label',auto.title);
+    auto.setAttribute('aria-pressed',String(packet.enabled));
+    auto.replaceChildren(icon(packet.enabled?'pause':'play'));
+    mimi.observe(packet.enabled);
+    browse()
+  }
+  async function load(cache,background=false){
+    const name=exp,seq=++request;
+    const fresh=()=>active()&&seq===request&&name===exp;
+    const entry=cache&&state.pages?.get(key(name));
+    const cached=entry&&Date.now()-entry.time<30000;
+    if(cached){
+      setup(entry.data);
+      if(Date.now()-entry.time<1200||!fresh())return
+    }
     try{
-      const update=await call('published_files',inventory);
-      if(!view.isConnected||preview||locked||update.id!==data.id)return;
-      refreshed=Date.now();rememberPage(key,update);
-      if(JSON.stringify(update.files)!==JSON.stringify(files)||update.enabled!==data.enabled||update.versionCount!==data.versionCount||
-         JSON.stringify(update.experiments)!==JSON.stringify(names)||JSON.stringify(update.excluded)!==JSON.stringify(data.excluded)){
-        await guard(()=>syncView(kind,trail,update))
-      }else data.listing=update.listing
-    }catch{if(view.isConnected)info('无法刷新同步状态，请稍后重试。',true)}
-    finally{checking=false}
+      const packet=await call('published_files',inventory(name));
+      if(!fresh())return;
+      if(packet.id!==current.id)throw Error('工作区已变更，请重新打开。');
+      rememberPage(key(name),packet);
+      refreshed=Date.now();
+      if(preview||background&&(locked||owner||switcher.open))return;
+      if((background||cached)&&data&&JSON.stringify({...data,listing:null})===JSON.stringify({...packet,listing:null})){
+        data.listing=packet.listing;return
+      }
+      setup(packet)
+    }catch(e){
+      if(!fresh())return;
+      if(!cached&&!background&&!branches.size)tree.replaceChildren(node('p','无法读取，点击刷新重试。'));
+      if(!cached&&!background&&!branches.get(name)?.detail.contains(actions)){
+        const rows=branches.get(name)?.rows;
+        if(rows)rows.replaceChildren(node('p','无法读取，点击刷新重试。'));
+      }
+      throw e
+    }
+  }
+  function onReturn(){
+    if(!active()||locked||preview||owner||switcher.open||document.hidden||!data?.enabled||
+       Date.now()-refreshed<1500||view.contains(document.activeElement))return;
+    refreshed=Date.now();
+    load(false,true).catch(()=>{if(active())info('无法刷新同步状态，请稍后重试。',true)})
   }
   window.addEventListener('focus',onReturn);
   document.addEventListener('visibilitychange',onReturn);
   closeReader=()=>{
-    leave();window.removeEventListener('focus',onReturn);
+    request++;leave();window.removeEventListener('focus',onReturn);
     document.removeEventListener('visibilitychange',onReturn);closeReader=()=>{}
   };
-  const pathOf=f=>f.path.split('/').slice(1);
+  function visibleFiles(){
+    return data.files.filter(f=>f.path.split('/')[0]===exp&&(!kind||pathOf(f)[0]===kind))
+  }
   function browse(){
-    leave();info('');
-    controls.hidden=actions.hidden=false;listing.replaceChildren();
-    const visible=files.filter(f=>!kind||pathOf(f)[0]===kind);
-    const pending=visible.filter(f=>f.pending).length;
-    count.textContent=(valid&&!excluded?(pending?pending+' 待同步':visible.length+' 个文件')+' · ':'')+(data.enabled?'自动':'已暂停');
-    if(old)count.textContent=valid?visible.length+' 个文件 · 历史只读':'历史只读';
-    count.title=visible.length+' 个文件，'+pending+' 个待同步';
-    pull.disabled=!visible.some(f=>f.pending&&(!trail.length||pathOf(f)[0]===trail[0]));diff.disabled=!pending;
-    diff.setAttribute('aria-pressed',String(changedOnly));reveal.disabled=!valid||excluded;
-    if(!valid||excluded){
-      listing.append(node('p',excluded?'此实验已移除本地副本。请在实验菜单中恢复同步。':'选择实验后查看成果。'));return
+    const branch=branches.get(exp);
+    if(!branch)return;
+    if(!old&&data.excluded.includes(exp)){
+      actions.remove();
+      branch.rows.replaceChildren(node('p','此实验已移除本地副本。请在实验菜单中恢复同步。'));return
     }
-    if(kind&&trail[0]!==kind)trail=[kind];
-    const list=visible.filter(f=>!changedOnly||f.pending);
-    const crumbs=barOf(),find=input('搜索文件名',query);
-    find.type='search';find.oninput=()=>{query=find.value;draw()};
-    const rows=node('div',null,'browser-rows');
-    listing.append(crumbs,rows);
-    function draw(){
-      const keyword=query.trim().toLocaleLowerCase();
-      const inFolder=f=>trail.every((part,i)=>part===pathOf(f)[i]);
-      if(trail.length&&!visible.some(inFolder))trail=kind?[kind]:[];
-      const up=toolButton('返回上一级','back',()=>{
-        if(trail.length===1&&kind){kind='';setChoice(types,'')}
-        trail.pop();query='';browse()
-      });
-      up.disabled=!trail.length;
-      const current=node('span',trail.join(' / ')||'全部文件','reader-name');
-      current.title=current.textContent;
-      if(!crumbs.contains(find))crumbs.append(up,current,find);
+    const loading=branch.rows.firstElementChild?.classList.contains('reader-spin');
+    const start=loading&&branch.detail.offsetHeight;
+    const visible=visibleFiles(),pending=visible.filter(f=>f.pending).length;
+    if(!pending)changedOnly=false;
+    count.textContent=old?visible.length+' 个文件 · 只读':pending?pending+' 待同步':visible.length+' 个文件';
+    pull.disabled=diff.disabled=!pending;
+    diff.setAttribute('aria-pressed',String(changedOnly));
+    find.value=query;
+    if(actions.parentNode!==branch.detail)branch.detail.prepend(actions);
+    draw();
+    // Smooth the second resize when the SSH response arrives after the fold opens.
+    if(start&&!branch.fold.getAnimations().length&&matchMedia('(prefers-reduced-motion:no-preference)').matches){
+      branch.detail.animate([{height:start+'px'},{height:branch.detail.offsetHeight+'px'}],
+        {duration:155,easing:'cubic-bezier(.2,0,0,1)'})
+    }
+  }
+  function draw(){
+    const branch=branches.get(exp);
+    if(!branch||!branch.detail.contains(actions))return;
+    const keyword=query.trim().toLocaleLowerCase();
+    const list=visibleFiles().filter(f=>(!changedOnly||f.pending)&&(!keyword||pathOf(f).join('/').toLocaleLowerCase().includes(keyword)));
+    const collator=new Intl.Collator(undefined,{numeric:true});
+    function render(parent,files,depth){
       const groups=new Map(),leaves=[];
-      for(const file of list){
-        if(!inFolder(file))continue;
-        const rest=pathOf(file).slice(trail.length);
-        if(keyword&&!rest.join('/').toLocaleLowerCase().includes(keyword))continue;
-        if(rest.length===1||keyword)leaves.push([rest.join('/'),file]);
-        else groups.set(rest[0],(groups.get(rest[0])||0)+1)
+      for(const file of files){
+        const parts=pathOf(file);
+        if(keyword||depth===parts.length-1)leaves.push([keyword?parts.join('/'):parts[depth],file]);
+        else{
+          const dir=parts[depth];
+          if(!groups.has(dir))groups.set(dir,[]);
+          groups.get(dir).push(file)
+        }
       }
-      const collator=new Intl.Collator(undefined,{numeric:true}),sort=([a],[b])=>collator.compare(a,b);
-      const fragment=document.createDocumentFragment();
-      for(const [folder,n] of groups){
-        const b=node('button',null,'browser-item');
-        b.append(icon('folder'),node('span',folder),node('small',n),icon('right'));
-        b.onclick=()=>{trail.push(folder);browse()};fragment.append(b)
+      const sort=([a],[b])=>collator.compare(a,b);
+      for(const [folder,items] of [...groups].sort(sort)){
+        const path=items[0].path.split('/').slice(0,depth+2).join('/');
+        const b=node('button',null,'browser-item sync-folder');
+        b.append(icon('down'),icon('folder'),node('span',folder),node('small',items.length));
+        const inner=node('div',null,'sync-children'),fold=disclosureFold(b,inner,folders.has(path));
+        if(!fold.inert)render(inner,items,depth+1);
+        b.onclick=()=>{
+          const on=fold.inert;
+          if(on&&!inner.childNodes.length)render(inner,items,depth+1);
+          if(on)folders.add(path);else folders.delete(path);
+          foldExperiment(b,on)
+        };
+        parent.append(b,fold)
       }
       for(const [label,file] of leaves.sort(sort)){
-        const b=node('button',null,'browser-item'),ext=extOf(label);
+        const b=node('button',null,'browser-item');
         b.title=label;
-        b.append(icon(imageTypes[ext]||ext==='pdf'?'picture':ext==='csv'?'table':'file'),node('span',label));
-        if(file.pending){const dot=node('i',null,'change-dot');dot.title=file.local?'有更新':'待下载';b.append(dot)}
+        b.append(fileIcon(file.path),node('span',label));
+        if(file.pending&&!old){const dot=node('i',null,'change-dot');dot.title=file.local?'有更新':'待下载';b.append(dot)}
         b.append(node('small',size(file.size)));
-        const args=()=>({...scope,listing:data.listing,path:file.path});
-        b.onclick=()=>guard(async()=>{if(!await openNative(args())&&view.isConnected)await read(file)});
+        const args=()=>({id:state.id,experiment:exp,listing:data.listing,path:file.path});
+        b.onclick=()=>guard(async()=>{if(!await openNative(args())&&active())await read(file)});
         if(nativeFiles&&(file.local||file.diff)){
           const menu=moreButton('文件操作 '+label,entry=>{
             if(file.diff)entry('查看修改','diff',async()=>{
@@ -180,21 +263,23 @@ async function syncView(kind='',trail=[],packet=null,reuse=false){
             });
             if(file.local)entry(fileLabel(),data.windows?'folder':'finder',()=>call('open_folder',{experiment:exp,module:pathOf(file)[0]}))
           });
-          const item=row(b,menu);item.className='line native-row';fragment.append(item)
-        }else fragment.append(b)
+          const item=row(b,menu);item.className='line native-row';parent.append(item)
+        }else parent.append(b)
       }
-      if(!fragment.childNodes.length)fragment.append(node('p',keyword?'没有匹配的文件。':changedOnly?'没有待同步的变更。':'暂无可读文件。'));
-      rows.replaceChildren(fragment)
     }
-    draw();
+    const fragment=document.createDocumentFragment();
+    render(fragment,list,kind?1:0);
+    if(!fragment.childNodes.length)fragment.append(node('p',keyword?'没有匹配的文件。':changedOnly?'没有待同步的变更。':'暂无可读文件。'));
+    branch.rows.replaceChildren(fragment)
   }
   async function read(file,showDiff=false){
     leave();info('');
+    const scope={id:state.id,experiment:exp};
     const token=preview={},current=()=>view.isConnected&&preview===token;
-    const back=toolButton('返回文件列表','back',browse);
+    const back=toolButton('返回文件列表','back',()=>{leave();branches.get(exp)?.toggle.focus({preventScroll:true})});
     const name=node('strong',file.path.split('/').pop(),'reader-name');name.title=file.path;
-    const head=barOf(back,name),body=node('div',null,'preview-body'),tools=barOf();
-    controls.hidden=actions.hidden=true;listing.replaceChildren(head,tools,body);
+    const head=barOf(back,fileIcon(file.path),name),body=node('div',null,'preview-body'),tools=barOf();
+    controls.hidden=tree.hidden=true;listing.hidden=false;listing.replaceChildren(head,tools,body);
     back.focus({preventScroll:true});
     if(file.local)head.append(toolButton(fileLabel(),data.windows?'folder':'finder',()=>guard(()=>call('open_folder',{experiment:exp,module:pathOf(file)[0]}))));
     async function displayDiff(){
@@ -238,7 +323,14 @@ async function syncView(kind='',trail=[],packet=null,reuse=false){
       }
     }catch(e){if(current())body.replaceChildren(node('p',e.message||'预览失败，请刷新重试。','error'))}
   }
-  browse()
+  const editions=state.history?.versions||state.versions;
+  const edition=editions?.[old-1];
+  const known=old?edition?.experiments?.filter(n=>!edition.archived?.includes(n)):state.experiments;
+  if(known?.length){
+    outline(known,editions?.length);
+    branches.get(exp)?.rows.append(node('div',null,'reader-spin'));
+    load(reuse).catch(e=>{if(active())info(e.message,true)})
+  }else await load(reuse)
 }
 
 function visualPreview(bytes,ext,body,tools){

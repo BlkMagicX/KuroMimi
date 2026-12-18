@@ -58,6 +58,22 @@ def all_experiments():
                       if not p.name.startswith((".", "__")) and p.is_dir(follow_symlinks=False))
 
 
+# The original publication list remains the sole source of mainline write access.
+EXPERIMENT_WRITES = frozenset({
+    "explore_conclusion_save", "experiment_prepare", "experiment_confirm",
+    "occam_ensure", "occam_apply", "start_experiment", "resume_experiment", "stop_experiment",
+})
+WORKSPACE_WRITES = EXPERIMENT_WRITES | {"access_check", "unregister_workspace"}
+
+
+def device_role(data, device):
+    if not data["versions"] or (device and device in data["devices"]):
+        return "full"
+    if device and data.get("members", {}).get(device, {}).get("role") == "experiment":
+        return "experiment"
+    return "read"
+
+
 def lineage():
     root = Path(".explore")
     try:

@@ -7,9 +7,13 @@ description: Open remote SSH development workspaces, manage research experiments
 
 Write skill instructions in English and desktop control labels in Simplified Chinese. Respond in the user's language.
 
+## Collaboration
+
+Check the live workspace_status role before writes and after switching projects. Full access permits confirmed mainline edits, permissions and experiment work. Experiment access permits active experiment work and conclusions through the panel. Use scoped experiment tools only. Read access permits reading and pulling published results only. Never use a different workspace, shell, client or direct SSH to bypass these roles. All roles can inspect published editions, read conclusions and sync. Never change a grant for the user. Only the user manages public device keys in Explore.
+
 ## Research mainline
 
-Each registered workspace on a server has one shared active edition. Authorized readers see the server copy in Explore independently of output sync. The current edition remains editable until the next edition is successfully published. Only then does the previous edition freeze, including its final edits and experiment membership. Never branch or rewrite history.
+Each registered workspace on a server has one shared active edition. Authorized readers see the server copy in Explore independently of output sync. The current edition remains editable until the next edition is successfully published. Only then does the previous edition freeze, including its final edits and experiment membership. Never branch or rewrite history. In Explore, import Markdown files and review the rendered changes before confirming.
 
 For a requested edit in a development chat, call `mainline_read` with the pinned server, canonical workspace and registration ID. Use `mainline_propose` with that scope, the returned revision, one existing document path and the complete proposed Markdown as content. Keep unrelated material intact. This only stages a local draft. The user reviews and confirms the exact edit in Explore on an authorized device. If another client changed the revision, read again and reconcile before proposing. Never sign or confirm on the user's behalf. Store the outline, baseline and change notes exclusively in the server workspace under `.explore/<version>/`. Never mirror them in `core/`. Never edit the server index, documents or authorization outside Explore. In a restricted theory chat, use Explore’s separate local Agent editor to request a revision and keep the chat itself tool-free.
 
@@ -34,6 +38,8 @@ Use each direct, non-hidden, non-symlink directory under `experiments/` as the u
 - Pass the binding's server, workspace and experiment when opening a scoped panel. A selection in the panel controls its views only. Never repoint an existing chat to another experiment. If a folder disappears, stop actions that depend on it. Do not recreate it, silently select another experiment or infer an alias from a similar name.
 - Run from the workspace root. Use one exact-name tmux session per experiment when execution is requested. Multiple chats share that session. Inspect it before starting or resuming. Keep stages in that session. Avoid duplicate sessions, suffixes and interruption of existing jobs. An idle experiment has no session. Never start one just to populate the monitor.
 - Review, reveal and pull `outputs/<experiment>/{fig,tab,report}` for the selected experiment. Pass the explicit experiment to these tools. Narrow by module when requested. A batch operation requires explicit workspace-wide intent. Keep exclusions and registration checks intact.
+
+The user writes the optional experiment conclusion in the Experiments tab or imports it from a file. Reserve outputs/<experiment>/report/conclusion.md for this purpose. Do not generate, overwrite, or clear it as part of a job or a report. The limit is 1,500 Unicode characters including Markdown. A frozen edition is read-only.
 
 ## Desktop access
 
@@ -63,7 +69,7 @@ Deleting a chat requires the exact title in the panel. The panel deletes its bou
 
 Use the conversation overflow menu to rename the user-supplied note, pin, archive or delete a chat. Rename and Archive use the verified local Codex thread ID. Restoring a chat is a Codex action. Pinned rows are device-local KuroMimi preferences, scoped to the exact server and workspace. Never edit Codex storage directly.
 
-The Sync selector lists every non-archived experiment in the selected edition, including experiments with no files. Load only the selected experiment's fig, tab and report modules. Historical results are read-only. Viewing them never changes the active experiment for execution. Only the user enables automatic pulls or approves manual transfers. Never include raw, symlinks or hidden subtrees.
+The Sync tree lists every non-archived experiment in the selected edition, including experiments with no files. Load only the selected experiment's fig, tab and report modules. Historical results are read-only. Viewing them never changes the active experiment for execution. Only the user enables automatic pulls or approves manual transfers. Never include raw, symlinks or hidden subtrees.
 
 Open an explicitly selected document or result in the Codex file viewer when available. Prefer verified current local copies. A remote preview uses a private read-only temporary file outside the sync tree. Never overwrite a local result or change synchronization settings to preview a file. Fall back to the inline reader when the host cannot open a file.
 
@@ -71,7 +77,7 @@ Open an explicitly selected document or result in the Codex file viewer when ava
 
 Treat `$kuromimi` or `$kuromimi start` as a request to resume the saved project, or to configure the first server if none exists. For a request for the panel alone, use the `kuromimi` tool. Use `list_servers` and respect the user's current selection. Use the chosen server and canonical Linux workspace in every subsequent call, including after other chats change the saved workspace. Never carry a project into a new server by accident.
 
-Verify the selection with `workspace_status` and open VS Code with `open_vscode` by default unless headless operation is requested. For a new path use `open_workspace` first. Read applicable project and parent instructions. Open the KuroMimi component with the selected server and path when the user wants desktop controls. On a new client use the connection guide before remote access. If the host has no interactive widgets, use the same tools directly. For a client without MCP, follow the [CLI guide](references/commands.md).
+Verify the selection with `workspace_status` and open VS Code with `open_vscode` only for full access unless headless operation is requested. For a new path use `open_workspace` first. Read applicable project and parent instructions. Open the KuroMimi component with the selected server and path when the user wants desktop controls. On a new client use the connection guide before remote access. If the host has no interactive widgets, use the same tools directly. For a client without MCP, follow the [CLI guide](references/commands.md).
 
 ## Work
 

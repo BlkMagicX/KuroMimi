@@ -132,6 +132,9 @@ def prepare_chat(api, pin, status, exp, action):
     if theory:
         updated, refs = theory_context(api, pin, status, exp)
         return updated, rules + refs
+    role = status.get("role","full")
+    if action=="new" and role=="read":
+        raise ValueError("当前设备仅可阅读和同步。")
     head = status["mainlineVersion"]
     if status.get("id"):
         snapshot = api.remote("explore_chat", dict(pin, id=status["id"], head=head,
@@ -147,7 +150,11 @@ def prepare_chat(api, pin, status, exp, action):
         if action == "new" and any(n.casefold() == exp.casefold() for n in status["experiments"]):
             raise ValueError("实验已存在，请展开该实验并新建对话。")
         refs = "\nNo published mainline. Do not assume an outline."
-    scope = dict(pin, id=status.get("id"), experiment=exp, version=head, environment=status["environment"],
+    if role=="read":
+        rules += "\nRead-only collaborator. Only inspect existing evidence and pull published results. Never write, run, launch an editor or change a remote resource."
+    elif role=="experiment":
+        rules += "\nExperiment editor. Only modify active experiment files and outputs. Never modify shared code, mainline documents or access settings. Use scoped experiment tools."
+    scope = dict(pin, id=status.get("id"), role=role, experiment=exp, version=head, environment=status["environment"],
                  interpreter=status["environments"][status["environment"]],
                  code=f"experiments/{exp}/", outputs=f"outputs/{exp}/", tmux=exp)
     return "", (rules + "\nThis experiment alone owns the work. Treat the note as a label. "
@@ -169,7 +176,7 @@ def thread_context(marker):
     if marker.startswith("# KuroMimi theory"):
         return marker
     return marker + (
-        "\nUse mainline_read and mainline_propose for requested edits to the current edition. "
+        "\nRecheck workspace_status for the current device role. Only full access may propose edits using mainline_read and mainline_propose. "
         "Only a user in Explore can approve a draft. "
         "Focus on one question in the bound experiment. The user supplies the actual task. "
         "Before a generic write or run, call ensure_layout for this active experiment. "

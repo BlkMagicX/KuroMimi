@@ -250,6 +250,28 @@ with tempfile.TemporaryDirectory() as tmp:
     assert server.VERSION == json.loads(Path("plugins/kuromimi/plugin.json").read_bytes())["version"]
     assert all(server.TOOLS[n]["_meta"]["ui"]["visibility"]==["app"] for n in occam.OPS)
     assert server.PANEL==set(occam.OPS)
+    assert all(server.TOOLS[n]["_meta"]["ui"]["visibility"]==["app"]
+               for n in ("conclusion_read","conclusion_save","explore_confirm"))
+    from types import SimpleNamespace
+    import cli
+    with patch.object(cli.api,"remote") as check:
+        for action in ("sync","read","monitor","ls"):
+            cli.check_access(SimpleNamespace(action=action))
+        check.assert_not_called()
+        for action,scope,opts in (
+            ("write","experiment",dict(path="experiments/trial/test.py")),
+            ("write","full",dict(path="core/logic.py")),
+            ("layout","experiment",dict(python="python3",arguments=["extend","experiment","trial"])),
+            ("layout","full",dict(python="python3",arguments=["extend","method","trial"])),
+            ("run","full",{}),("shell","full",{}),("start","full",{})):
+            cli.check_access(SimpleNamespace(action=action,**opts))
+            check.assert_called_with("access_check",dict(scope=scope,operation=action))
+        try:
+            cli.check_access(SimpleNamespace(action="write",path="outputs/trial/report/conclusion.md"))
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("A generic write cannot replace an experiment conclusion")
     assert all(t not in server.html() for t in ("/*OCCAM*/","/*PANEL*/","__KUROMIMI_VERSION__"))
     assert "layout_confirm" in server.html()
     assert ("com.google.antigravity/ui" in server.TOOLS["kuromimi"]["_meta"]) == occam.AGY

@@ -137,18 +137,28 @@ function foldExperiment(toggle,on){
   toggle.setAttribute('aria-expanded',String(on));
   fold.inert=!on
 }
-function experimentRow(name,chats,expanded){
-  const toggle=node('button',null,'exp-toggle');
-  toggle.title=name+' · 管理对话';
-  toggle.append(icon('down'),icon('folder'),node('span',name));
-  if(isPinned('experiment',name))toggle.append(icon('pin'));
-  if(chats.length)toggle.append(node('small',chats.length+' 条对话'));
-  const fold=node('div',null,'chat-fold'),detail=node('div',null,'chat-list');
-  fold.id='experiment-chats-'+content.childElementCount;
+let disclosureId=0;
+function disclosureFold(toggle,detail,expanded){
+  const fold=node('div',null,'chat-fold');
+  fold.id='disclosure-'+(++disclosureId);
   fold.append(detail);
   fold.inert=!expanded;
   toggle.setAttribute('aria-controls',fold.id);
   toggle.setAttribute('aria-expanded',String(expanded));
+  return fold
+}
+function experimentDisclosure(name,expanded,label){
+  const toggle=node('button',null,'exp-toggle');
+  toggle.title=name+' · '+label;
+  toggle.append(icon('down'),icon('folder'),node('span',name));
+  if(isPinned('experiment',name))toggle.append(icon('pin'));
+  const detail=node('div',null,'chat-list'),fold=disclosureFold(toggle,detail,expanded);
+  const line=row(toggle);line.className='line experiment';
+  return {line,toggle,detail,fold}
+}
+function experimentRow(name,chats,expanded){
+  const {line,toggle,detail,fold}=experimentDisclosure(name,expanded,'管理对话');
+  if(chats.length)toggle.append(node('small',chats.length+' 条对话'));
   toggle.onclick=()=>{
     if(locked)return;
     const on=fold.inert;
@@ -158,9 +168,9 @@ function experimentRow(name,chats,expanded){
     selectExperiment(on?name:'');
     if(on)refreshChats()
   };
-  const line=row(toggle);line.className='line experiment';
   // Restoring an archive can make identically named chats visible together.
   // Bind actions to the immutable ID. The relative label is display-only.
+  if(state.id)detail.append(conclusionRow(name));
   chatRows(detail,name,chats);
   add(line,fold);return line
 }

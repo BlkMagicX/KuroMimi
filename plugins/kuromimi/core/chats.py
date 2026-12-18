@@ -436,7 +436,7 @@ def _manage(action, a, api):
             if project and canonical != sync.workspace_dir(conn.ROOT, server, status["id"]):
                 raise ValueError("Codex 项目与当前同步路径不一致。")
             options = {}
-            if theory:
+            if theory or status.get("role")=="read":
                 options.update(sandbox="read-only",approvalPolicy="never",environments=[],
                     selectedCapabilityRoots=[],config={"features.shell_tool":False,"features.multi_agent":False})
             if project:

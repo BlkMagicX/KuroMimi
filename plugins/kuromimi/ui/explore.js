@@ -55,6 +55,7 @@ async function exploreView(reuse=false){
 }
 async function showLine(n,path='mainline.md',chats=visibleChats?.chats||[],fallback=false){
   closeReader();
+  updateRole(state.history.role);
   const data=state.history,versions=data.versions,head=versions.length,v=versions[n-1];
   const isHead=n===head;
   const native=nativeFiles&&!fallback;
@@ -90,8 +91,8 @@ async function showLine(n,path='mainline.md',chats=visibleChats?.chats||[],fallb
       }
     }
     entry('刷新','sync',()=>show('Explore'));
-    entry('本机发布公钥','file',showDevice);
-    if(data.allowed)entry('授权其他设备','plus',approveDevice)
+    entry('本机公钥 · '+roleLabels[data.role||'read'],'file',showDevice);
+    if(data.allowed)entry('协作权限','server',manageAccess)
   }));
   if(!head)tools.append(toolButton('刷新','sync',()=>guard(()=>show('Explore'))));
   for(const item of [...versions].reverse()){
@@ -130,7 +131,7 @@ async function showLine(n,path='mainline.md',chats=visibleChats?.chats||[],fallb
           await comparePapers(n,content.querySelector('.line-paper'))
         }
       });
-      for(const a of v.attachments)entry(a,'file',()=>previewDocument(n,'attachments/'+a))
+      for(const a of v.attachments)entry(a,fileIcon(a),()=>previewDocument(n,'attachments/'+a))
     }));
     tabs.append(node('small',v.date));
     main.append(tabs);
@@ -177,7 +178,7 @@ async function refreshLine(){
   refreshingLine=true;lastLineCheck=Date.now();
   try{
     const data=await lineCall('state');
-    if(!idle()||(data.revision===previous.revision&&data.draft===previous.draft&&data.allowed===previous.allowed))return;
+    if(!idle()||(data.revision===previous.revision&&data.draft===previous.draft&&data.role===previous.role&&data.accessRevision===previous.accessRevision))return;
     const follow=state.line===previous.versions.length;
     invalidatePages();state.history=data;
     await showLine(follow?data.versions.length:state.line,follow&&previous.versions.length!==data.versions.length?'mainline.md':state.linePath,
@@ -189,22 +190,59 @@ window.addEventListener('focus',refreshLine);
 document.addEventListener('visibilitychange',refreshLine);
 setInterval(refreshLine,30000);
 
+// File imports are local until the user confirms a save.
+function documentImport(label,accept,receive,error,setBusy,limit=0){
+  const picker=node('input');
+  picker.type='file';picker.hidden=true;picker.accept=accept;
+  const choose=toolButton(label,'plus',()=>{picker.value='';picker.click()});
+  choose.type='button';
+  picker.onchange=async()=>{
+    const file=picker.files[0];
+    if(!file)return;
+    setBusy(true);error.textContent='';
+    try{
+      if(!accept.split(',').some(ext=>file.name.toLowerCase().endsWith(ext)))throw Error('请选择 '+accept+' 文件。');
+      if(file.size>24*1024*1024)throw Error('文件超过 24 MiB。');
+      if(limit&&file.size>4*limit+3)throw Error('文件超过 1500 个字符，未替换当前内容。');
+      const text=new TextDecoder('utf-8',{fatal:true}).decode(await file.arrayBuffer()).replace(/\r\n?/g,'\n');
+      if(!text.trim()||text.includes('\0'))throw Error('请选择非空的 UTF-8 文档。');
+      await receive(text,file.name)
+    }catch(e){error.textContent=e instanceof TypeError?'请使用 UTF-8 编码。':e.message}
+    finally{setBusy(false)}
+  };
+  return {picker,choose}
+}
 async function editLine(path){
   const data=state.history,version=data.versions.length,revision=data.revision;
   const draft=path?null:(await lineCall('draft',{revision})).draft;
   if(!path&&(!draft||draft.ticket!==data.draft))throw Error('草稿已变化，请刷新。');
   path=path||draft.path;
-  const original=decodeDoc(await readDoc(version,path)).replace(/\r\n?/g,"\n");
-  const form=node('form',null,'publication revision'),editor=node('textarea');
-  editor.setAttribute('aria-label',path);editor.spellcheck=false;
-  editor.value=draft?.content??original;
-  const before=node('details'),source=node('pre',original);
+  const original=decodeDoc(await readDoc(version,path)).replace(/\r\n?/g,'\n');
+  const form=node('form',null,'publication revision'),preview=node('div',null,'preview-body');
+  const before=node('details'),source=node('div',null,'preview-body');
   before.append(node('summary','查看原文'),source);
-  const prompt=input('告诉本机 Agent 如何修改'),generate=node('button','生成修改');
+  const agent=node('details'),prompt=input('告诉本机 Agent 如何修改'),generate=node('button','生成修改');
+  agent.append(node('summary','请本机 Agent 修改'),row(prompt,generate));
   const error=node('p',null,'error'),cancel=node('button','取消'),ok=node('button','继续','accent');
-  const discard=node('button','丢弃草稿');
+  const discard=node('button','丢弃草稿'),fileLabel=node('span');
   for(const b of [generate,cancel,discard])b.type='button';
-  const update=()=>{ok.disabled=!editor.value.trim()||editor.value===original;generate.disabled=!prompt.value.trim()};
+  let text=original,busy=false;
+  const {picker,choose}=documentImport('导入 Markdown 文件','.md',render,error,update);
+  const selectFile=node('button',null,'publication-file');
+  selectFile.type='button';selectFile.append(fileIcon(path),fileLabel);selectFile.onclick=()=>choose.click();
+  const fileRow=node('div',null,'publication-item');fileRow.append(selectFile);
+  async function render(value,label){
+    await previewAssets('md',value);
+    preview.replaceChildren(plainPaper(value));
+    fileLabel.textContent=label;selectFile.title=label;
+    text=value;before.hidden=value===original
+  }
+  function update(wait=false){
+    busy=wait;
+    ok.disabled=busy||!text.trim()||text===original;
+    choose.disabled=selectFile.disabled=discard.disabled=prompt.disabled=busy;
+    generate.disabled=busy||!prompt.value.trim()
+  }
   cancel.onclick=()=>form.closest('dialog').close();
   discard.onclick=async()=>{
     if(!await ask('丢弃这份本地草稿？','服务器上的主线不变。'))return;
@@ -214,24 +252,24 @@ async function editLine(path){
     }catch(e){error.textContent=e.message}
   };
   generate.onclick=async()=>{
-    generate.disabled=ok.disabled=discard.disabled=true;editor.readOnly=prompt.readOnly=true;
-    error.textContent='';generate.setAttribute('aria-busy','true');
+    update(true);error.textContent='';generate.setAttribute('aria-busy','true');
     try{
-      const result=await lineCall('suggest',{revision,path,instruction:prompt.value,content:editor.value});
-      editor.value=result.content;before.open=true
+      const result=await lineCall('suggest',{revision,path,instruction:prompt.value,content:text});
+      await render(result.content,'修改草稿')
     }catch(e){error.textContent=e.message}
-    finally{
-      editor.readOnly=prompt.readOnly=discard.disabled=false;
-      generate.removeAttribute('aria-busy');update()
-    }
+    finally{generate.removeAttribute('aria-busy');update()}
   };
-  editor.oninput=prompt.oninput=update;
+  prompt.oninput=()=>update();
   prompt.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing){e.preventDefault();generate.click()}};
   form.onsubmit=e=>{e.preventDefault();if(!ok.disabled)form.closest('dialog').close('ok')};
-  form.append(node('h3','主线 '+version+' · '+path),before,editor,row(prompt,generate),error,draft?row(discard,cancel,ok):row(cancel,ok));
+  const actions=row(choose,...(draft?[discard]:[]),cancel,ok);actions.classList.add('publication-actions');
+  form.append(node('h3','主线 '+version+' · '+path),picker,fileRow,preview,before,agent,error,actions);
+  await previewAssets('md',original);
+  source.append(plainPaper(original));
+  await render(draft?.content??original,draft?'修改草稿':'导入 Markdown 文件');
   update();
   while(await showForm(form,'修改当前主线')){
-    const value=await encodeUpload(new Blob([editor.value],{type:'text/markdown'}));
+    const value=await encodeUpload(new Blob([text],{type:'text/markdown'}));
     try{
       if(!await commitLine('revise',{version,files:{[path]:value}},'确认修改主线 '+version+'？',
           path+' 将写入服务器，授权成员可见。版本号和实验归属不变。'))continue;
@@ -240,9 +278,67 @@ async function editLine(path){
   }
   if(draft)await show('Explore')
 }
+
+function conclusionRow(name,version=0){
+  const scope={id:state.id,experiment:name,...(version?{version:String(version)}:{})};
+  const box=node('div',null,'conclusion'),head=node('div',null,'conclusion-head');
+  const toggle=node('button',null,'conclusion-toggle'),body=node('div',null,'preview-body');
+  toggle.append(icon('right'),'实验结论');
+  toggle.setAttribute('aria-expanded','false');body.hidden=true;
+  const open=async edit=>{
+    const current=state;
+    const data=await call('conclusion_read',scope);
+    if(!box.isConnected||state!==current)return;
+    const text=!version&&canEditExperiment()&&(edit||!data.text)?await editConclusion(scope,data):data.text;
+    if(text==null||!box.isConnected)return;
+    await previewAssets('md',text);
+    body.replaceChildren(text?plainPaper(text):node('p','暂无结论。'));
+    body.hidden=false;toggle.setAttribute('aria-expanded','true')
+  };
+  toggle.onclick=()=>{
+    if(body.hidden)return guard(()=>open(false));
+    body.hidden=true;toggle.setAttribute('aria-expanded','false')
+  };
+  head.append(toggle);
+  if(!version&&canEditExperiment())head.append(toolButton('编辑实验结论','pencil',()=>guard(()=>open(true))));
+  box.append(head,body);
+  return box
+}
+async function editConclusion(scope,data){
+  const form=node('form',null,'publication revision'),editor=node('textarea');
+  editor.setAttribute('aria-label','实验结论');editor.value=data.text;editor.spellcheck=false;
+  editor.placeholder='输入结论，或用 + 导入 Markdown 或文本文件';
+  const count=node('small'),error=node('p',null,'error'),cancel=node('button','取消'),save=node('button','保存到服务器','accent');
+  count.setAttribute('aria-live','polite');error.setAttribute('role','alert');
+  const {picker,choose}=documentImport('导入实验结论','.md,.txt',text=>{
+    if(Array.from(text).length>1500)throw Error('文件超过 1500 个字符，未替换当前内容。');
+    editor.value=text
+  },error,update,1500);
+  function update(busy=false){
+    const length=Array.from(editor.value).length;
+    count.textContent=length+' / 1500';
+    count.classList.toggle('error',length>1500);
+    editor.readOnly=choose.disabled=busy;
+    save.disabled=busy||length>1500||!editor.value.trim()||editor.value===data.text
+  }
+  cancel.type='button';cancel.onclick=()=>form.closest('dialog').close();
+  editor.oninput=()=>{error.textContent='';update()};
+  form.onsubmit=e=>{e.preventDefault();if(!save.disabled)form.closest('dialog').close('ok')};
+  const actions=row(choose,count,cancel,save);actions.classList.add('publication-actions');
+  const title=node('h3',scope.experiment+' · 实验结论');
+  form.append(title,picker,editor,error,actions);
+  save.title='保存到服务器的 report/conclusion.md';
+  update();
+  while(await showForm(form,'实验结论')){
+    try{
+      const result=await call('conclusion_save',{...scope,revision:data.revision,content:editor.value});
+      return result.text
+    }catch(e){error.textContent=e.message}
+  }
+}
 async function commitLine(action,fields,title,detail){
   const data=state.history;
-  const payload={revision:data.revision,scope:[data.experiments,data.archived],...fields};
+  const payload={revision:data.revision,accessRevision:data.accessRevision||'',scope:[data.experiments,data.archived],...fields};
   const receipt=await lineCall('prepare',{action,content:JSON.stringify(payload)});
   if(!await ask(title,detail))return false;
   await lineCall('confirm',receipt);
@@ -306,7 +402,7 @@ async function publicationForm(action){
       const line=node('div',null,'publication-item');
       const label=node('button',null,'publication-file');
       label.type='button';
-      label.append(icon('file'),node('span',name));
+      label.append(fileIcon(name),node('span',name));
       if(!item){
         label.classList.add('empty');
         label.append(node('small',required.includes(name)?'必填':'可选'));
@@ -349,7 +445,8 @@ async function publicationForm(action){
     try{
       for(const file of batch){
         const key=file.name.toLowerCase();
-        const name=Object.hasOwn(docHints,key)?key:target||file.name;
+        if(target&&Object.hasOwn(docHints,key)&&target!==key)throw Error('请选择 '+target+' 对应的文件。');
+        const name=target|| (Object.hasOwn(docHints,key)?key:file.name);
         const id=name.toLowerCase();
         if(names.has(id)||[...files.keys()].some(k=>k.toLowerCase()===id&&!slots.includes(k)))throw Error('文件名重复，'+name);
         if(Object.hasOwn(docHints,name)&&!slots.includes(name))throw Error('当前版本不需要 '+name);
@@ -387,22 +484,75 @@ async function publicationForm(action){
   }
 }
 async function showDevice(){
-  const key=state.history.device||(await lineCall('device')).device;
-  const form=node('form'),field=input('本机发布公钥',key);
+  const key=(await lineCall('device')).device;
+  const form=node('form'),field=input('本机公钥',key);
   field.readOnly=true;field.onfocus=()=>field.select();field.onclick=()=>field.select();
-  form.method='dialog';form.append(node('h3','本机发布公钥'),field,node('p','将公钥交给已授权设备，在主线菜单中选择“授权其他设备”。'),row(node('button','完成')));
-  await showForm(form,'本机发布公钥')
+  form.method='dialog';form.append(node('h3','本机公钥'),field,node('p','把公钥交给有完全访问权限的成员，在「探索 → … → 协作权限」添加。'),row(node('button','完成')));
+  await showForm(form,'本机公钥')
 }
-async function approveDevice(){
-  const target=await renamePrompt('授权其他设备','','粘贴对方在探索页提供的发布公钥。','继续');
-  if(target&&await commitLine('approve',{version:state.history.versions.length,target},'允许这台设备发布主线？',target))await show('Explore')
+async function manageAccess(){
+  const data=await lineCall('state');
+  state.history=data;updateRole(data.role);
+  if(!data.allowed){await show('Explore');return}
+  const keys=[...new Set([...data.devices,...Object.keys(data.members)])].filter(k=>k!==data.device);
+  const roleOf=k=>data.devices.includes(k)?'full':data.members[k]?.role||'read';
+  const form=node('form',null,'members'),list=node('div',null,'member-list');
+  const close=node('button','完成'),create=node('button','添加设备','accent');
+  let target='';
+  form.method='dialog';create.value='ok';
+  form.append(node('h3','协作权限'),node('p','此工作区默认仅阅读。所有设备均可查看主线、实验结论并同步成果。'),list,row(close,create));
+  for(const key of keys){
+    const b=node('button'),label=data.members[key]?.label;
+    b.type='button';b.title=key;
+    b.append(node('span',label?label+' · '+key.slice(-6):'设备 · '+key.slice(-10)),node('small',roleLabels[roleOf(key)]),icon('right'));
+    b.onclick=()=>{target=key;form.closest('dialog').close('ok')};
+    list.append(b)
+  }
+  if(!await showForm(form,'协作权限'))return;
+  const field=input('设备公钥',target),label=input('设备备注（可选）',data.members[target]?.label||'');
+  field.readOnly=!!target;field.spellcheck=false;label.maxLength=48;
+  const edit=node('form',null,'members'),options=node('div',null,'member-options');
+  const descriptions={full:'编辑主线、实验和协作权限',experiment:'编辑实验和结论，主线只读',read:'查看主线、实验和结论'};
+  const cancel=node('button','取消'),ok=node('button','继续','accent');
+  edit.method='dialog';ok.value='ok';
+  edit.append(node('h3',target?'修改权限':'添加设备'),field,label,options,node('p','三档均可同步。权限仅适用于 KuroMimi，不更改 SSH 账号权限。'),row(cancel,ok));
+  for(const [role,name] of Object.entries(roleLabels)){
+    const item=node('label'),radio=node('input'),text=node('span',name);
+    radio.type='radio';radio.name='role';radio.value=role;radio.checked=role===roleOf(target);
+    text.append(node('small',descriptions[role]));item.append(radio,text);options.append(item)
+  }
+  function valid(){
+    const key=field.value.trim(),role=edit.elements.role.value;
+    ok.disabled=!/^ssh-ed25519 [A-Za-z0-9+/]{68}$/.test(key)||key===data.device||
+      !!target&&role===roleOf(target)&&label.value.trim()===(data.members[target]?.label||'')
+  }
+  field.oninput=()=>{
+    const key=field.value.trim();
+    if(keys.includes(key)){
+      edit.elements.role.value=roleOf(key);
+      label.value=data.members[key]?.label||''
+    }
+  };
+  edit.oninput=valid;valid();
+  cancel.type='button';cancel.onclick=()=>edit.closest('dialog').close();
+  edit.onsubmit=e=>{e.preventDefault();if(!ok.disabled)edit.closest('dialog').close('ok')};
+  while(await showForm(edit,'设备权限')){
+    const key=field.value.trim(),role=edit.elements.role.value;
+    const name=label.value.trim(),device=(name||'设备')+' · '+key.slice(-10);
+    const change=roleLabels[roleOf(key)]+' → '+roleLabels[role];
+    if(await commitLine('approve',{version:data.versions.length,target:key,role,label:name},
+       '确认保存协作权限？',device+'　'+change+'。'+descriptions[role]+'。')){
+      await show('Explore');info('已保存 · '+roleLabels[role]);return
+    }
+  }
 }
 async function inheritExperiment(n,name){
   const target=await renamePrompt('继承实验代码','','只复制「'+name+'」的代码，使用新实验名，不带入结果、会话或对话。','继续');
   if(!target)return;
   const data=await lineCall('state');state.history=data;
   if(data.versions.length!==state.versions.length)throw Error('主线已变化，请重新打开实验栏。');
-  if(!data.allowed)throw Error('请先在探索页授权本机。');
+  updateRole(data.role);
+  if(!canEditExperiment())throw Error('当前设备仅可阅读和同步。');
   if(await commitLine('inherit',{version:n,experiment:name,target},'创建「'+target+'」？','新实验归入当前主线 '+data.versions.length+'。')){
     state.filterVersion=0;checks.delete(state);await overview(target)
   }
@@ -418,7 +568,7 @@ async function resultPicker(n,name='',cite=false){
     if(name&&path.split('/')[0]!==name)continue;
     if(cite&&!/\.(pdf|png|webp|jpe?g|md|txt|jsonl?|csv|tex|rst|html?)$/i.test(path))continue;
     const b=node('button',null,'browser-item');b.type='button';b.title=path;
-    b.append(icon('file'),node('span',name?path.slice(name.length+1):path),node('small',size(files[path])));
+    b.append(fileIcon(path),node('span',name?path.slice(name.length+1):path),node('small',size(files[path])));
     b.onclick=()=>{value='outputs/'+path;form.closest('dialog').close('ok')};
     list.append(b)
   }
@@ -438,7 +588,7 @@ async function previewDocument(n,path){
   await previewAssets(ext);
   const dlg=node('dialog',null,'line-preview'),body=node('div',null,'preview-body'),tools=barOf();
   const done=node('button','完成');done.onclick=()=>dlg.close();
-  dlg.append(barOf(node('strong',path.split('/').pop(),'reader-name'),done),tools,body);
+  dlg.append(barOf(fileIcon(path),node('strong',path.split('/').pop(),'reader-name'),done),tools,body);
   document.querySelector('main').append(dlg);
   let dispose;
   dlg.onclose=()=>{dispose?.();dlg.remove()};
