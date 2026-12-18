@@ -133,7 +133,7 @@ def prepare_chat(api, pin, status, exp, action):
         updated, refs = theory_context(api, pin, status, exp)
         return updated, rules + refs
     role = status.get("role","full")
-    if action=="new" and role=="read":
+    if action=="new" and role in ("read","pending"):
         raise ValueError("当前设备仅可阅读和同步。")
     head = status["mainlineVersion"]
     if status.get("id"):
@@ -150,7 +150,7 @@ def prepare_chat(api, pin, status, exp, action):
         if action == "new" and any(n.casefold() == exp.casefold() for n in status["experiments"]):
             raise ValueError("实验已存在，请展开该实验并新建对话。")
         refs = "\nNo published mainline. Do not assume an outline."
-    if role=="read":
+    if role in ("read","pending"):
         rules += "\nRead-only collaborator. Only inspect existing evidence and pull published results. Never write, run, launch an editor or change a remote resource."
     elif role=="experiment":
         rules += "\nExperiment editor. Only modify active experiment files and outputs. Never modify shared code, mainline documents or access settings. Use scoped experiment tools."

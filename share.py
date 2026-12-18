@@ -13,11 +13,6 @@ exec python3 -B -X utf8 install.py "$@"
 WINDOWS = r"""@echo off
 setlocal
 pushd "%~dp0"
-where codex >nul 2>&1
-if errorlevel 1 (
-  echo Install the Codex CLI and reopen this installer.
-  goto failed
-)
 where py >nul 2>&1
 if errorlevel 1 (
   python -B -X utf8 install.py %*
@@ -90,7 +85,7 @@ def package(target, windows):
         add(archive, "START-HERE.txt", f"KuroMimi {VERSION} for {client}\n\n"
             f"Extract the whole folder and open {launcher}. Use Python 3.9+, Git and OpenSSH.\n"
             "Use the same local account in your desktop app and CLI. Restart the app after setup.\n"
-            "Use --config with a trusted team file or place KuroMimi-config.json beside install.py.\n"
+            "Open an invitation link or paste a KM code into Settings. Each device needs administrator approval.\n"
             "Use your own authorized SSH key. No profiles, credentials or chats are included.\n"
             "Read plugins/kuromimi/skills/kuromimi/references/install.md for setup and review controls.\n")
     target.with_suffix(".tmp").replace(target)

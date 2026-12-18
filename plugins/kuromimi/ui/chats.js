@@ -157,7 +157,7 @@ function experimentDisclosure(name,expanded,label){
   return {line,toggle,detail,fold}
 }
 function experimentRow(name,chats,expanded){
-  const {line,toggle,detail,fold}=experimentDisclosure(name,expanded,'管理对话');
+  const {line,toggle,detail,fold}=experimentDisclosure(name,expanded,state.shared?'查看结论':'管理对话');
   if(chats.length)toggle.append(node('small',chats.length+' 条对话'));
   toggle.onclick=()=>{
     if(locked)return;
@@ -171,7 +171,7 @@ function experimentRow(name,chats,expanded){
   // Restoring an archive can make identically named chats visible together.
   // Bind actions to the immutable ID. The relative label is display-only.
   if(state.id)detail.append(conclusionRow(name));
-  chatRows(detail,name,chats);
+  if(!state.shared)chatRows(detail,name,chats);
   add(line,fold);return line
 }
 function chatRows(detail,name,chats){

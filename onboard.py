@@ -82,6 +82,7 @@ def verify(root, name, profile, config, host_line):
             location = Path(temp)
             conn.ROOT, conn.CONFIG, conn.SERVERS = location, location / "private/ssh_config", {name:profile}
             (location / "private").mkdir()
+            (location / "config").mkdir()
             (location / "private/known_hosts").write_text(host_line + "\n", encoding="utf-8")
             conn.write_ssh_config()
             scope = dict(server=name, workspace=config["workspace"])
@@ -90,21 +91,25 @@ def verify(root, name, profile, config, host_line):
                 raise ValueError("The workspace path or registration does not match the team configuration.")
             if config["environment"] not in status["environments"]:
                 raise ValueError("Check the selected Python environment.")
-            summary = api.call("monitor_frame", scope)
-            if (summary["id"] != config["id"] or not summary["connected"]
-                    or (summary["sessions"] and not summary["frames"])):
-                raise ValueError("SSH monitoring unavailable.")
+            # The probe has no publication identity. Pending users may verify
+            # the registered workspace but must not read any terminal content.
+            descriptor = location / "config" / ("sync-" + name + ".json")
+            if descriptor.exists():
+                return json.loads(descriptor.read_text(encoding="utf-8"))
+            return None
     finally:
         conn.ROOT, conn.CONFIG, conn.SERVERS = original
 
 
-def apply_profile(root, path, identity):
+def apply_profile(root, path, identity, *, expected=None):
     if root.resolve() != conn.ROOT:
         raise ValueError("KUROMIMI_HOME must match the install destination.")
     config = manifest(path)
     name, profile = config["server"], config["profile"]
     existing = conn.SERVERS.get(name, {})
-    if existing and any(existing.get(k) != v for k, v in profile.items()):
+    upgrade=bool(expected and existing.get("transport")=="shared" and
+                 existing.get("workspace")==config["workspace"] and existing.get("id")==config["id"])
+    if not upgrade and existing and any(existing.get(k) != v for k, v in profile.items()):
         raise ValueError("A different connection already uses this server name. Existing settings preserved.")
     profile["identity_file"] = local_identity(root, existing, identity)
     addr = profile["host"] if profile["port"] == 22 else "[{}]:{}".format(profile["host"], profile["port"])
@@ -124,13 +129,15 @@ def apply_profile(root, path, identity):
             if len(parts) >= 3 and parts[1] == "ssh-ed25519" and " ".join(parts[1:3]) != config["host_key"]:
                 raise ValueError("Host key conflict. Existing trust settings preserved.")
     try:
-        verify(root, name, profile, config, host_line)
+        service = verify(root, name, profile, config, host_line)
     except ValueError as exc:
         if "permission denied (publickey" in str(exc).lower():
             raise ValueError("Check --identity and SSH public-key authorization on each hop. "
                              "Unlock a passphrase-protected key in your local SSH agent first.") from exc
         raise
-    merged = {**existing, **profile}
+    if expected and (not service or any(service.get(k)!=v for k,v in expected.items())):
+        raise ValueError("SSH workspace does not match the invitation.")
+    merged = dict(profile) if upgrade else {**existing, **profile}
     merged.pop("monitor_port", None)
     conn.SERVERS[name] = merged
     conn.select_server(name, config["workspace"])
@@ -139,7 +146,30 @@ def apply_profile(root, path, identity):
         conn.write_private(known, keys + ("" if not keys or keys.endswith("\n") else "\n") + host_line + "\n")
     if profile["transport"] == "windows-wsl":
         conn.editor_host()
-    conn.write_private(root / "config/servers.json", json.dumps(conn.SERVERS, indent=2) + "\n")
+    from core.sync import transfer_lock
+    with transfer_lock(root):
+        servers=json.loads((root/"config/servers.json").read_bytes())
+        if servers.get(name,{})!=existing:
+            raise ValueError("Server configuration changed. Retry.")
+        conn.SERVERS={**servers,name:merged}
+        conn.write_private(root / "config/servers.json", json.dumps(conn.SERVERS, indent=2) + "\n")
+        conn.write_ssh_config()
     api.save_environment(config["workspace"], config["environment"])
     workspace.save_selection(config["workspace"])
-    print("Verified SSH workspace and monitor:", name, config["id"], config["environment"])
+    if service:
+        from core.transport import enroll
+        enroll(name, config["workspace"], config["id"], service)
+    from core.publication import identity as device_identity
+    device_identity(True)
+    if expected:
+        return
+    status = api.call("workspace_status", dict(server=name, workspace=config["workspace"]))
+    print("Verified SSH workspace:", name, config["id"], config["environment"])
+    if status.get("role") == "pending":
+        print("Pending approval. Open KuroMimi > Explore > Local public key.")
+        print("Share only that public key with the workspace administrator. Refresh after approval.")
+    elif status.get("isAdmin") or status.get("role") in ("read","experiment","full"):
+        summary = api.call("monitor_frame", dict(server=name, workspace=config["workspace"]))
+        if summary["id"] != config["id"] or not summary["connected"]:
+            raise ValueError("Check SSH monitoring.")
+        print("Verified SSH monitoring.")

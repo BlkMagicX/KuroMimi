@@ -11,7 +11,7 @@ from pathlib import Path
 if __package__:
     from .watch_outputs import (registration, directory, all_experiments, experiment_names,
         frozen_experiments, inventory, lineage, REGISTRY)
-    from .watch_outputs import device_role
+    from .watch_outputs import device_role, workspace_access, store_access, access_guard
     from .lifecycle import _folder, _idle, _move, _unused, KEEP
 import fcntl
 import secrets
@@ -55,7 +55,7 @@ def _overview(data):
     if versions:
         versions = [*versions[:-1], dict(versions[-1], experiments=active, archived=archived)]
     return dict(versions=versions, revision=data["revision"], devices=data["devices"],
-                members=data.get("members",{}), accessRevision=data.get("accessRevision",""),
+                admin=data.get("admin"),members=data.get("members",{}), accessRevision=data.get("accessRevision",""),
                 experiments=active, archived=archived)
 
 
@@ -90,6 +90,8 @@ def _read_version(data, number, name, extensions):
 
 def _verify(data, payload, signature):
     key = payload["device"]
+    if payload["action"]=="approve" and (not key or key!=data.get("admin")):
+        raise ValueError("仅工作区管理员可授权。")
     role = device_role(data,key)
     if role!="full" and not (role=="experiment" and payload["action"]=="inherit"):
         raise ValueError("当前设备未获授权。")
@@ -193,8 +195,7 @@ def _publish(data, payload, stage, moves):
             _snapshot(Path(folder),stage/folder,folder=="configs")
             if (stage/folder).exists():
                 moves.append((stage/folder,HISTORY/str(n-1)/folder))
-    else:
-        data["devices"].append(payload["device"])
+
     moves.append((doc,HISTORY/str(n)))
     versions.append(dict(version=n,date=datetime.date.today().isoformat(),
         title=next((l.lstrip("# ").strip()[:120] for l in text.splitlines() if l.startswith("# ")),""),
@@ -230,7 +231,7 @@ def _revise(data, payload, stage):
 def _apply(data, p):
     action=p["action"]
     initial=not data["versions"]
-    if initial and action!="publish":
+    if initial and action not in ("publish","approve"):
         raise ValueError("请先建立主线。")
     moved=[]
     with tempfile.TemporaryDirectory(prefix=".pending-",dir=Path.cwd() if initial else HISTORY) as tmp:
@@ -251,23 +252,32 @@ def _apply(data, p):
             data["versions"][0].update(baseline=True,updated=datetime.datetime.now(datetime.timezone.utc).isoformat())
         elif action=="approve":
             key, role, label = p["target"], p["role"], p["label"]
-            if (key==p["device"] or not re.fullmatch(r"ssh-ed25519 [A-Za-z0-9+/]{68}",key)
+            if (not data.get("admin") or p["device"]!=data["admin"] or key==p["device"] or not re.fullmatch(r"ssh-ed25519 [A-Za-z0-9+/]{68}",key)
                     or not base64.b64decode(key.split()[1],validate=True).startswith(b"\0\0\0\x0bssh-ed25519\0\0\0 ")):
                 raise ValueError("请提供其他设备的有效公钥。")
-            if role not in ("full","experiment","read") or len(label)>48 or not all(c.isprintable() for c in label):
+            if role not in ("full","experiment","read","revoke") or len(label)>48 or not all(c.isprintable() for c in label):
                 raise ValueError("请检查权限和设备备注。")
-            if role=="full" and key not in data["devices"]:
-                data["devices"].append(key)
-            if role!="full" and key in data["devices"]:
-                data["devices"].remove(key)
-            data.setdefault("members",{})[key] = dict(role=role,label=label)
-            data["accessRevision"]=secrets.token_hex(16)
+            with access_guard(p["id"]):
+                acl=workspace_access(p["id"])
+                if not acl or acl["admin"]!=p["device"] or acl["accessRevision"]!=p["accessRevision"]:
+                    raise ValueError("请重新核对授权。")
+                if role=="revoke":
+                    if not acl["members"].pop(key,None):
+                        raise ValueError("该设备未授权。")
+                else:
+                    acl["members"][key]=dict(role=role,label=label)
+                acl["accessRevision"]=secrets.token_hex(16)
+                store_access(p["id"],acl)
+            return {"version":len(data["versions"])}
         elif action=="inherit":
             _inherit(data,p,stage,moves)
         else:
             raise ValueError("无效的主线操作。")
-        if action!="approve":
-            data["revision"]=secrets.token_hex(16)
+        data["revision"]=secrets.token_hex(16)
+        # Keep collaborator data outside of edition history.
+        data["devices"]=[data.pop("admin")]
+        data.pop("members",None)
+        data.pop("accessRevision",None)
         index=stage/"index.json"
         index.write_text(json.dumps(data,ensure_ascii=False,indent=2),encoding="utf-8")
         revised=False
@@ -417,7 +427,16 @@ def explore(action,args,extensions,proof=None):
                     remaining.append(key)
             return dict(result, attachments=remaining)
         if action=="explore_state":
-            return _overview(data)
+            if device_role(data,(proof or {}).get("device"))=="pending":
+                return dict(versions=[],experiments=[],archived=[],devices=[],members={},
+                            admin=data["admin"],revision="pending",accessRevision="")
+            result=_overview(data)
+            if data.get("admin") and data["admin"]==(proof or {}).get("device"):
+                acl=workspace_access(args["id"])
+                result["pendingCount"]=sum(1 for i in (acl or {}).get("invitations",{}).values()
+                    if i.get("Issued") and i["Expires"]>time.time() for v in i["Applications"].values()
+                    if v["State"]=="pending" and v["Device"] not in data.get("members",{}))
+            return result
         if action=="explore_apply":
             _verify(data,args["payload"],args["signature"])
             return _apply(data,args["payload"])

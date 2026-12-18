@@ -2,7 +2,7 @@
 
 > **Keep the insight. Kick out the clutter.**
 
-KuroMimi brings a remote research workflow into **Codex** and **Antigravity**. It organizes a project along one clear hierarchy:
+KuroMimi brings remote research into your **AI Agent**. Each project follows one clear hierarchy.
 
 ```text
 Workspace ──► Single Mainline ──► Mainline Versions ──► Experiments ──► Chats · Monitor · Sync
@@ -10,7 +10,7 @@ Workspace ──► Single Mainline ──► Mainline Versions ──► Experi
 
 The mainline governs research direction, experiments govern execution, conversations carry research questions, Monitor reflects live runs, Sync delivers experimental evidence, and Occam and Cube unify structure and visual language across the entire project.
 
-[Get KuroMimi 2.4.5](https://github.com/BlkMagicX/KuroMimi/releases/tag/v2.4.5) · [Codex guide](plugins/kuromimi/skills/kuromimi/references/install.md) · [Antigravity guide](adapters/agy/plugins/kuromimi/skills/kuromimi/references/install.md)
+[Get KuroMimi 2.5.0](https://github.com/BlkMagicX/KuroMimi/releases/tag/v2.5.0) · [Get started](#get-started)
 
 ---
 
@@ -107,23 +107,23 @@ Research repositories accumulate dead scripts, temporary dumps, and unnamed plot
 
 ## Remote by Design
 
-KuroMimi connects your desktop agent to a remote **Linux** or **Windows/WSL** host over standard SSH. Source code, Python environments, model weights, datasets, and heavy `raw/` artifacts stay on the server.
+Your AI Agent uses SSH for development and monitoring on a remote **Linux** or **Windows/WSL** host. On workspaces with the sync service, published results travel over a separate HTTPS connection. Source code, Python environments, model weights, datasets, and heavy `raw/` artifacts stay on the server.
 
 - **Agentless SSH monitoring:** Monitor inspects global server GPU metrics (device info, VRAM usage, utilization, active compute processes) alongside read-only `tmux` terminal snapshots and run status for the active mainline's experiments—without deploying a monitoring daemon or opening any extra port.
 - **Selective, opt-in sync:** `raw/` never leaves the server. Only `fig/`, `tab/`, and `report/` sync to your desktop for fast local preview. Enable workspace-level automatic sync driven by remote file changes, run one-time incremental downloads, preview pending changes, configure local exclusion rules, or browse historical outputs read-only even when sync is paused.
 
 ---
 
-## One Workspace, Multiple Agents
+## One Workspace, Multiple AI Agents
 
-Use **Codex** and **Antigravity** on the same remote research project without duplicating state or tangling conversation histories:
+Switch between AI Agent clients on the same computer. Each keeps its own conversations and view of the project. Both see the same evidence.
 
 ```text
                       ~/kuromimi/
                            │
              ┌─────────────┴─────────────┐
              │                           │
-           Codex                    Antigravity
+        AI Agent A                   AI Agent B
              │                           │
    • Independent mainline chats   • Independent mainline chats
    • Independent experiment chats • Independent experiment chats
@@ -136,15 +136,16 @@ Use **Codex** and **Antigravity** on the same remote research project without du
      Outputs · Sync state · Occam history · Cube standards
 ```
 
-Work through a mathematical derivation in one client while watching a training run or inspecting synced figures in the other.
+Work through a derivation in one AI Agent while inspecting figures in another. Each client keeps one active panel. Opening another panel lets you take over without restarting the experiment.
 
 ---
 
 ## Get Started
 
-1. Download the [latest release](https://github.com/BlkMagicX/KuroMimi/releases/latest) for your client (**Codex** or **Antigravity**) and operating system (**macOS** or **Windows**).
-2. Extract the archive and run `Install-macOS.command` on macOS or `Install-Windows.cmd` on Windows (or pass `--config` to `install.py` with a trusted team configuration).
-3. Reopen your desktop client and launch KuroMimi with `$kuromimi` in Codex or `/kuromimi` in Antigravity.
-4. Add your SSH server in **Settings**, choose a remote workspace and Python environment, and register the workspace when you are ready to enable monitoring and sync.
+1. Download the [latest release](https://github.com/BlkMagicX/KuroMimi/releases/latest) for your AI Agent and operating system.
+2. Extract the archive, run `Install-macOS.command` or `Install-Windows.cmd` and reopen your AI Agent.
+3. Open the invitation link or paste the link or KM code into **Settings → Join workspace**. Check the workspace and submit your request. Each invitation lasts 24 hours, covers one device and requires administrator approval.
+
+**Starting a project?** Add your SSH server in Settings, select a workspace and register it. The registering device becomes its sole administrator. In **Explore → … → Collaboration**, invite readers, experiment editors or full-access collaborators. All three can sync published results. Development and monitoring also require separate SSH access.
 
 [MIT license](LICENSE) · [Brand rights and third-party notices](NOTICE.md)

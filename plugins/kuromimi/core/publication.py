@@ -47,12 +47,12 @@ def sign(payload, namespace):
 
 
 def workspace_proof(action, args):
-    from .watch_outputs import WORKSPACE_WRITES
-    if action not in WORKSPACE_WRITES and action not in ("workspace_status", "panel_start", "list_experiments"):
+    from .watch_outputs import WORKSPACE_WRITES, WORKSPACE_READS
+    if action not in WORKSPACE_WRITES | WORKSPACE_READS and action not in ("workspace_status", "panel_start", "list_experiments","explore_state"):
         return {}
-    key = identity()
+    key = identity(action=="register_workspace")
     proof = dict(device=key)
-    if key and action in WORKSPACE_WRITES:
+    if key and action in WORKSPACE_WRITES | WORKSPACE_READS:
         proof.update(workspace=conn.PROFILE["project"], expires=int(time.time())+90)
         proof["signature"] = sign(dict(proof, action=action, arguments=args), "kuromimi-workspace")
     return proof
@@ -126,7 +126,9 @@ def handle(name,args):
         key=identity()
         role=device_role(info,key)
         allowed=role=="full"
-        if not allowed:
+        admin=info.pop("admin",None)
+        info["isAdmin"]=bool(key and admin==key)
+        if not info["isAdmin"]:
             info.pop("members",None)
             info.pop("devices",None)
         info["role"]=role
@@ -155,7 +157,7 @@ def handle(name,args):
             scope=data.get("scope"))
         if action=="approve":
             payload.update(role=data["role"],label=data.get("label","").strip())
-            if not state["versions"] or payload["target"]==key or payload["role"] not in ("full","experiment","read"):
+            if key!=state.get("admin") or payload["target"]==key or payload["role"] not in ("full","experiment","read","revoke"):
                 raise ValueError("请选择其他设备及有效权限。")
             if data.get("accessRevision","")!=state.get("accessRevision",""):
                 raise ValueError("协作权限已变化，请刷新。")

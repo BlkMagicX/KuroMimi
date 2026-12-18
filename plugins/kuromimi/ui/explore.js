@@ -83,24 +83,29 @@ async function showLine(n,path='mainline.md',chats=visibleChats?.chats||[],fallb
     if(n&&data.draft)tools.append(btn('核对修改',()=>editLine(),true));
     tools.append(next)
   }
-  if(head)tools.append(moreButton('主线设置',entry=>{
-    if(isHead&&data.allowed){
+  if(data.isAdmin&&data.pendingCount)tools.append(btn('待审批 '+data.pendingCount,manageAccess));
+  tools.append(moreButton('主线设置',entry=>{
+    if(head&&isHead&&data.allowed){
       for(const [file,label] of [['mainline.md','修改总纲'],['baseline.md','修改基线'],['evolution.md','修改变化说明']]){
         if(file==='baseline.md'&&!v.baseline||file==='evolution.md'&&n===1)continue;
         entry(label,'pencil',()=>editLine(file))
       }
     }
     entry('刷新','sync',()=>show('Explore'));
-    entry('本机公钥 · '+roleLabels[data.role||'read'],'file',showDevice);
-    if(data.allowed)entry('协作权限','server',manageAccess)
+    entry('本机公钥 · '+(data.isAdmin?'管理员':roleLabels[data.role||'read']),'file',showDevice);
+    if(data.isAdmin)entry('协作权限','server',manageAccess)
   }));
-  if(!head)tools.append(toolButton('刷新','sync',()=>guard(()=>show('Explore'))));
+
   for(const item of [...versions].reverse()){
     const k=item.version;
     const pick=btn('主线 '+k,()=>showLine(k));
     pick.title=item.title||item.date;
     pick.setAttribute('aria-current',String(k===n));
-    if(k===head)pick.append(node('small','当前'));
+    if(k===head){
+      pick.classList.add('mainline-head');
+      pick.setAttribute('aria-label','主线 '+k+'，当前主线');
+      pick.append(node('small','当前'))
+    }
     rail.append(pick);
     if(k>1){
       const link=btn('变化',()=>documentClick(k,'evolution.md'));
@@ -115,6 +120,7 @@ async function showLine(n,path='mainline.md',chats=visibleChats?.chats||[],fallb
   const active=rail.querySelector('[aria-current=true]');
   if(active&&rail.scrollWidth>rail.clientWidth)rail.scrollLeft=active.offsetLeft-rail.offsetLeft-10;
   if(!head){
+    if(data.role==='pending')main.append(node('p','请将本机公钥交给管理员授权。'),btn('本机公钥',showDevice));
     visibleChats=null;
   }else{
     const tabs=barOf();
@@ -141,7 +147,7 @@ async function showLine(n,path='mainline.md',chats=visibleChats?.chats||[],fallb
     theory.append(summary,list);
     theory.open=state.theoryOpen??true;
     theory.ontoggle=()=>{if(theory.isConnected)state.theoryOpen=theory.open};
-    main.append(theory);paintTheory(chats)
+    if(!state.shared){main.append(theory);paintTheory(chats)}
   }
   if(!base64)return;
   const body=node('div',null,'preview-body line-paper');
@@ -469,7 +475,7 @@ async function publicationForm(action){
   draw();
   const detail=fill?'补齐后仍可确认修改。':head?
     '当前主线和实验将冻结，保留全部结果及共享代码与配置快照。此操作无法撤销。':
-    '现有实验将归入首版，并授权本机。演进到下一版时冻结本版。';
+    '现有实验将归入首版。演进到下一版时冻结本版。';
   while(await showForm(form,title)){
     const selected=Object.create(null);
     try{
@@ -487,20 +493,21 @@ async function showDevice(){
   const key=(await lineCall('device')).device;
   const form=node('form'),field=input('本机公钥',key);
   field.readOnly=true;field.onfocus=()=>field.select();field.onclick=()=>field.select();
-  form.method='dialog';form.append(node('h3','本机公钥'),field,node('p','把公钥交给有完全访问权限的成员，在「探索 → … → 协作权限」添加。'),row(node('button','完成')));
+  form.method='dialog';form.append(node('h3','本机公钥'),field,node('p','把公钥交给工作区管理员，在「探索 → … → 协作权限」添加。'),row(node('button','完成')));
   await showForm(form,'本机公钥')
 }
 async function manageAccess(){
   const data=await lineCall('state');
   state.history=data;updateRole(data.role);
-  if(!data.allowed){await show('Explore');return}
+  if(!data.isAdmin){await show('Explore');return}
   const keys=[...new Set([...data.devices,...Object.keys(data.members)])].filter(k=>k!==data.device);
   const roleOf=k=>data.devices.includes(k)?'full':data.members[k]?.role||'read';
   const form=node('form',null,'members'),list=node('div',null,'member-list');
   const close=node('button','完成'),create=node('button','添加设备','accent');
   let target='';
   form.method='dialog';create.value='ok';
-  form.append(node('h3','协作权限'),node('p','此工作区默认仅阅读。所有设备均可查看主线、实验结论并同步成果。'),list,row(close,create));
+  form.append(node('h3','协作权限'),node('p','本机是唯一管理员。已授权的设备均可同步成果。'),list,row(close,create));
+  const nextAction=await teamInvites.access(form,list);
   for(const key of keys){
     const b=node('button'),label=data.members[key]?.label;
     b.type='button';b.title=key;
@@ -509,14 +516,16 @@ async function manageAccess(){
     list.append(b)
   }
   if(!await showForm(form,'协作权限'))return;
+  const selected=nextAction();if(selected)return selected();
   const field=input('设备公钥',target),label=input('设备备注（可选）',data.members[target]?.label||'');
   field.readOnly=!!target;field.spellcheck=false;label.maxLength=48;
   const edit=node('form',null,'members'),options=node('div',null,'member-options');
-  const descriptions={full:'编辑主线、实验和协作权限',experiment:'编辑实验和结论，主线只读',read:'查看主线、实验和结论'};
+  const labels=target?{...roleLabels,revoke:'撤销授权'}:roleLabels;
+  const descriptions={revoke:'停止此设备的访问与后续同步，已下载文件保留',full:'编辑主线、实验和结论',experiment:'编辑实验和结论，主线只读',read:'查看主线、实验和结论'};
   const cancel=node('button','取消'),ok=node('button','继续','accent');
   edit.method='dialog';ok.value='ok';
   edit.append(node('h3',target?'修改权限':'添加设备'),field,label,options,node('p','三档均可同步。权限仅适用于 KuroMimi，不更改 SSH 账号权限。'),row(cancel,ok));
-  for(const [role,name] of Object.entries(roleLabels)){
+  for(const [role,name] of Object.entries(labels).filter(([key])=>key!=="pending")){
     const item=node('label'),radio=node('input'),text=node('span',name);
     radio.type='radio';radio.name='role';radio.value=role;radio.checked=role===roleOf(target);
     text.append(node('small',descriptions[role]));item.append(radio,text);options.append(item)
@@ -539,10 +548,10 @@ async function manageAccess(){
   while(await showForm(edit,'设备权限')){
     const key=field.value.trim(),role=edit.elements.role.value;
     const name=label.value.trim(),device=(name||'设备')+' · '+key.slice(-10);
-    const change=roleLabels[roleOf(key)]+' → '+roleLabels[role];
+    const change=(keys.includes(key)?roleLabels[roleOf(key)]:'未授权')+' → '+labels[role];
     if(await commitLine('approve',{version:data.versions.length,target:key,role,label:name},
        '确认保存协作权限？',device+'　'+change+'。'+descriptions[role]+'。')){
-      await show('Explore');info('已保存 · '+roleLabels[role]);return
+      await show('Explore');info('已保存 · '+labels[role]);return
     }
   }
 }

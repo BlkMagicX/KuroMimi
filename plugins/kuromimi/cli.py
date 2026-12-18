@@ -16,13 +16,15 @@ from core.workspace import choose_workspace, open_editor, session_context
 
 def check_access(args):
     # The CLI also backs MCP writes and editor launches. Recheck live, never trust
-    # the last panel snapshot. Read-only operations and local pulls need no grant.
+    # the last panel snapshot. The sync service checks its own device grants.
     action = args.action
     scope = "full"
+    if action in ("read","ls"):
+        return api.remote("read_check",{})
     if action == "layout":
         options = args.arguments
         if args.python == "python3" and options in (["audit"], ["inspect"]):
-            return
+            return api.remote("read_check",{})
         if (args.python == "python3" and not any(x.startswith("--root") for x in options)
                 and (options[:1] == ["ensure"] or options[:2] in (["extend","experiment"], ["extend","output"]))):
             scope = "experiment"
@@ -147,6 +149,12 @@ def main():
     if args.action == "monitor":
         print(json.dumps(api.call("dashboard", dict(server=conn.SERVER, workspace=conn.PROFILE["project"])), ensure_ascii=False))
         return 0
+    if args.action == "sync":
+        from core.transport import endpoint
+        if args.disable or endpoint(conn.SERVER,conn.PROFILE["project"]):
+            return sync.pull(args, ROOT, conn.SERVER, conn.PROFILE, conn.editor_host)
+    if conn.PROFILE.get("transport")=="shared":
+        raise ValueError("此连接仅支持查看与同步。")
     conn.setup(quiet=True)
     if not conn.KEY.exists():
         raise ValueError("Configured private key not found: " + str(conn.KEY))

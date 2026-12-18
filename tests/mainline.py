@@ -30,7 +30,7 @@ def verify(base):
     project = base/"project"
     (project/"experiments/trial").mkdir(parents=True)
     os.chdir(project)
-    host["REGISTRY"].write_text(json.dumps({"demo":str(project)}))
+
     if sys.platform != "linux":
         host["_idle"] = lambda *args: None
     api.remote = lambda name,args: host["remote_call"](name,args,{},publication.workspace_proof(name,args))
@@ -40,6 +40,9 @@ def verify(base):
     def panel(name,**extra):
         return publication.handle("explore_"+name,dict(scope,**extra))
 
+    conn.select_server("example",str(project))
+    api.remote("register_workspace",scope)
+    assert panel("state")["isAdmin"] and not panel("state")["versions"]
     def prepare(action,n,**files):
         state=panel("state")
         data=dict(revision=state["revision"],version=n,scope=[state["experiments"],state["archived"]],
@@ -58,11 +61,12 @@ def verify(base):
     second.mkdir()
     panel("confirm",**prepare("publish",1,**{"mainline.md":"# First","baseline.md":"Reference"}))
     conn.ROOT=second
-    assert not panel("state")["allowed"] and read()["version"]==1
+    assert panel("state")["role"]=="pending"
+    reject(read)
     key=panel("device")["device"]
     reject(lambda:prepare("revise",1,**{"mainline.md":"# Unapproved"}))
     conn.ROOT=first
-    grant=dict(revision=read()["revision"],version=1,target=key,role="full")
+    grant=dict(accessRevision=panel("state")["accessRevision"],revision=read()["revision"],version=1,target=key,role="full")
     panel("confirm",**panel("prepare",action="approve",content=json.dumps(grant)))
     doc=read()
     draft=dict(scope,revision=doc["revision"],path="mainline.md",content="# Revised")
@@ -117,7 +121,7 @@ def verify(base):
     reject(lambda:api.remote("explore_conclusion_save",dict(scope,experiment="../trial",revision=stamp,content="test")))
     assert set(report.iterdir())=={report/"conclusion.md"}
     # The same project is opened by a third, initially unlisted client.
-    owner,third=conn.ROOT,base/"third"
+    owner,third=first,base/"third"
     third.mkdir()
     conn.ROOT=third
     third_key=panel("device")["device"]
@@ -135,6 +139,11 @@ def verify(base):
         assert snapshot["experiments"]==["trial"]
         assert "trial/report/conclusion.md" in snapshot["units"]["trial/report"]
         assert read()["documents"]["mainline.md"]=="# Revised"
+    assert panel("state")["role"]=="pending"
+    reject(read)
+    conn.ROOT=owner
+    panel("confirm",**grant_role("read"))
+    conn.ROOT=third
     check_role("read")
     reject(lambda:bindings.prepare_chat(api,scope,dict(role="read",mainlineVersion=1),"new-trial","new"))
     reject(lambda:grant_role("full"))
@@ -144,7 +153,13 @@ def verify(base):
         reject(lambda:host["require_write"](op,scope,publication.workspace_proof(op,scope),host["lineage"]()))
     conn.ROOT=owner
     revision=read()["revision"]
-    reject(lambda:grant_role("read",key))
+    reject(lambda:grant_role("read",publication.identity()))
+    conn.ROOT=second
+    assert panel("state")["allowed"] and not panel("state")["isAdmin"]
+    reject(lambda:grant_role("full"))
+    reject(lambda:api.remote("unregister_workspace",scope))
+    reject(lambda:api.remote("register_workspace",scope))
+    conn.ROOT=owner
     reject(lambda:grant_role("unknown"))
     old_ticket=grant_role("full")
     panel("confirm",**grant_role("experiment"))
@@ -168,6 +183,11 @@ def verify(base):
     reject(lambda:host["remote_call"](op,update,{},proof))
     conn.ROOT=third
     check_role("read")
+    conn.ROOT=owner
+    panel("confirm",**grant_role("revoke"))
+    conn.ROOT=third
+    reject(read)
+    reject(conclusion)
     conn.ROOT=owner
     print("PASS editor, reader, signed workspace writes, demotion, stale grants and shared conclusions")
     before=read()

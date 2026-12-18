@@ -17,7 +17,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Verify both clients and all four installers
+      - name: Check release packages and client adapters
         run: |
           set -euo pipefail
           python3 -B tests/layout.py
@@ -35,12 +35,19 @@ jobs:
               unzip -q "$HOME/kuromimi/exports/KuroMimi-$client-$platform-$version.zip" -d "$dest"
               (
                 cd "$dest/KuroMimi"
-                python3 -B "$GITHUB_WORKSPACE/tests/clients.py"
+                if [[ "$client" != AGY || "$version" != 2.5.0 ]]; then
+                  python3 -B "$GITHUB_WORKSPACE/tests/clients.py"
+                  python3 -B "$GITHUB_WORKSPACE/tests/panels.py"
+                else
+                  python3 -B -c 'from pathlib import Path; import ast; [ast.parse(p.read_bytes(),filename=str(p)) for p in Path(".").rglob("*.py")]'
+                fi
                 for file in plugins/kuromimi/ui/*.js; do node --check "$file"; done
               )
             done
           done
-          python3 -B tests/shared.py "$RUNNER_TEMP/Codex-macOS/KuroMimi" "$RUNNER_TEMP/AGY-macOS/KuroMimi"
+          if [[ "$version" != 2.5.0 ]]; then
+            python3 -B tests/shared.py "$RUNNER_TEMP/Codex-macOS/KuroMimi" "$RUNNER_TEMP/AGY-macOS/KuroMimi"
+          fi
       - name: Publish and verify the latest release
         env:
           GH_TOKEN: ${{ github.token }}

@@ -125,12 +125,12 @@ if(!agy)window.addEventListener('message',e=>{
   const m=e.data;
   if(!m.method&&pending.has(m.id)){pending.get(m.id)(m);pending.delete(m.id)}
   if(m.method==='ui/notifications/host-context-changed'){applyAppearance(m.params);liveMonitor?.appearance()}
-  if(m.method==='ui/notifications/tool-result'&&m.params.structuredContent?.servers)guard(()=>init(m.params.structuredContent));
-  if(m.method==='ui/resource-teardown'){leaveMonitor();closeReader();closeMenu();parent.postMessage({jsonrpc:'2.0',id:m.id,result:{}},'*')}
+  if(m.method==='ui/notifications/tool-result'&&m.params.structuredContent?.servers)panelOwner.start(m.params.structuredContent);
+  if(m.method==='ui/resource-teardown'){panelOwner.stop();leaveMonitor();closeReader();closeMenu();parent.postMessage({jsonrpc:'2.0',id:m.id,result:{}},'*')}
 });
 const info=(text,error=false)=>{ $('notice').className=error?'error':'';$('notice').textContent=text };
 async function guard(fn){
-  if(locked)return;
+  if(locked||panelOwner.paused())return;
   closeMenu();
   locked=true;
   info('');
@@ -218,6 +218,7 @@ function openMenu(button){
   items.forEach(([value,text],i)=>{
     const option=node('div',null,'option');
     option.id='choice-'+i;
+    if(button.dataset.head===value)option.classList.add('mainline-head');
     option.setAttribute('role','option');
     option.setAttribute('aria-selected',String(value===button.value));
     option.append(node('span',text),icon('check'));
@@ -366,7 +367,7 @@ function call(name,args={},scoped=true){
 }
 async function requestTool(name,args,scoped){
   if(invalidates.has(name))invalidatePages();
-  const result=agy?await AgyHost.callTool(name,scoped?{...pin,...args}:args):await rpc('tools/call',{name,arguments:scoped?{...pin,...args}:args});
+  const result=await panelOwner.request(name,scoped?{...pin,...args}:args);
   if(result.isError){
     const detail=(result.content?.[0]?.text||'操作失败').replace(/^kuromimi: /,'');
     const known={'an archived experiment reserves this name':'同名实验已归档，请先从归档列表恢复。','Invalid host':'主机地址无效','Invalid or missing user':'请填写正确的用户名','Invalid or missing linux_user':'请填写 Linux 用户名','Invalid or missing distribution':'请填写 WSL 发行版','Invalid port':'SSH 端口无效','Select a registered workspace':'请选择已注册的工作区','Select an available environment':'请选择可用环境','Invalid server name':'服务器名称无效','Choose an existing key path':'请选择已有的本地密钥文件','Unknown server':'找不到服务器'};
@@ -376,7 +377,7 @@ async function requestTool(name,args,scoped){
 }
 const switcher=$('switcher'),switchButton=$('switch-project');
 let draftId=0,saving=false;
-const roleLabels={full:'完全访问',experiment:'仅访问实验',read:'仅阅读'};
+const roleLabels={pending:'待授权',full:'完全访问',experiment:'仅访问实验',read:'仅阅读'};
 function canEditExperiment(){return state.role==='full'||state.role==='experiment'||(!state.role&&!state.mainlineVersion)}
 function updateRole(role){
   if(!role||state.role===role)return;
@@ -388,6 +389,7 @@ function paintProject(){
   const label=state.id||state.workspace?.split('/').pop()||(state.workspace?'/':'');
   $('project-name').textContent=label;
   $('project-name').title=label?[pin.server,state.workspace,state.environment].join(' · '):'';
+  document.querySelector('nav [data-page="Monitor"]').hidden=!!state.shared;
   switchButton.hidden=!Object.keys(profiles).length;
   $('code').hidden=!state.workspace||!!state.role&&state.role!=='full';
   document.title=label?'KuroMimi · '+pin.server+' / '+label:'KuroMimi';
@@ -408,7 +410,7 @@ async function activate(server,status,view='Overview',experiment=''){
     rememberPage('Overview',{role:status.role,experiments:status.experiments,versions:status.versions,chats:local.chats,pins:local.pins})
   }
   const page=show(view,true);
-  if(status.id&&status.workspace!=='/'){
+  if(!status.shared&&status.id&&status.workspace!=='/'){
     call('chat_project').catch(error=>{
       if(state===current)info(error.message,true)
     })
@@ -417,6 +419,7 @@ async function activate(server,status,view='Overview',experiment=''){
 }
 async function init(data){
   profiles=data.servers;
+  desktopUpdates.start();
   // Host notifications can be replayed when switching tabs or resuming a chat.
   if(state.workspace||switcher.open)return;
   const initial=data.pinned||data.saved||{};
@@ -498,7 +501,8 @@ async function previewServer(){
     const items=Object.fromEntries(Object.entries(workspaces).map(([id,path])=>[path,id]));
     const selected=original&&Object.hasOwn(items,original)?original:'';
     if(selected)$('path').value='';
-    options($('workspace'),{...items,'':'自定义路径'},selected);
+    if(profiles[server]?.transport==='shared')options($('workspace'),items,Object.keys(items)[0]);
+    else options($('workspace'),{...items,'':'自定义路径'},selected);
     await previewEnvironment()
   }catch(error){if(request===draftId)draftError(error)}
 }
@@ -556,6 +560,7 @@ $('switch-form').onsubmit=async e=>{
 $('code').onclick=()=>guard(()=>call('open_vscode'));
 document.querySelectorAll('nav [data-page]').forEach(b=>b.onclick=()=>guard(()=>show(b.dataset.page,true)));
 async function show(view,reuse=false){
+  if(state.shared&&view==='Monitor')view='Overview';
   pageEpoch++;
   closeReader();
   visibleChats=null;
@@ -824,7 +829,10 @@ function renderOverview(list,chats,expanded){
   issues.hidden=true;
   if(versions.length){
     const menu=Object.fromEntries(versions.map(v=>['v'+v.version,'主线 '+v.version+(v.version===versions.length?' · 当前':' · 只读')]).reverse());
-    bar.append(select(menu,'v'+n,val=>{state.filterVersion=Number(val.slice(1));if(state.filterVersion===versions.length)state.filterVersion=0;renderOverview(list,chats,'')},'实验归属'));
+    const editions=select(menu,'v'+n,val=>{state.filterVersion=Number(val.slice(1));if(state.filterVersion===versions.length)state.filterVersion=0;renderOverview(list,chats,'')},'实验归属');
+    editions.dataset.head='v'+versions.length;
+    editions.classList.toggle('mainline-head',!historical);
+    bar.append(editions);
   }
   if(historical){
     const old=versions[n-1];
@@ -887,11 +895,16 @@ function renderOverview(list,chats,expanded){
   if(!groups.size)add(node('p','暂无实验。'))
 }
 function settings(){
+  teamInvites.settings();
+  const updatesBox=node('div');
+  updatesBox.id='updates-box';
+  add(updatesBox);
+  desktopUpdates.render();
   if(state.workspace){
     const id=input('工作区标识',state.id||'');id.disabled=!!state.id;
-    if(state.role&&state.role!=='full'&&state.id)add(node('h3','工作区权限'),node('p',roleLabels[state.role]));
+    if(state.id&&!state.isAdmin)add(node('h3','工作区权限'),node('p',roleLabels[state.role]));
     else add(node('h3','工作区注册'),node('p',pin.workspace),row(id,btn(state.id?'取消注册':'注册',async()=>{
-      if(!await ask(state.id?'取消工作区注册？':'注册工作区？',state.id?'将停止此工作区的监控和同步。':'注册后可使用监控和同步功能。'))return;
+      if(!await ask(state.id?'取消工作区注册？':'注册工作区？',state.id?'将停止此工作区的监控和同步。':'将本机绑定为工作区的唯一管理员。'))return;
       await call(state.id?'unregister_workspace':'register_workspace',{id:id.value});await activate(pin.server,await call('workspace_status'))
     })))
   }
@@ -904,7 +917,8 @@ function settings(){
     for(const k of keys)fields[k].value=k==='server'?server:profile[k]||'';
     fields.server.disabled=!!server
   }
-  const which=select({'':'添加服务器',...choices(Object.keys(profiles))},pin.server||'',fill,'服务器配置');
+  const editable=Object.keys(profiles).filter(k=>profiles[k].transport!=='shared');
+  const which=select({'':'添加服务器',...choices(editable)},editable.includes(pin.server)?pin.server:'',fill,'服务器配置');
   fill(which.value);
   add(node('h3','服务器配置'),row(which,transport));
   for(let i=0;i<keys.length;i+=2)add(row(...keys.slice(i,i+2).map(k=>{const l=node('label',labels[k]);l.append(fields[k]);return l})));
@@ -918,6 +932,105 @@ function settings(){
     else {await show('Settings');info('服务器配置已保存。')}
   },true))
 }
+// The webviews can be sandboxed in unrelated origins. Arbitrate in the local
+// host instead of depending on localStorage or a shared browser process.
+const panelOwner=(()=>{
+  const id=Array.from(crypto.getRandomValues(new Uint8Array(16)),n=>n.toString(16).padStart(2,'0')).join('');
+  let mode='new',seed,timer,epoch=0,started=false,resumeMonitor=false;
+  const modal=node('dialog',null,'chat-dialog');
+  const message=node('p','另一个窗口正在使用 KuroMimi。');
+  const take=node('button','在这里接管','accent');
+  modal.setAttribute('aria-label','面板已暂停');
+  modal.oncancel=e=>e.preventDefault();
+  modal.append(message,row(take));
+  document.querySelector('main').append(modal);
+  function raw(name,args){
+    const params={...args,panelSession:id};
+    return agy?AgyHost.callTool(name,params):rpc('tools/call',{name,arguments:params})
+  }
+  function pause(failure=false){
+    if(mode==='closed'||mode==='paused')return;
+    mode='paused';epoch++;clearTimeout(timer);
+    resumeMonitor=resumeMonitor||!!liveMonitor;
+    leaveMonitor();mimi.reset(false);closeMenu();pageEpoch++;
+    message.textContent=failure?'无法确认面板状态。':'另一个窗口正在使用 KuroMimi。';
+    take.textContent=failure?'重试':'在这里接管';
+    take.disabled=false;
+    if(!modal.open)modal.showModal()
+  }
+  function stop(){
+    if(mode==='closed')return;
+    const release=mode==='active'||mode==='claiming';
+    mode='closed';epoch++;clearTimeout(timer);
+    leaveMonitor();mimi.reset(false);
+    if(release)raw('panel_session',{action:'release'}).catch(()=>{})
+  }
+  async function heartbeat(action){
+    if(mode==='closed'||document.hidden)return;
+    const rev=++epoch;
+    clearTimeout(timer);
+    if(action!=='renew')mode='claiming';
+    let result;
+    try{
+      const res=await raw('panel_session',{action});
+      result=res.structuredContent||JSON.parse(res.content[0].text);
+      if(res.isError)throw Error()
+    }catch{if(rev===epoch)pause(true);return}
+    if(rev!==epoch)return;
+    if(!result.active){pause();return}
+    const opening=mode!=='active';
+    mode='active';
+    if(modal.open)modal.close();
+    timer=setTimeout(()=>heartbeat('renew'),4000);
+    if(opening){
+      if(!started||!state.workspace&&!Object.keys(profiles).length){
+        started=true;
+        await guard(async()=>{
+          const data=seed||await call('list_servers',{},false);
+          seed=null;
+          await init(data)
+        })
+      }else{
+        mimi.reset(state.sync?.enabled);
+        if(resumeMonitor&&!liveMonitor&&state.workspace)await show('Monitor');
+        resumeMonitor=false
+      }
+    }
+    if(mode==='active')void teamInvites.tick(result.inbox||{})
+  }
+  take.onclick=()=>{take.disabled=true;heartbeat('take')};
+  function start(data){
+    if(mode!=='new')return;
+    seed=data;
+    if(document.hidden){mode='hidden';return}
+    heartbeat('claim')
+  }
+  document.addEventListener('visibilitychange',()=>{
+    if(mode==='paused'||mode==='closed'||mode==='new')return;
+    if(document.hidden){
+      clearTimeout(timer);epoch++;mode='hidden';
+      raw('panel_session',{action:'release'}).catch(()=>{})
+    }else if(mode==='hidden')heartbeat('claim')
+  });
+  window.addEventListener('pagehide',stop);
+  window.addEventListener('pageshow',e=>{if(e.persisted&&mode==='closed'){mode='new';start()}});
+  const inflight=new Map();
+  async function request(name,args){
+    if(mode!=='active')throw Error('此面板已暂停。');
+    const key=JSON.stringify([name,args]);
+    if(inflight.has(key))return inflight.get(key);
+    const work=raw(name,args);
+    inflight.set(key,work);
+    try{
+      const res=await work;
+      if(res.structuredContent?.inactive)pause();
+      if(mode!=='active')throw Error('此面板已暂停。');
+      return res
+    }finally{inflight.delete(key)}
+  }
+  return {start,stop,request,paused:()=>mode==='paused'||mode==='closed'}
+})();
+
 if(agy){
 window.addEventListener('pagehide',()=>{leaveMonitor();closeReader();closeMenu()});
 let initializedFromResult=false;
@@ -929,7 +1042,7 @@ AgyHost.connect({
     const data=result?.structuredContent;
     if(data?.servers){
       initializedFromResult=true;
-      guard(()=>init(data));
+      panelOwner.start(data);
     }
   },
   onThemeChange(){
@@ -940,10 +1053,7 @@ AgyHost.connect({
   // If opened from an entrypoint before toolResult arrives, fall back gracefully after a brief wait.
   setTimeout(()=>{
     if(!initializedFromResult&&!state.workspace&&!switcher.open){
-      guard(async()=>{
-        const data=await call('list_servers',{},false);
-        if(!initializedFromResult&&data?.servers)await init(data);
-      });
+      panelOwner.start();
     }
   },800);
 }).catch(e=>info(e.message,true));

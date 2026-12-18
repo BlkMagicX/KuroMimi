@@ -45,6 +45,7 @@ def common_files():
         "NOTICE.md",
         "install.py",
         "onboard.py",
+        "join.py",
         "share.py",
         "kuromimi",
         "kuromimi.ps1",
@@ -68,6 +69,8 @@ def common_files():
         "ui/panel.html",
         "ui/panel.css",
         "ui/panel.js",
+        "ui/updates.js",
+        "ui/invites.js",
         "ui/status.js",
         "ui/occam.js",
         "ui/monitor.js",
@@ -99,6 +102,10 @@ def common_files():
         "bundle",
         "server",
         "sync",
+        "transport",
+        "updates",
+        "invitations",
+        "panels",
         "watch_outputs",
         "remote",
         "monitor",
@@ -183,6 +190,40 @@ def install_plugin_bundle(src_plugin: Path, dst_plugin: Path):
             (dst_plugin / script).chmod(0o755)
 
 
+def desktop_cli(name):
+    cli = shutil.which(name)
+    if cli or os.name != "nt":
+        return cli
+    if name == "agy":
+        path = Path.home()/".gemini/bin/agy.exe"
+        return str(path) if path.is_file() else None
+    # The Store desktop app supplies a versioned CLI outside PATH.
+    root = Path(os.environ.get("LOCALAPPDATA",Path.home()/"AppData/Local"))/"OpenAI/Codex/bin"
+    candidates = [p for p in root.glob("*/codex.exe") if p.is_file() and not p.is_symlink()]
+    return str(max(candidates,key=lambda p:p.stat().st_mtime)) if candidates else None
+
+
+def desktop_access(root, directories):
+    # Python 3.13 creates mode 0700 with OWNER RIGHTS. When an installer
+    # runs elevated the owner can be Administrators, not the desktop user.
+    if os.name != "nt" or root != ROOT:
+        return
+    import ctypes
+    if not ctypes.windll.shell32.IsUserAnAdmin():
+        return
+    sid = subprocess.check_output([
+        "powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+        "[Security.Principal.WindowsIdentity]::GetCurrent().User.Value",
+    ], text=True).strip()
+    if not sid.startswith("S-1-") or not all(n.isdigit() for n in sid[2:].split("-")):
+        raise ValueError("Cannot identify the desktop user")
+    for path in [root] + [root / d for d in directories]:
+        if path.resolve() != path:
+            raise ValueError("Linked data directory")
+        subprocess.run(["icacls.exe", str(path), "/grant", "*" + sid + ":(OI)(CI)F", "/Q"],
+                       check=True, stdout=subprocess.DEVNULL)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", type=Path, help="Trusted team JSON or internal ZIP")
@@ -206,18 +247,22 @@ def main():
         parser.error("Use Python 3.9 or newer")
     if not shutil.which("ssh") or not shutil.which("ssh-keygen"):
         parser.error("Install an OpenSSH client first")
+    codex = desktop_cli("codex") if not AGY else None
+    agy = desktop_cli("agy") if AGY else None
     manifest = args.config
     if not manifest and (HERE / "KuroMimi-config.json").is_file():
         manifest = HERE / "KuroMimi-config.json"
     if args.identity and not manifest:
         parser.error("--identity needs a team configuration")
-    if not AGY and manifest and not args.runtime_only and not shutil.which("codex"):
+    if not AGY and (manifest or os.name=="nt") and not args.runtime_only and not codex:
         parser.error("Install the Codex CLI or make codex available on PATH first.")
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
-    for directory in ("config","private","cache","workspaces","conversations","clients"):
+    directories = ("config","private","cache","workspaces","conversations","clients")
+    for directory in directories:
         if (root/directory).is_symlink():
             parser.error("Linked data directory")
         (root/directory).mkdir(mode=0o700,exist_ok=True)
+    desktop_access(root, directories)
     if not (root / "config/servers.json").exists():
         (root / "config/servers.json").write_text("{}\n")
     if args.plugin_only:
@@ -243,6 +288,13 @@ def main():
         (root / "kuromimi").chmod(0o755)
         (root / ("kuromimi-agy" if AGY else "kuromimi")).chmod(0o755)
         (source / "plugins/kuromimi/assets/tmux-layout.sh").chmod(0o755)
+    if not args.runtime_only and not args.plugin_only and root.resolve()==(Path.home()/"kuromimi").resolve():
+        sys.path.insert(0,str(source))
+        from join import register
+        try:
+            register(root,source)
+        except (OSError,subprocess.SubprocessError):
+            print("URL registration unavailable. Paste the invitation in KuroMimi Settings.")
     package = source / "plugins/kuromimi"
     if not AGY and os.name == "nt":
         config = json.loads((package / "mcp.json").read_text())
@@ -252,18 +304,18 @@ def main():
         plugin = args.plugin_dir.expanduser()
         if plugin.is_symlink():
             parser.error("Linked plugin directory")
-        if shutil.which("agy") and plugin == DEFAULT_PLUGIN_DIR:
+        if agy and plugin == DEFAULT_PLUGIN_DIR:
             with tempfile.TemporaryDirectory(dir=root/"cache") as temp:
                 stage = Path(temp) / "kuromimi"
                 install_plugin_bundle(package,stage)
-                subprocess.run(["agy","plugin","validate",str(stage),"--strict"],check=True)
-                subprocess.run(["agy","plugin","install",str(stage)],check=True)
+                subprocess.run([agy,"plugin","validate",str(stage),"--strict"],check=True)
+                subprocess.run([agy,"plugin","install",str(stage)],check=True)
         else:
             install_plugin_bundle(package,plugin)
-        if shutil.which("agy"):
+        if agy:
             (root/"private").mkdir(mode=0o700,exist_ok=True)
-            (root/"private/agy-path.txt").write_text(shutil.which("agy"),encoding="utf-8")
-            subprocess.run(["agy","plugin","validate",str(plugin),"--strict"],check=True)
+            (root/"private/agy-path.txt").write_text(agy,encoding="utf-8")
+            subprocess.run([agy,"plugin","validate",str(plugin),"--strict"],check=True)
         print("Antigravity plugin installed in",plugin)
     if args.project:
         project = args.project.expanduser().resolve(strict=True)
@@ -292,10 +344,9 @@ def main():
                 )
             else:
                 copy(source / rel, dst)
-    if not AGY and not args.runtime_only and shutil.which("codex"):
+    if not AGY and not args.runtime_only and codex:
         (root / "private").mkdir(mode=0o700, exist_ok=True)
-        (root / "private/codex-path.txt").write_text(shutil.which("codex"), encoding="utf-8")
-        codex = shutil.which("codex")
+        (root / "private/codex-path.txt").write_text(codex, encoding="utf-8")
         existing = json.loads(
             subprocess.check_output([codex, "plugin", "marketplace", "list", "--json"])
         )

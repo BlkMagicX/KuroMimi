@@ -16,7 +16,7 @@ from pathlib import Path
 
 from core import api, chats, reader, organize, publication
 from core.api import TOOLS
-from core import occam
+from core import occam, updates, panels
 AGY = occam.AGY
 if AGY:
     from core import clipboard
@@ -197,12 +197,19 @@ APP = {
     "create_experiment",
     "list_experiments",
 }
-PANEL = set(occam.OPS)
+api.tool("update_check", "Check the latest desktop release.", "", "mode")
+api.tool("update_prepare", "Check the exact release before displaying a confirmation.", "version")
+api.tool("update_confirm", "Install a release after panel confirmation.", "ticket confirm", "", True, True)
+api.tool("update_status", "Read the current local installation state.", "")
+api.tool("team_panel", "Manage workspace invitations inside the panel.", "action", "server workspace content", True)
+api.tool("panel_session", "Coordinate the active local panel.", "action panelSession")
+PANEL = set(occam.OPS) | updates.OPS | {"team_panel","panel_session"}
 if AGY:
     APP.add("app_copy_clipboard")
 APP.update(CHAT | LIFECYCLE | READER | EXPLORE | PANEL)
 for name, entry in TOOLS.items():
     if name in APP:
+        entry["inputSchema"]["properties"]["panelSession"]={"type":"string","pattern":"^[a-f0-9]{32}$"}
         entry["_meta"] = {"ui": {"visibility": ["model", "app"]}, "openai/widgetAccessible": True}
 for name in ("monitor_frame", "remove_local_copy", "restore_local_sync", *CHAT, *LIFECYCLE, *READER, *EXPLORE, *PANEL):
     TOOLS[name]["_meta"]["ui"]["visibility"] = ["app"]
@@ -288,7 +295,7 @@ def html():
         template = template.replace("/*HOST*/",_escape_script_tag((ui/"host.js").read_text(encoding="utf-8")),1)
         template = template.replace("/*HOST_STYLE*/",(ui/"host.css").read_text(encoding="utf-8"),1)
     template = template.replace("<!--MASCOT-->", (BASE/"assets/kuromimi.svg").read_text(encoding="utf-8"))
-    for name in ("status", "monitor", "chats", "explore", "reader", "occam", "panel"):
+    for name in ("status", "monitor", "chats", "explore", "reader", "occam", "updates", "invites", "panel"):
         template = template.replace("/*" + name.upper() + "*/", (ui / (name + ".js")).read_text(encoding="utf-8"))
     styles = [ui / (name + ".css") for name in ("panel", "reader", "explore")]
     return (template.replace("/*STYLE*/", "".join(p.read_text(encoding="utf-8") for p in styles))
@@ -298,6 +305,30 @@ def html():
 
 
 def invoke(params):
+    name = params["name"]
+    args = dict(params.get("arguments") or {})
+    if name == "panel_session":
+        api.validate(name,args)
+        if args["action"] not in ("claim","renew","take","release"):
+            raise ValueError("Invalid panel operation")
+        active=panels.lease(args["action"],args["panelSession"])
+        from core.invitations import inbox
+        mail=inbox() if active else {}
+        if args["action"]=="release":
+            panels.lease("release",args["panelSession"],shared=True)
+        elif mail.get("pending") and not panels.lease("claim",args["panelSession"],shared=True):
+            mail["pending"]=[]
+        return dict(structuredContent=dict(active=active,inbox=mail),content=[])
+    token = args.pop("panelSession",None)
+    if token is not None and (name not in APP or not panels.lease("check",token)):
+        return dict(isError=True,structuredContent={"inactive":True},content=[dict(type="text",text="此面板已暂停。")])
+    with panels.exclusive(name,args) as ready:
+        if not ready:
+            return dict(isError=True,structuredContent={"busy":True},content=[dict(type="text",text="已有相同操作正在进行。")])
+        return _invoke(dict(params,arguments=args))
+
+
+def _invoke(params):
     name = params["name"]
     meta=params.get("_meta") or {}
     tid=next((meta[k] for k in ("codex/threadId","openai/threadId","threadId","thread_id","codex_thread_id") if isinstance(meta.get(k),str)),None)
@@ -314,7 +345,22 @@ def invoke(params):
         return dict(isError=not res.get("ok"), structuredContent=res, content=[])
     if name in PANEL:
         try:
-            out = occam.handle(name,params.get("arguments") or {})
+            if name=="team_panel":
+                from core import invitations
+                args=params.get("arguments") or {}
+                api.validate(name,args)
+                out=invitations.invoke(args)
+            elif name in updates.OPS:
+                args = params.get("arguments") or {}
+                api.validate(name, args)
+                try:
+                    out = updates.handle(name, args, VERSION)
+                except updates.UpdateError:
+                    raise
+                except Exception:
+                    raise ValueError("暂时无法检查更新，请稍后重试。") from None
+            else:
+                out = occam.handle(name,params.get("arguments") or {})
             return dict(structuredContent=out,content=[])
         except Exception as exc:
             return dict(isError=True,content=[dict(type="text",text=str(exc)[:400])])
@@ -423,7 +469,7 @@ def main():
     # Only isolated subprocesses and local project initialization bypass the
     # foreground queue. Never switch the shared remote profile from a worker.
     with ThreadPoolExecutor(max_workers=2) as checks, ThreadPoolExecutor(max_workers=2) as monitor, \
-            ThreadPoolExecutor(max_workers=1) as projects:
+            ThreadPoolExecutor(max_workers=1) as projects, ThreadPoolExecutor(max_workers=1) as foreground:
         for line in sys.stdin.buffer:
             try:
                 msg = json.loads(line)
@@ -436,14 +482,16 @@ def main():
                 continue
             params = msg.get("params") if isinstance(msg, dict) and msg.get("method") == "tools/call" else None
             name = params.get("name") if isinstance(params, dict) else None
-            if name == "monitor_frame":
+            if name == "panel_session":
+                respond(msg)
+            elif name == "monitor_frame":
                 monitor.submit(respond, msg)
             elif name == "chat_project":
                 projects.submit(respond, msg)
             elif name in PANEL or name in ("audit_layout", "diagnose_server"):
                 checks.submit(respond, msg)
             else:
-                respond(msg)
+                foreground.submit(respond,msg)
 
 
 if __name__ == "__main__":

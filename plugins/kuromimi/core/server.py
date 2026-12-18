@@ -109,11 +109,13 @@ def select_server(name, workspace=None):
         )
     raw_key = Path(PROFILE.get("identity_file", "private/id_ed25519")).expanduser()
     KEY = raw_key if raw_key.is_absolute() else ROOT / raw_key
-    if PROFILE.get("transport", "windows-wsl") not in ("windows-wsl", "linux"):
+    if PROFILE.get("transport", "windows-wsl") not in ("windows-wsl", "linux", "shared"):
         raise ValueError("Transport must be windows-wsl or linux.")
 
 
 def setup(quiet=False):
+    if PROFILE.get("transport")=="shared":
+        raise ValueError("此连接仅支持查看与同步。")
     (ROOT / "private").mkdir(mode=0o700, exist_ok=True)
     ROOT.chmod(0o700)
     (ROOT / "private").chmod(0o700)
@@ -175,6 +177,8 @@ def write_ssh_config():
     import re
 
     for name, profile in SERVERS.items():
+        if profile.get("transport")=="shared":
+            continue
         if not re.fullmatch(r"[A-Za-z0-9_-]+", name):
             raise ValueError("Invalid server name: " + name)
         key = Path(profile.get("identity_file", "private/id_ed25519")).expanduser()

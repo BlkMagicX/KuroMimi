@@ -24,17 +24,17 @@ Select a version to read the outline and baseline. Select the link between two e
 
 Use the chat menu to cite a published figure, table or report. Citations are explicit snapshots. A PDF citation uses at most eight rendered pages. No turn starts when a user creates a conversation or attaches evidence. KuroMimi's Antigravity `PreToolUse` hook hard-blocks all tool calls in bound mainline theory conversations (`@mainline-*`), while `SessionStart` / `PreInvocation` hooks inject the read-only mainline documents and cited evidence automatically. Do not override these settings.
 
-Publication uses a separate local key under the private runtime directory and signed requests verified with OpenSSH on the remote host. For a second device, copy its publication public key from the Explore menu and approve it from an authorized device. Never distribute the private key. These controls govern KuroMimi operations. Independent clients with direct filesystem access require separate operating system permissions.
+Publication uses a separate local key under the private runtime directory and signed requests verified with OpenSSH on the remote host. For a second device, copy its publication public key from the Explore menu and approve it from the workspace administrator. Never distribute the private key. These controls govern KuroMimi operations. Independent clients with direct filesystem access require separate operating system permissions.
 
 ## Collaborators
 
-After the first edition, existing publication keys keep full access. Other devices with SSH access to this registered project default to read access. Open Explore and use the mainline menu to share the local public key. On a full-access device, open Collaboration permissions, add the key or select a member, choose a role and confirm. Reload Explore after a change. A grant applies to this server project, independently of the chat client.
+Registration binds exactly one administrator to the registering device, before the first edition. Share only the local public key from the Explore menu. The administrator can grant, change or revoke a role there. A revoked device loses subsequent server access in KuroMimi. Already downloaded copies remain local. Pending devices can share their key. Codex and Antigravity use the same device identity.
 
-- Full access permits mainline edits, member management and experiment changes.
+- Full access permits mainline edits and experiment changes.
 - Experiment access permits active experiment edits, lifecycle actions, conclusions and scoped tasks. Use experiment paths and tools. General commands, shared source edits and the external editor require full access.
 - Read access permits inspecting documents, results and conclusions. Every role can pull results. The original project stays on the server.
 
-Use the same release on every client. These roles apply to KuroMimi operations. For isolation from other SSH clients, older versions and user-supplied scripts, provision separate server accounts and filesystem permissions. Unversioned projects retain their existing development behavior.
+Use the same release on every client. These roles apply to KuroMimi operations. For isolation from other SSH clients, older versions and user-supplied scripts, provision separate server accounts and filesystem permissions.
 
 ## Shared experiment selection
 
@@ -78,7 +78,9 @@ When launching a task manually from the project root, use the exact experiment n
 
 ## Desktop output sync
 
-Use Python 3.9+ and OpenSSH. On macOS install rsync on both ends. Windows receives selected files over SSH with Python and needs no rsync. For WSL use the KuroMimi WSL SSH identity. The sync target is `~/kuromimi/workspaces/SERVER/REGISTERED_ID/outputs/` or its equivalent in a custom runtime.
+Use Python 3.9+ and OpenSSH. Open the registered workspace once to enroll the HTTPS endpoint and its private trust anchor over SSH. The read-only Go service shares a native filesystem index across clients. Each client signs a short-lived challenge with its local publication key. Keep SSH for development, administration and monitoring. Legacy servers without an endpoint still require rsync for macOS.
+
+The sync target is `~/kuromimi/workspaces/SERVER/REGISTERED_ID/outputs/` or its equivalent in a custom runtime.
 
 All sync commands require an exact registered directory in the shared server registry, except stopping a job. This is the KuroMimi workspace registry. Each entry maps a unique ID to an absolute Linux directory, for example `{"project": "/mnt/d/project"}`. Use the existing file, preserve other registrations and change entries only on explicit user request. A child directory does not inherit a registration. Monitoring and sync share this registry.
 
@@ -92,7 +94,7 @@ All sync commands require an exact registered directory in the shared server reg
 
 Use `sync EXPERIMENT MODULE` to pull one unit, `sync EXPERIMENT` for all three published modules, or `sync` for all experiments. Sync is one-way. Use Remove local copy in the experiment overflow menu to stop pulls for one experiment and move its synced folder to Trash or Recycle Bin. Both automatic and manual pulls respect the exclusion. Restore local sync makes it eligible again without enabling a paused watcher. These controls never issue remote commands. Remote updates may replace local copies. Remote deletions never delete local files. Keep personal edits separately.
 
-`sync --enable` starts a macOS login job or a Windows user task for the selected registered workspace. The initial connection and reconnects reconcile published results. While connected, the remote helper waits for Linux inotify events or Windows FileSystemWatcher events for WSL drive mounts. The latter requires Windows PowerShell and WSL interoperability. Events are grouped before comparing file metadata. Only changed or missing files are transferred. There is no periodic file scan, new network port or installed server daemon. A sleeping or offline client catches up after reconnection. Use `sync --watch` to run in the foreground instead. Use `sync --disable` to stop the login job even offline and preserve local results. Removing registration stops active transfers on the next registration check. Never enable a paused workspace merely because a new chat opens.
+`sync --enable` starts a macOS login job or a Windows user task for the selected registered workspace. The initial connection and reconnects reconcile published results. While connected, server-sent events invalidate affected modules. Coalesce writes, reconcile on reconnect and batch small transfers over reusable HTTPS connections. Never switch a configured workspace to SSH on a sync error. A sleeping or offline client catches up after reconnection. Use `sync --watch` to run in the foreground instead. Use `sync --disable` to stop the login job even offline and preserve local results. Removing registration stops active transfers on the next registration check. Never enable a paused workspace merely because a new chat opens.
 
 Only normal files under matching experiment directories are eligible. Figures include PDF and standard image formats. Write tables as CSV. The browser can also read published JSON and JSONL in tab or report. Reports include Markdown, PDF, plain text, HTML, Word, TeX, reStructuredText and notebooks. Links, hidden files and raw subtrees are excluded. Report links to raw data, models and source files work on the server only.
 

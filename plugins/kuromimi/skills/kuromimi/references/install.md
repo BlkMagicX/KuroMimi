@@ -2,6 +2,14 @@
 
 Use Python 3.9+ and an OpenSSH client. For a local Codex marketplace, run `python3 install.py` from the distribution root. On Windows use `py -3 install.py`. The installer copies the package under ~/kuromimi/clients/codex, keeps personal state and credentials in ~/kuromimi and registers the local marketplace if the Codex CLI is available. Refresh the desktop app after installation. Repeating installation upgrades the runtime without resetting the selected project. Use `--runtime-only` for other hosts or a CLI installation. Use `--skills-dir PATH` for a separate skill host. For an MCP host, run `python3 -B -X utf8 /absolute/path/to/kuromimi/clients/codex/plugins/kuromimi/server.py` over stdio with the local user's environment. Use python on Windows. A host without skills can read ~/kuromimi/AGENTS.md.
 
+## Join by invitation
+
+After installing the plugin, connect to the team's private network. Open a trusted KuroMimi invitation link with the panel available, or paste the link or KM code in Settings → Join workspace. Confirm the destination. The panel opens the workspace after approval. No team ZIP, shared login or private key exchange is needed. Keep invitations out of prompts and logs.
+
+The workspace administrator uses Explore → … → Collaboration to create, review or withdraw invitations. Each invitation is valid for 24 hours and one device. Every application requires administrator approval, including read-only requests. Withdrawing an invitation does not revoke an existing device. Revoke the device separately to stop future access. Editing and monitoring require independent SSH authorization. Use Settings → Connect development environment after login access is ready.
+
+Only one panel per client is active on a device. Choose Take over here in a second panel to move control. AI Agent clients share the approval queue and sync watcher. Taking over does not stop experiments.
+
 ## Install from a trusted team configuration
 
 Use the same account and Codex home as the desktop app. Extract the plugin. Keep the internal configuration separate. Run one command from the extracted KuroMimi folder with the path to the supplied ZIP or JSON.
@@ -38,3 +46,7 @@ File Explorer opens synced folders. Local removal uses Recycle Bin. Automatic sy
 Install the matching package for each client. Codex uses `~/kuromimi/clients/codex` and Antigravity uses `~/kuromimi/clients/antigravity`. Both read the same server profiles, workspace selection and sync state under `~/kuromimi`. Bindings stay in separate databases. Leave sync paused until explicitly requested.
 
 Sign in to the corresponding native CLI for automatic Occam proposals. Eligible new files can use model quota. No extra API key is required. If the client fails, return to the Experiments menu after resolving the CLI issue and explicitly request reanalysis. Checks and proposals never move files. Confirmation uses current server state. Undo is stored beside the server registry, outside the workspace.
+
+## Desktop updates
+
+Open the panel to check the latest stable GitHub release in the background. Both desktop clients reuse the result for up to 12 hours. A dot on Settings indicates a newer release. Click the installed version in Settings to check again or expand the release notes. Only the user can confirm an update in the panel. This downloads and verifies the package for the current client and operating system. Restart that client after installation. A failed installation attempts to restore the previous runtime and host registration. If recovery fails, keep the indicated backup for manual repair.

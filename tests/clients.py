@@ -248,16 +248,46 @@ with tempfile.TemporaryDirectory() as tmp:
     import server
     from core import occam, chats, organize
     assert server.VERSION == json.loads(Path("plugins/kuromimi/plugin.json").read_bytes())["version"]
-    assert all(server.TOOLS[n]["_meta"]["ui"]["visibility"]==["app"] for n in occam.OPS)
-    assert server.PANEL==set(occam.OPS)
+    assert all(server.TOOLS[n]["_meta"]["ui"]["visibility"]==["app"] for n in server.PANEL)
+    assert server.PANEL == set(occam.OPS) | server.updates.OPS | {"team_panel","panel_session"}
+    def update(op, **args):
+        return server.invoke(dict(name="update_"+op, arguments=args))
+    with patch.object(server.updates,"release") as github, patch.object(server.updates,"install") as install:
+        from threading import Event
+        called=Event()
+        install.side_effect=lambda *_: called.set()
+        with patch.object(sys,"platform","darwin"):
+            tag="999.10.0"
+            github.return_value=dict(assets={server.updates.asset(tag):"sha256:"+"a"*64},
+                                     version=tag,checked=time.time(),notes="Test release")
+            assert update("check")["structuredContent"]["ready"]
+            assert update("check")["structuredContent"]["newer"]
+            assert github.call_count==1
+            assert update("prepare",version="999.9.0")["isError"]
+            cancelled=update("prepare",version=tag)["structuredContent"]
+            assert update("confirm",ticket=cancelled["ticket"],confirm="0.1.2")["isError"]
+            assert update("confirm",**cancelled)["isError"]
+            expired=update("prepare",version=tag)["structuredContent"]
+            with patch.object(time,"monotonic",return_value=time.monotonic()+180):
+                assert update("confirm",**expired)["isError"]
+            approved=update("prepare",version=tag)["structuredContent"]
+            install.assert_not_called()
+            assert update("confirm",**approved)["structuredContent"]["state"]=="installing"
+            assert called.wait(2)
+            assert update("confirm",**approved)["isError"]
+            install.assert_called_once_with(tag,"sha256:"+"a"*64)
+        server.updates._job={"state":"idle"}
     assert all(server.TOOLS[n]["_meta"]["ui"]["visibility"]==["app"]
                for n in ("conclusion_read","conclusion_save","explore_confirm"))
     from types import SimpleNamespace
     import cli
     with patch.object(cli.api,"remote") as check:
-        for action in ("sync","read","monitor","ls"):
+        for action in ("sync","monitor"):
             cli.check_access(SimpleNamespace(action=action))
         check.assert_not_called()
+        for action in ("read","ls"):
+            cli.check_access(SimpleNamespace(action=action))
+            check.assert_called_with("read_check",{})
         for action,scope,opts in (
             ("write","experiment",dict(path="experiments/trial/test.py")),
             ("write","full",dict(path="core/logic.py")),

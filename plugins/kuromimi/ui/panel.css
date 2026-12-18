@@ -363,3 +363,14 @@ nav button,.line .exp-toggle,.picker,#scope input,.option{height:var(--control-h
 @keyframes glow{45%{stroke:white}}
 @keyframes caret{55%{opacity:.18}}
 @keyframes wink{50%{transform:scaleY(.08)}}
+
+nav .has-update{position:relative}
+nav .has-update::after{content:"";position:absolute;right:1px;top:2px;width:6px;height:6px;background:#ff85b4;border-radius:50%;pointer-events:none}
+#updates-box{border-bottom:1px solid var(--rule);padding-bottom:10px;margin-bottom:12px}
+#updates-box .release-row{margin:0;gap:6px}
+.release-row button:first-child{background:none;border:0;padding-inline:0;font-weight:500}
+.release-row button:first-child:hover{color:var(--ink);text-decoration:underline}
+.release-row button.accent{margin-left:auto}
+#updates-box details{font-size:13px;margin-top:4px;color:var(--sub)}
+#updates-box summary{cursor:pointer}
+.release-notes{white-space:pre-wrap;overflow-wrap:anywhere;max-height:12rem;overflow:auto;line-height:1.55;margin-top:6px}

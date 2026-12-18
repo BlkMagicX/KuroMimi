@@ -6,7 +6,9 @@
 .lineage{display:flex;flex-direction:column;flex:none;min-width:124px;margin-top:2px}
 .lineage button{background:transparent;border:0;justify-content:flex-start;position:relative;padding:4px 8px 4px 26px;height:var(--control-height);font-size:13px;color:var(--sub);border-radius:var(--radius)}
 .lineage button::before{content:"";position:absolute;left:9px;width:7px;height:7px;box-sizing:border-box;border:1px solid var(--dim);border-radius:50%}
-.lineage button:first-child::before{background:var(--ink);border-color:var(--ink)}
+.mainline-head{--head-dot:light-dark(#16a34a,#4ade80)}
+.lineage button.mainline-head::before{background:var(--head-dot);border-color:transparent}
+.picker.mainline-head .value::before,.option.mainline-head span::before{content:"";display:inline-block;vertical-align:middle;margin:0 6px 2px 0;width:7px;height:7px;background:var(--head-dot);border-radius:50%}
 .lineage button[aria-current=true],.lineage button:hover,.lineage button[aria-pressed=true]{background:var(--hover);color:var(--ink)}
 .lineage button small{margin-left:auto;font-size:12px}
 .lineage .edge-link{font-size:12px;color:var(--dim);height:24px}

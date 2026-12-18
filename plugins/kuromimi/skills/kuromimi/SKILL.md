@@ -9,7 +9,7 @@ Write skill instructions in English and desktop control labels in Simplified Chi
 
 ## Collaboration
 
-Check the live workspace_status role before writes and after switching projects. Full access permits confirmed mainline edits, permissions and experiment work. Experiment access permits active experiment work and conclusions through the panel. Use scoped experiment tools only. Read access permits reading and pulling published results only. Never use a different workspace, shell, client or direct SSH to bypass these roles. All roles can inspect published editions, read conclusions and sync. Never change a grant for the user. Only the user manages public device keys in Explore.
+Check the live workspace_status role before writes and after switching projects. Each workspace binds a single device administrator at registration. Only that administrator grants, changes or revokes roles through Explore. Full access permits confirmed mainline edits and experiment work. Pending devices must request access before reading workspace contents. Experiment access permits active experiment work and conclusions through the panel. Use scoped experiment tools only. Read access permits reading and pulling published results only. Never use a different workspace, shell, client or direct SSH to bypass these roles. All roles can inspect published editions, read conclusions and sync. Never change a grant for the user. Never infer administrator privileges from full access.
 
 ## Research mainline
 

@@ -68,7 +68,7 @@ tool("connect_server", "Verify SSH and show registered roots.", S)
 for op in ("register", "unregister"):
     tool(
         op + "_workspace",
-        op.title() + " an exact project root for monitoring and sync only by explicit request.",
+        op.title() + " an exact project root only by explicit request. Registration binds this device as sole administrator.",
         W + " id",
         "",
         True,
@@ -76,7 +76,7 @@ for op in ("register", "unregister"):
     )
 tool(
     "open_workspace",
-    "Verify and save a Linux directory or Windows drive path. Optionally set the environment. Does not enroll or enable sync.",
+    "Verify and save a Linux directory or Windows drive path. Optionally set the environment. Learn the registered sync endpoint without enabling automatic sync.",
     W,
     "environment",
     True,
@@ -218,7 +218,7 @@ def profiles():
                 x: v
                 for x, v in p.items()
                 if x
-                in ("host", "port", "user", "transport", "linux_user", "distribution")
+                in ("host", "port", "user", "transport", "linux_user", "distribution", "workspace")
             }
             for k, p in conn.SERVERS.items()
         },
@@ -280,7 +280,15 @@ def cli(*args, content="", audit=False):
 
 
 def remote(action, a, python="python3"):
+    if action in ("published_inventory","published_preview","review_inventory","review_text","explore_read"):
+        from .transport import dispatch
+        result=dispatch(action,a)
+        if result is not None:
+            return result
     profile = conn.PROFILE
+    if profile.get("transport")=="shared":
+        from .invitations import shared
+        return shared(action,a)
     host = profile["alias"]
     if profile.get("transport", "windows-wsl") == "windows-wsl":
         host = "kuromimi-wsl." + conn.SERVER
@@ -324,6 +332,10 @@ def remote(action, a, python="python3"):
     result = json.loads(p.stdout)
     if "error" in result:
         raise ValueError(result["error"])
+    descriptor=result.pop("syncService",None) if isinstance(result,dict) else None
+    if descriptor:
+        from .transport import enroll
+        enroll(conn.SERVER,profile["project"],result.get("id") or a["id"],descriptor)
     return result
 
 
@@ -378,10 +390,19 @@ def call(name, a, *, panel=False):
     if name == "disable_sync":
         return cli("sync", "--disable")
     if name == "sync_status":
-        status = remote("workspace_status", {})
+        from .transport import endpoint
+        client=endpoint(conn.SERVER,conn.PROFILE["project"])
+        status=client.inventory(names=1) if client else remote("workspace_status", {})
         if not status["id"]:
             raise ValueError("Select a registered workspace")
         return {**sync_state(status["id"]), "experiments": status["experiments"]}
+    if name == "open_workspace" and conn.PROFILE.get("transport")=="shared":
+        if a["workspace"]!=conn.PROFILE["workspace"]:
+            raise ValueError("请使用邀请指定的工作区。")
+        scope=dict(server=conn.SERVER, workspace=a["workspace"])
+        status=call("workspace_status",scope,panel=True)
+        workspace.save_selection(a["workspace"])
+        return dict(saved=scope,status=status)
     if name == "open_workspace":
         conn.setup(quiet=True)
         if not conn.KEY.exists():

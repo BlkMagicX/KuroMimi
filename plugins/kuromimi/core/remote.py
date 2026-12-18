@@ -9,7 +9,7 @@ if __package__:
     from .experiment import experiment
     from .lifecycle import lifecycle
     from .monitor import terminal_snapshot, busy_experiments
-    from .watch_outputs import REGISTRY, all_experiments, experiment_names, inventory, registration, lineage
+    from .watch_outputs import REGISTRY, all_experiments, experiment_names, inventory, registration, lineage, access_guard
     from .explore import explore
 import fcntl
 import fnmatch
@@ -17,10 +17,17 @@ import tempfile
 import time
 import subprocess
 if __package__:
-    from .watch_outputs import WORKSPACE_WRITES, device_role
+    from .watch_outputs import WORKSPACE_WRITES, WORKSPACE_READS, device_role, workspace_access, access_file, store_access, read_history
 
 
-def registry(action, args):
+def sync_info(key):
+    descriptor=access_file(key).parent.parent/"service.json"
+    if descriptor.is_file() and workspace_access(key):
+        return json.loads(descriptor.read_text(encoding="utf-8-sig"))
+    return None
+
+
+def registry(action, args, proof=None):
     def load():
         mapping = json.loads(REGISTRY.read_text()) if REGISTRY.exists() else {}
         seen = set()
@@ -43,22 +50,55 @@ def registry(action, args):
     fd = os.open(REGISTRY.parent, os.O_RDONLY)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
-        mapping = load()
-        if action == "register_workspace":
-            if key in mapping and Path(mapping[key]).resolve() != root:
-                raise ValueError("ID already belongs to a different workspace")
-            if any(Path(v).resolve() == root and k != key for k, v in mapping.items()):
-                raise ValueError("Directory already registered")
-            mapping[key] = str(root)
-        else:
-            if key not in mapping or Path(mapping[key]).resolve() != root:
-                raise ValueError("ID and pinned workspace must match")
-            del mapping[key]
-        with tempfile.NamedTemporaryFile("w", dir=REGISTRY.parent, delete=False) as tmp:
-            json.dump(mapping, tmp, indent=2)
-            tmp.write("\n")
-        os.replace(tmp.name, REGISTRY)
-        return {"workspaces": mapping}
+        with access_guard(key):
+            mapping = load()
+            if action == "register_workspace":
+                if key in mapping and Path(mapping[key]).resolve() != root:
+                    raise ValueError("ID already belongs to a different workspace")
+                if any(k!=key and (root==Path(v).resolve() or root in Path(v).resolve().parents
+                                   or Path(v).resolve() in root.parents) for k,v in mapping.items()):
+                    raise ValueError("工作区不能与已有注册目录重叠。")
+                import secrets
+                acl=workspace_access(key)
+                if acl:
+                    if acl["admin"]!=proof["device"]:
+                        raise ValueError("仅管理员可重新注册此工作区。")
+                else:
+                    if key in mapping:
+                        raise ValueError("旧工作区须先由原发布设备迁移管理员。")
+                    history=read_history()
+                    if history["devices"] and history["devices"][0]!=proof["device"]:
+                        raise ValueError("请使用原发布设备注册。")
+                    native=str(root)
+                    if re.match(r"^/mnt/[a-z]/",native):
+                        native=native[5].upper()+":"+native[6:]
+                    acl=dict(id=key,workspace=str(root),root=native,admin=proof["device"],
+                             members={},accessRevision=secrets.token_hex(16))
+                mapping[key] = str(root)
+            else:
+                if key not in mapping or Path(mapping[key]).resolve() != root:
+                    raise ValueError("ID and pinned workspace must match")
+                del mapping[key]
+            with tempfile.NamedTemporaryFile("w", dir=REGISTRY.parent, delete=False) as tmp:
+                json.dump(mapping, tmp, indent=2)
+                tmp.write("\n")
+            if action=="register_workspace":
+                if not access_file(key).exists():
+                    store_access(key,acl)
+            else:
+                acl=workspace_access(key)
+                if not acl or acl["admin"]!=proof["device"]:
+                    raise ValueError("仅管理员可取消注册。")
+                access_file(key).unlink()
+            try:
+                os.replace(tmp.name, REGISTRY)
+            except Exception:
+                if action=="unregister_workspace":
+                    store_access(key,acl)
+                elif key not in load():
+                    access_file(key).unlink(missing_ok=True)
+                raise
+        return {"workspaces": mapping,"syncService":sync_info(key) if action=="register_workspace" else None}
     finally:
         os.close(fd)
 
@@ -289,12 +329,19 @@ def require_write(action, args, proof, data):
         # Never treat an experiment subdirectory as a fresh unmanaged workspace.
         if any((parent/".explore").exists() for parent in Path.cwd().parents):
             raise ValueError("请从主线所在的工作区根目录操作。")
-        return
     request = dict(proof)
     signature = request.pop("signature","")
     key = request.get("device","")
     role = device_role(data,key)
-    if role=="read":
+    if action=="register_workspace":
+        if not key:
+            raise ValueError("注册需要本机设备身份。")
+        if data.get("admin") and data["admin"]!=key:
+            raise ValueError("仅管理员可重新注册工作区。")
+        role="full"
+    if action=="unregister_workspace" and (not key or key!=data.get("admin")):
+        raise ValueError("仅管理员可取消工作区注册。")
+    if role in ("pending","read"):
         raise ValueError("当前设备仅可阅读和同步，请在探索页申请编辑权限。")
     if role!="full" and (action=="unregister_workspace" or
                          action=="access_check" and args.get("scope")!="experiment"):
@@ -306,27 +353,41 @@ def require_write(action, args, proof, data):
 
 def remote_call(action, args, extensions, proof=None):
     proof = proof or {}
+    if action in WORKSPACE_READS:
+        info=lineage()
+        if info.get("admin"):
+            request=dict(proof)
+            signature=request.pop("signature","")
+            device=request.get("device","")
+            if (device_role(info,device)=="pending" or request.get("workspace")!=str(Path.cwd())
+                    or not time.time()<=request.get("expires",0)<=time.time()+180):
+                raise ValueError("请先在探索页复制设备公钥，联系工作区管理员授权。")
+            verify_device(device,dict(request,action=action,arguments=args),signature,"kuromimi-workspace")
     if action in WORKSPACE_WRITES and action!="explore_conclusion_save":
         require_write(action,args,proof,lineage())
         if action=="access_check":
             return {"allowed":True}
+    if action=="read_check":
+        return {"allowed": True}
     if action=="explore_conclusion_save":
         return explore(action,args,extensions,proof)
     if action.startswith("occam_"):
         return occam_remote(action, args)
     if action.startswith("explore_"):
-        return explore(action, args, extensions)
+        return explore(action, args, extensions, proof)
     if action == "list_experiments":
         data = lineage()
-        names = experiment_names(data)
+        names = [] if device_role(data,proof.get("device"))=="pending" else experiment_names(data)
         registered = any(Path(v).resolve() == Path.cwd()
                          for v in registry("list_workspaces", {})["workspaces"].values())
-        return dict(experiments=names, versions=data["versions"], role=device_role(data,proof.get("device")),
+        return dict(experiments=names, versions=[] if device_role(data,proof.get("device"))=="pending" else data["versions"],
+                    isAdmin=bool(data.get("admin") and data["admin"]==proof.get("device")),
+                    role=device_role(data,proof.get("device")),
                     running=busy_experiments(names) if registered else [])
     if action in ("archive_list", "experiment_prepare", "experiment_confirm"):
         return lifecycle(action, args, REGISTRY, registry)
     if action in ("list_workspaces", "register_workspace", "unregister_workspace"):
-        return registry(action, args)
+        return registry(action, args, proof)
     if action == "list_environments":
         return environments()
     if action in ("monitor_frame", "gpu_status", "dashboard", "list_sessions", "terminal_output"):
@@ -362,19 +423,22 @@ def remote_call(action, args, extensions, proof=None):
             ),
             None,
         )
-        names = experiment_names(data)
+        pending=device_role(data,proof.get("device"))=="pending"
+        names = [] if pending else experiment_names(data)
         initial = {}
         if action == "panel_start":
-            initial = dict(versions=data["versions"], running=busy_experiments(names) if id_ else [])
+            initial = dict(versions=[] if pending else data["versions"], running=busy_experiments(names) if id_ and not pending else [])
         return dict(
             workspace=str(root),
             experiments=names,
-            mainlineVersion=len(data["versions"]),
+            mainlineVersion=0 if pending else len(data["versions"]),
+            syncService=sync_info(id_) if id_ else None,
+            isAdmin=bool(data.get("admin") and data["admin"]==proof.get("device")),
             role=device_role(data,proof.get("device")),
             **initial,
             id=id_,
             system=os.getenv("WSL_DISTRO_NAME", "Linux"),
-            writable=device_role(data,proof.get("device"))!="read" and os.access(root, os.W_OK),
+            writable=device_role(data,proof.get("device")) in ("full","experiment") and os.access(root, os.W_OK),
             **environments(),
         )
     if action == "published_inventory":

@@ -103,6 +103,18 @@ def save(path, value):
 
 
 def pull(args, root, server, profile, editor_host):
+    if not args.watch:
+        return _pull(args, root, server, profile, editor_host)
+    # A direct CLI invocation and the OS scheduler can race. Only the owner
+    # opens a stream. Process exit (including a crash) releases this lock.
+    from .panels import try_lock
+    import uuid
+    name=uuid.uuid5(uuid.NAMESPACE_URL,server+":"+str(profile["project"])).hex
+    with try_lock(root/"cache"/("watch-"+name+".lock")) as active:
+        return _pull(args, root, server, profile, editor_host) if active else 0
+
+
+def _pull(args, root, server, profile, editor_host):
     if sys.platform not in ("darwin","win32"):
         raise ValueError("Use macOS or Windows to receive published outputs")
     workspace = PurePosixPath(profile["project"])
@@ -122,6 +134,10 @@ def pull(args, root, server, profile, editor_host):
     if args.disable:
         schedule(root, server, workspace, True)
         return 0
+    from .transport import endpoint
+    client = endpoint(server,workspace)
+    if client:
+        return client.pull(args,root,server,workspace)
     host = profile["alias"]
     if profile.get("transport", "windows-wsl") == "windows-wsl":
         host = "kuromimi-wsl." + server
@@ -360,7 +376,7 @@ def plan(args, root, server, workspace, key, units, dest):
                 if (
                     stat.st_size == meta[0]
                     and int(stat.st_mtime) == meta[1] // 10**9
-                    and previous.get(item, meta) == meta
+                    and (previous.get(item, meta) == meta or (meta[3]==0 and previous.get(item,[])[:2]==meta[:2]))
                 ):
                     continue
             files.append(str(rel))
@@ -418,7 +434,10 @@ def update(args, root, server, workspace, key, ssh, host, units, dest):
         for folder in folders:
             folder.mkdir(parents=True, exist_ok=True)
     with recording(root, server, workspace, files and not args.dry_run):
-        if files and sys.platform == "win32":
+        if files and host is None:
+            if not args.dry_run:
+                ssh.download(dest, files, current)
+        elif files and sys.platform == "win32":
             if not args.dry_run:
                 windows.download(ssh, host, workspace, key, dest, files, current)
         elif files:

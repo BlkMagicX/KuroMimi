@@ -58,23 +58,99 @@ def all_experiments():
                       if not p.name.startswith((".", "__")) and p.is_dir(follow_symlinks=False))
 
 
-# The original publication list remains the sole source of mainline write access.
+# Workspace ownership is independent of mainline editions.
 EXPERIMENT_WRITES = frozenset({
     "explore_conclusion_save", "experiment_prepare", "experiment_confirm",
     "occam_ensure", "occam_apply", "start_experiment", "resume_experiment", "stop_experiment",
 })
-WORKSPACE_WRITES = EXPERIMENT_WRITES | {"access_check", "unregister_workspace"}
+WORKSPACE_WRITES = EXPERIMENT_WRITES | {"access_check", "register_workspace", "unregister_workspace"}
+
+
+WORKSPACE_READS = frozenset({
+    "explore_documents","explore_chat","explore_conclusion_read","explore_read","explore_files",
+    "published_preview","published_inventory","review_text","review_inventory","list_files","read_file",
+    "search_files","monitor_frame","gpu_status","dashboard","list_sessions","terminal_output",
+    "archive_list","occam_scan","experiment_status","read_check",
+})
 
 
 def device_role(data, device):
-    if not data["versions"] or (device and device in data["devices"]):
+    if device and device in data["devices"]:
         return "full"
     if device and data.get("members", {}).get(device, {}).get("role") == "experiment":
         return "experiment"
+    if data.get("admin") and device not in data.get("members",{}):
+        return "pending"
     return "read"
 
 
+def access_file(key):
+    if not re.fullmatch(r"[\w-]+",key):
+        raise ValueError("Invalid workspace id")
+    pointer=REGISTRY.parent/"access-root"
+    base=Path(pointer.read_text().strip()) if pointer.exists() else REGISTRY.parent/"access"
+    if not base.is_absolute():
+        raise ValueError("Invalid workspace access path")
+    return base/(key+".json")
+
+
+from contextlib import contextmanager
+
+@contextmanager
+def access_guard(key):
+    lock=access_file(key).with_name("."+key+".lock")
+    lock.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
+    try:
+        lock.mkdir(mode=0o700)
+    except FileExistsError:
+        raise ValueError("权限正在更新，请稍后重试。") from None
+    try:
+        yield
+    finally:
+        lock.rmdir()
+
+
+def store_access(key,record):
+    import tempfile
+    target=access_file(key)
+    target.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
+    with tempfile.NamedTemporaryFile("w",dir=target.parent,delete=False) as tmp:
+        json.dump(record,tmp)
+        tmp.flush()
+        os.fsync(tmp.fileno())
+    try:
+        os.replace(tmp.name,target)
+    finally:
+        Path(tmp.name).unlink(missing_ok=True)
+
+
+def workspace_access(key):
+    path=access_file(key)
+    if not path.exists():
+        return None
+    record=json.loads(path.read_text())
+    if (record["id"]!=key or record["workspace"]!=str(Path.cwd()) or
+            not record["admin"] or record["admin"] in record["members"]):
+        raise ValueError("工作区管理员记录不匹配。")
+    return record
+
+
 def lineage():
+    data=read_history()
+    mapping=json.loads(REGISTRY.read_text()) if REGISTRY.exists() else {}
+    key=next((k for k,v in mapping.items() if Path(v).resolve()==Path.cwd()),None)
+    if key:
+        record=workspace_access(key)
+        if record:
+            data.update({k:record[k] for k in ("admin","members","accessRevision")})
+            data["devices"]=[record["admin"]]+[k for k,v in record["members"].items() if v["role"]=="full"]
+        else:
+            # A missing ACL must not restore a revoked legacy publisher.
+            raise ValueError("工作区缺少管理员记录，请先由原管理员迁移。")
+    return data
+
+
+def read_history():
     root = Path(".explore")
     try:
         mode = root.lstat().st_mode
@@ -300,6 +376,9 @@ def main():
     workspace, action, experiment, module = sys.argv[1:]
     os.chdir(workspace)
     key = registration()
+    if (access_file(key).parent.parent/"service.json").is_file():
+        print(json.dumps({"error":"Open the workspace once to enroll HTTPS sync."}),flush=True)
+        return
     if action == "watch":
         watch(workspace, key)
     else:

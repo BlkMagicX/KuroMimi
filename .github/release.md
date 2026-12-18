@@ -1,30 +1,21 @@
-KuroMimi 2.4.5 brings device permissions, shared experiment conclusions and a folder view for published results to Codex and Antigravity.
+KuroMimi 2.5.0 brings workspace invitations and independent result sync to your AI Agent.
 
-### Collaborate on one research workspace
+### Join a workspace
 
-After the first mainline publication, existing authorized publication devices keep full access. Other devices with SSH access to the registered workspace start with read access. In Explore, use the mainline menu to share your device public key. A full-access member can add it under Collaboration permissions, change an existing role and confirm the update.
+Open an invitation link or paste a KM code in Settings. Confirm the workspace and submit your request. Each invitation lasts 24 hours and covers one device. The workspace administrator reviews every request, including read-only access.
 
-| Device role | Read editions, changes and conclusions | Sync results | Edit experiments | Edit the mainline and manage access |
-| --- | --- | --- | --- | --- |
-| Full access | Yes | Yes | Yes | Yes |
-| Experiment access | Yes | Yes | Yes | No |
-| Read access | Yes | Yes | No | No |
+The device that registers a workspace manages its members. Readers can view published research and sync results. Experiment editors can also work on experiments. Full access adds mainline editing. SSH access for development and monitoring remains separate.
 
-Access changes apply to the workspace without publishing a new edition. Devices cannot change their own role. General shell commands and external editor launches require full access. Unversioned workspaces retain the previous development behavior.
+### Keep one panel active
 
-Upgrade all collaborators to 2.4.5. These controls govern KuroMimi operations. Use separate SSH accounts and filesystem permissions when direct shell access, older clients or custom experiment scripts must also be restricted.
+Each AI Agent client has one active panel. Take over from another window without stopping remote experiments. Clients on the same machine share workspace settings and one sync watcher while keeping independent chats.
 
-### Results and reading
+### Sync published evidence
 
-- Add or edit an experiment conclusion of up to 1,500 characters. Type it or import Markdown or text. Expand it to read Markdown and math. The report follows the experiment through sync, archiving and restoration.
-- Import and review Markdown when editing a mainline document. Publishing the next edition still freezes the previous one.
-- Browse Sync by experiment and expand folders in place. File icons distinguish PDFs, images, tables, documents and code.
+On configured servers the Go service sends changes over HTTPS. Raw data, datasets and model weights stay on the server. A reader can follow the mainline, review conclusions and download published results without shell access.
 
 ### Install
 
-Choose one ZIP for your client and operating system. Extract the entire folder. Install Python 3.9+, OpenSSH, Git and the matching signed-in CLI. Use the same account as the desktop app.
+Choose the ZIP for your AI Agent and operating system. Extract the whole folder and run the included installer. Reopen the desktop app and open KuroMimi. Existing sync pauses are preserved.
 
-- On macOS, open `Install-macOS.command` or run `python3 -B -X utf8 install.py`.
-- On Windows, open `Install-Windows.cmd` or run `py -3 -B -X utf8 install.py`.
-
-Restart your client. Add a server in Settings or supply a trusted team configuration separately with `--config`. Use your own authorized SSH key. Existing settings and sync pauses are preserved. No personal credentials, workspace profiles, research data or chat history are included.
+The Antigravity package received static review only for this release. Its Windows desktop launch path has not been verified.

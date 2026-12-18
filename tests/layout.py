@@ -15,9 +15,19 @@ def verify():
         try:
             scope = dict(workspace=str(root), id="demo")
             globals()["REGISTRY"] = base / "workspaces.json"
-            REGISTRY.write_text(json.dumps({"demo":str(root)}))
+            import subprocess
+            keyfile=base/"publication"
+            subprocess.run(["ssh-keygen","-q","-t","ed25519","-N","","-f",str(keyfile)],check=True)
+            device=" ".join(keyfile.with_suffix(".pub").read_text().split()[:2])
+            def signed(action,args):
+                proof=dict(workspace=str(root),device=device,expires=int(time.time())+60)
+                body=json.dumps(dict(proof,action=action,arguments=args),sort_keys=True).encode()
+                proof["signature"]=subprocess.run(["ssh-keygen","-Y","sign","-f",str(keyfile),
+                    "-n","kuromimi-workspace"],input=body,capture_output=True,check=True).stdout.decode()
+                return remote_call(action,args,{},proof)
+            signed("register_workspace",scope)
             def run(action, **extra):
-                return remote_call("occam_"+action,dict(scope,**extra),{})
+                return signed("occam_"+action,dict(scope,**extra))
             def refused(call):
                 try:
                     call()
