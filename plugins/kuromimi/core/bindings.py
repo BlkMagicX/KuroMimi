@@ -206,7 +206,7 @@ def _skill_context(theory):
     if not theory:
         return ("\n" + prefix + "kuromimi: Follow the pinned edition and the bound experiment. No future, archived or pruned evidence. "
                 "One subexperiment level only. Write readable results directly there, private data in raw/. "
-                "Only people decide verdicts and publish. Use authorized tools and preserve paused sync. "
+                "Only people label results, include evidence and publish. Use excluded peers only on demand within their own edition. Use authorized tools and preserve paused sync. "
                 "Read detailed rules on demand.\n" + prefix + "occam-code-skill: Keep one approach. No smoke tests. "
                 "Write requested reports in Markdown (.md) only. Use CSV and JSON/JSONL. Never overwrite conclusion.md.\n"
                 + prefix + "cube-plot-style: Load the full Cube style guide before plotting. PNG at 600 DPI by default, "

@@ -4,7 +4,6 @@ import {
   ExploreState,
   LeafMeta,
   PinsState,
-  VERDICT_META,
   Verdict,
   normalizeLeaf,
 } from './types';
@@ -39,6 +38,7 @@ export interface PositionedLeaf {
   version: number;
   side: 'left' | 'right';
   verdict: Verdict;
+  included: boolean;
   hypothesis: string;
   conclusion: string;
   evidence: string[];
@@ -66,7 +66,6 @@ export interface CausalArc {
   fromExperiment: string;
   fromVersion: number;
   toVersion: number;
-  verdict: Verdict;
   x1: number;
   y1: number;
   x2: number;
@@ -78,7 +77,7 @@ export interface TreeGeometry {
   height: number;
   spineX: number;
   goal: PositionedGoal;
-  spines: PositionedSpine[]; // ordered top (Mn) to bottom (M1) for painting, causal arrows point UP
+  spines: PositionedSpine[]; // ordered top (Mn) to bottom (M1) for painting, causal links run upward
   leaves: PositionedLeaf[];
   spineEdges: SpineEdge[];
   causalArcs: CausalArc[];
@@ -125,7 +124,7 @@ export function buildEditionGroups(
     const leaves: EditionGroup['leaves'] = [];
     for (const name of recentFirst(data, allNonArchived)) {
       const meta = normalizeLeaf(data.leaves?.[name]);
-      if (validOnly && !VERDICT_META[meta.verdict].valid) continue;
+      if (validOnly && !meta.included) continue;
       leaves.push({
         name, meta,
         conclusion: meta.summary || data.conclusions?.[name] || '',
@@ -164,8 +163,8 @@ export function computeTreeGeometry(
     const flipped = group.version > 0 && group.version % 2 === 0;
     const heights = { left: 0, right: 0 };
     const items = group.leaves.map(item => {
-      const { oddSide } = VERDICT_META[item.meta.verdict];
-      const side = flipped ? (oddSide === 'left' ? 'right' : 'left') : oddSide;
+      // Undecided experiments start on the right without entering shared context.
+      const side = item.meta.verdict === 'active' || item.meta.included !== flipped ? 'right' : 'left';
       const pruned = item.meta.verdict === 'pruned';
       const w = pruned ? PRUNED_W : LEAF_W;
       const h = pruned ? 44 : (item.conclusion || item.meta.hypothesis).trim() ? 64 : 48;
@@ -211,9 +210,9 @@ export function computeTreeGeometry(
     let validCount = 0;
     let anomalyCount = 0;
     for (const n of g.allNonArchived) {
-      const v = normalizeLeaf(data.leaves?.[n]).verdict;
-      if (VERDICT_META[v].valid) validCount++;
-      if (v === 'anomaly') anomalyCount++;
+      const meta = normalizeLeaf(data.leaves?.[n]);
+      if (meta.included) validCount++;
+      if (meta.verdict === 'anomaly') anomalyCount++;
     }
 
     const spineNode: PositionedSpine = {
@@ -241,6 +240,7 @@ export function computeTreeGeometry(
         version: g.version,
         side,
         verdict: item.meta.verdict,
+        included: item.meta.included,
         hypothesis: item.meta.hypothesis,
         conclusion: item.conclusion,
         evidence: item.meta.evidence,
@@ -254,10 +254,7 @@ export function computeTreeGeometry(
         spineY: centerY,
       };
       leaves.push(leaf);
-      if (leaf.verdict !== 'pruned') {
-        leafByKey.set(`${g.version}:${item.name}`, leaf);
-        leafByKey.set(`any:${item.name}`, leaf);
-      }
+      if (leaf.included) leafByKey.set(`${g.version}:${item.name}`, leaf);
     }
   }
 
@@ -287,20 +284,18 @@ export function computeTreeGeometry(
     }
   }
 
-  // Causal convergence arcs (#C5A3ED): from basis leaves of M_{k-1} upward into M_k
+  // Causal convergence arcs: from basis leaves of M_{k-1} upward into M_k
   const causalArcs: CausalArc[] = [];
   for (const sp of spines) {
     if (sp.version <= 1 || !sp.basis?.length) continue;
     for (const expName of sp.basis) {
-      const source =
-        leafByKey.get(`${sp.version - 1}:${expName}`) || leafByKey.get(`any:${expName}`);
-      if (!source || source.version >= sp.version) continue;
+      const source = leafByKey.get(`${sp.version - 1}:${expName}`);
+      if (!source) continue;
       const left = source.side === 'left';
       causalArcs.push({
         fromExperiment: expName,
         fromVersion: source.version,
         toVersion: sp.version,
-        verdict: source.verdict,
         x1: left ? source.x + source.w : source.x,
         y1: source.y + 10,
         x2: left ? sp.x : sp.x + sp.w,

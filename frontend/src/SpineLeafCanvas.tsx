@@ -5,13 +5,8 @@ import {
   PinsState,
   SelectedNode,
   VERDICT_META,
-  Verdict,
 } from './types';
 import { buildEditionGroups, computeTreeGeometry } from './treeLayout';
-
-function linkClass(verdict: Verdict) {
-  return `verdict-${verdict}${VERDICT_META[verdict].valid ? ' is-valid' : ''}`;
-}
 
 export interface SpineLeafCanvasProps {
   data: ExploreState;
@@ -275,42 +270,13 @@ export function SpineLeafCanvas({
           aria-label="科研树"
         >
           <defs>
-            <marker
-              id="km-arrow-spine"
-              viewBox="0 0 10 10"
-              refX="7"
-              refY="5"
-              markerWidth="6"
-              markerHeight="6"
-              orient="auto-start-reverse"
-            >
-              <path d="M1 1.5 L8 5 L1 8.5" fill="none" stroke="var(--sub)" stroke-width="1.6" />
-            </marker>
-            <marker
-              id="km-arrow-pink"
-              viewBox="0 0 10 10"
-              refX="7"
-              refY="5"
-              markerWidth="6.5"
-              markerHeight="6.5"
-              orient="auto-start-reverse"
-            >
-              <path d="M1 1.5 L8 5 L1 8.5" fill="none" stroke="#FF85B4" stroke-width="1.8" />
-            </marker>
-            <marker
-              id="km-arrow-causal"
-              viewBox="0 0 10 10"
-              refX="7"
-              refY="5"
-              markerWidth="6"
-              markerHeight="6"
-              orient="auto-start-reverse"
-            >
-              <path d="M1 1.5 L8 5 L1 8.5" fill="none" stroke="#C5A3ED" stroke-width="1.7" />
+            <marker id="km-link-end" markerUnits="userSpaceOnUse" orient="auto"
+              markerWidth="10" markerHeight="10" refX="10" refY="5">
+              <circle cx="5" cy="5" r="3.7" fill="#fff" stroke="#bfc1c8" stroke-width="1.3" />
             </marker>
           </defs>
 
-          {/* 1. Causal convergence arcs (#C5A3ED) */}
+          {/* Evidence cited by the next edition */}
           {geo.causalArcs.map((arc) => {
             const midX = (arc.x1 + arc.x2) / 2;
             const d = `M ${arc.x1} ${arc.y1} C ${midX} ${arc.y1}, ${midX} ${arc.y2}, ${arc.x2} ${arc.y2}`;
@@ -318,8 +284,8 @@ export function SpineLeafCanvas({
               <path
                 key={`basis-${arc.toVersion}-${arc.fromExperiment}`}
                 d={d}
-                className={`km-svg-causal-arc ${linkClass(arc.verdict)}`}
-                marker-end="url(#km-arrow-causal)"
+                className="km-svg-causal-arc is-valid"
+                marker-end="url(#km-link-end)"
               />
             );
           })}
@@ -336,7 +302,8 @@ export function SpineLeafCanvas({
               <path
                 key={`branch-${leaf.version}-${leaf.experiment}`}
                 d={d}
-                className={`km-svg-branch side-${leaf.side} ${linkClass(leaf.verdict)}`}
+                className={`km-svg-branch side-${leaf.side} ${leaf.included ? 'is-valid' : ''}`}
+                marker-end="url(#km-link-end)"
               />
             );
           })}
@@ -355,11 +322,11 @@ export function SpineLeafCanvas({
               <g key={`edge-${edge.fromVersion}-${String(edge.toVersion)}`}>
                 <line
                   x1={edge.x}
-                  y1={edge.y1 - 2}
+                  y1={edge.y1}
                   x2={edge.x}
-                  y2={edge.y2 + 5}
+                  y2={edge.y2}
                   className={`km-svg-spine-line ${edge.isToHead ? 'is-head' : ''}`}
-                  marker-end={edge.isToHead ? 'url(#km-arrow-pink)' : 'url(#km-arrow-spine)'}
+                  marker-end="url(#km-link-end)"
                 />
                 {isEvolution && (
                   <g

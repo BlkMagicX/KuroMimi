@@ -15,6 +15,7 @@ import time
 
 from . import api, publication, sync, transport, workspace
 from . import server as conn
+from .watch_outputs import frozen_experiments, resolve_inclusion
 
 ROOT=conn.ROOT
 QUEUE=ROOT/"private"/("join-"+conn.CLIENT+".url" if sys.platform=="win32" else "join.url")
@@ -143,6 +144,7 @@ def shared(action,args):
     if action=="list_environments":
         return {"system":"python3"}
     data=summary(c)
+    resolve_inclusion(data.get("leaves", {}), frozen_experiments(data))
     data.update(shared=True,grantedRole=data["role"],role="read",isAdmin=False,devices=[],members={},
                 environment="system",environments={"system":"python3"},system="KuroMimi",running=[],
                 mainlineVersion=len(data["versions"]),archived=[],writable=False)

@@ -14,6 +14,7 @@ import time
 from pathlib import Path
 
 REGISTRY = Path.home() / ".local/share/kuromimi/workspaces.json"
+CONCLUSION_LABELS = ("support", "refute", "anomaly")
 MODULES = ("fig", "tab", "report")
 KIND_EXTENSIONS = {
     "fig": {".pdf", ".png", ".svg", ".jpg", ".jpeg", ".eps", ".tif", ".tiff", ".webp"},
@@ -236,11 +237,22 @@ def read_history():
             raise ValueError("主线版本异常。")
         if not isinstance(v.get("summary", ""), str) or not isinstance(v.get("basis", []), list):
             raise ValueError("主线版本摘要或依据异常。")
+    resolve_inclusion(leaves, reserved)
     if versions:
         outline = root / str(len(versions)) / "mainline.md"
         if outline.is_symlink() or not outline.is_file():
             raise ValueError("当前主线缺少有效的 .explore 总纲。")
     return data
+
+
+def resolve_inclusion(leaves, reserved):
+    # Resolve legacy membership before a publish freezes the current edition.
+    # Reads stay side-effect free. The next index write records explicit exclusions.
+    for name, leaf in leaves.items():
+        if not isinstance(leaf, dict):
+            raise ValueError("实验节点记录异常。")
+        leaf["included"] = (leaf.get("verdict") in CONCLUSION_LABELS
+                            and leaf.get("included", name.casefold() in reserved) is True)
 
 
 def frozen_experiments(data=None):

@@ -10,7 +10,7 @@ if __package__:
     from .lifecycle import lifecycle
     from .monitor import terminal_snapshot, busy_experiments
     from .watch_outputs import REGISTRY, all_experiments, experiment_names, inventory, registration, lineage, access_guard, activity_receipt
-    from .explore import explore
+    from .explore import explore, _safe_conclusion
 import fcntl
 import fnmatch
 import tempfile
@@ -155,9 +155,9 @@ def files(action, args):
                     return True
                 name=parts[1]
                 edition=past.get(name,head)
-                verdict=data.get("leaves",{}).get(name,{}).get("verdict","active")
-                return (edition<=cap and name in physical and verdict!="pruned"
-                        and (edition==cap or verdict in ("support","refute","anomaly")))
+                leaf=data["leaves"].get(name,{})
+                return (edition<=cap and name in physical and leaf.get("verdict")!="pruned"
+                        and (edition==cap or (leaf.get("included") and bool(_safe_conclusion(name)))))
             return cap==head
         if not visible(p):
             raise ValueError("文件不在可见证据范围内。")

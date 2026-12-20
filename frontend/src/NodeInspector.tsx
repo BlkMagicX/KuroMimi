@@ -293,25 +293,15 @@ export function NodeInspector({
       active: 0,
       pruned: 0,
     };
-    const allKnown = new Set<string>(data.experiments || []);
-    for (const v of data.versions) {
-      const arch = new Set(v.archived || []);
-      for (const e of v.experiments || []) if (!arch.has(e)) allKnown.add(e);
-    }
-    const supports: Array<{ exp: string; ver: number }> = [];
-    for (const v of data.versions) {
-      const isH = v.version === head;
-      const arch = new Set(isH ? data.archived : v.archived || []);
-      const exps = (isH ? data.experiments : v.experiments || []).filter((e) => !arch.has(e));
-      for (const e of recentFirst(data,exps)) {
-        const vd = normalizeLeaf(data.leaves?.[e]).verdict;
-        counts[vd]++;
-        if (VERDICT_META[vd].valid && data.conclusions?.[e]?.trim()) supports.push({ exp: e, ver: v.version });
-      }
-    }
-    if (head === 0) {
-      for (const e of data.experiments || []) {
-        counts[normalizeLeaf(data.leaves?.[e]).verdict]++;
+    const included: Array<{ exp: string; ver: number }> = [];
+    for (const version of data.versions.length ? data.versions : [null]) {
+      const source = !version || version.version === head ? data : version;
+      const archived = new Set(source.archived || []);
+      for (const exp of recentFirst(data, source.experiments || [])) {
+        if (archived.has(exp)) continue;
+        const leaf = normalizeLeaf(data.leaves?.[exp]);
+        counts[leaf.verdict]++;
+        if (leaf.included) included.push({ exp, ver: version?.version ?? 0 });
       }
     }
 
@@ -386,7 +376,7 @@ export function NodeInspector({
               <strong>{head || '未建'}</strong>
             </div>
             <div className="km-stat-card is-pink">
-              <small>支持</small>
+              <small>证明</small>
               <strong>{counts.support}</strong>
             </div>
             <div className="km-stat-card">
@@ -408,11 +398,11 @@ export function NodeInspector({
           </div>
         </div>
 
-        {supports.length > 0 && (
+        {included.length > 0 && (
           <div className="km-inspector-block">
-            <strong>有效证据</strong>
+            <strong>有效证据 · {included.length}</strong>
             <div className="km-chip-list">
-              {supports.map((item) => (
+              {included.map((item) => (
                 <button
                   key={item.exp}
                   type="button"
@@ -756,6 +746,7 @@ export function NodeInspector({
 
   const saveLeafPatch = async (patch: {
     verdict?: Verdict;
+    included?: boolean;
     hypothesis?: string;
     evidence?: string[];
   }) => {
@@ -773,10 +764,8 @@ export function NodeInspector({
           [expName]: normalizeLeaf(res.leaf),
         },
       }));
-      if(patch.verdict){
-        setFlash(patch.verdict);
-        if(VERDICT_META[patch.verdict].valid) void summarize();
-      }
+      if (patch.verdict && patch.included === undefined) setFlash(patch.verdict);
+      if (patch.included) void summarize();
     });
   };
 
@@ -854,7 +843,7 @@ export function NodeInspector({
         leaves: {...prev.leaves,[expName]:{...meta,modified:res.modified,summary:undefined}},
       }));
       setEditingConc(false);
-      if(VERDICT_META[meta.verdict].valid) void summarize();
+      if(meta.included) void summarize();
       bridge.info('实验结论已保存。');
     } catch (err: any) {
       setConcError(err?.message || '保存失败。');
@@ -1052,6 +1041,18 @@ export function NodeInspector({
       <div className="km-inspector-block">
         <div className="km-block-head">
           <strong>实验裁决</strong>
+          {VERDICT_META[meta.verdict].eligible && (
+            <label className="km-inclusion">
+              <input type="checkbox" checked={meta.included}
+                disabled={!leafEditable || !conclusionText.trim() || editingConc}
+                onChange={event => {
+                  const included = event.currentTarget.checked;
+                  event.currentTarget.checked = meta.included;
+                  void saveLeafPatch({ verdict: meta.verdict, included });
+                }} />
+              纳入有效
+            </label>
+          )}
         </div>
         <div className="km-verdict-pills" role="radiogroup" aria-label="实验裁决状态">
           <span aria-hidden="true" className={`km-verdict-marker verdict-${meta.verdict}`}
@@ -1066,11 +1067,11 @@ export function NodeInspector({
                 role="radio"
                 aria-checked={active}
                 disabled={!leafEditable}
-                title={vm.valid&&!conclusionText.trim()?'请先填写实验结论':vm.label}
+                title={vm.eligible&&!conclusionText.trim()?'请先填写实验结论':vm.label}
                 className={`km-verdict-pill verdict-${key} ${active ? 'is-active' : ''}`}
                 onClick={() => {
                   if (active || !leafEditable) return;
-                  if (vm.valid && !conclusionText.trim()) { void openInlineConclusion(); return; }
+                  if (vm.eligible && !conclusionText.trim()) { void openInlineConclusion(); return; }
                   void saveLeafPatch({ verdict: key });
                 }}
               >
@@ -1148,7 +1149,7 @@ export function NodeInspector({
             <button type="button" className="km-btn-subtle"
               title="在同步页阅读" onClick={()=>bridge.guard(()=>bridge.previewConclusion(leafVersion,expName,conclusionText))}>阅读</button>
           )}
-          {leafEditable && !editingConc && VERDICT_META[meta.verdict].valid && conclusionText.trim() && (
+          {leafEditable && !editingConc && meta.included && conclusionText.trim() && (
             <button type="button" className="km-btn-subtle km-summary-trigger"
               aria-label="生成一句话摘要" title={meta.summary?'重新生成摘要':'生成摘要'}
               disabled={summarizing.has(expName)} onClick={()=>void summarize()}>

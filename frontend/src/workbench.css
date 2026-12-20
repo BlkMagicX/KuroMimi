@@ -236,12 +236,6 @@ main.exploring #content {display:flex;flex-direction:column}
   stroke-width: 2.3;
 }
 
-.km-svg-branch {
-  fill: none;
-  stroke: var(--edge);
-  stroke-width: 1.55;
-}
-
 .verdict-support { --tone:var(--km-pink); --tone-text:light-dark(#a02258,#ffabc9) }
 .verdict-refute { --tone:#78a8ef; --tone-text:light-dark(#24579f,#a6ccff) }
 .verdict-anomaly { --tone:#e6af27; --tone-text:light-dark(#825900,#ffda72) }
@@ -249,28 +243,18 @@ main.exploring #content {display:flex;flex-direction:column}
   --tone:light-dark(#bebfc6,#71717b);
   --tone-text:light-dark(#62626a,#bbbac3);
 }
-.km-svg-branch {
-  stroke: color-mix(in srgb, var(--tone) 74%, var(--edge));
-  transition: d 370ms cubic-bezier(.2,.8,.22,1), stroke 180ms;
-}
-.km-svg-branch.verdict-pruned {stroke-dasharray:4 4;opacity:.46}
-
-.km-svg-causal-arc {
+.km-svg-branch, .km-svg-causal-arc {
   fill: none;
-  stroke: var(--km-purple);
-  stroke-width: 1.85;
-  stroke-dasharray: 5 3;
-  opacity: 0.88;
-}
-
-.km-svg-branch.is-valid,
-.km-svg-causal-arc.is-valid {
+  stroke: var(--km-pink);
   stroke-width: 3;
+  transition: d 370ms cubic-bezier(.2,.8,.22,1), stroke 180ms, stroke-width 180ms;
 }
 
-.km-svg-causal-arc.verdict-support {
-  stroke-dasharray: none;
-  opacity: 0.96;
+.km-svg-branch:not(.is-valid) {
+  stroke: light-dark(#a6a8b1, #a6a6b0);
+  stroke-width: 1.55;
+  stroke-dasharray: 5 4;
+  stroke-opacity: .5;
 }
 
 /* SVG Cards */
@@ -722,6 +706,25 @@ main.exploring #content {display:flex;flex-direction:column}
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+}
+
+.km-inclusion {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--sub);
+  cursor: pointer;
+}
+.km-inclusion:has(:checked) { color: var(--ink) }
+.km-inclusion:has(:disabled) { cursor: default }
+.km-inclusion input {
+  width: 14px;
+  height: 14px;
+  min-height: 0;
+  padding: 0;
+  margin: 0;
+  accent-color: var(--km-pink);
 }
 
 .km-block-head strong {

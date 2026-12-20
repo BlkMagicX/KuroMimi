@@ -23,7 +23,7 @@ OPS = {
     "explore_summarize": ("", "experiment version"),
     "explore_prepare": ("action content", ""),
     "explore_confirm": ("ticket confirm", ""),
-    "explore_leaf_save": ("experiment", "verdict hypothesis evidence"),
+    "explore_leaf_save": ("experiment", "verdict included hypothesis evidence"),
     "explore_goal_save": ("", "goal summary version"),
 }
 
@@ -164,14 +164,13 @@ def fill(scope, args):
 def summarize(scope, args):
     from .occam import _native_json
     from .bindings import excerpt
-    VALID_VERDICTS = ("support","refute","anomaly")
     exp = args.get("experiment")
     if exp:
         state = api.remote("explore_state", dict(scope,summaryFor=exp))
         leaf = state["leaves"].get(exp, {})
         text = state["conclusions"].get(exp, "")
-        if exp not in state["experiments"] or leaf.get("verdict") not in VALID_VERDICTS or not text:
-            raise ValueError("请先保存有效实验的结论。")
+        if exp not in state["experiments"] or not leaf.get("included") or not text:
+            raise ValueError("请先将实验结论纳入有效证据。")
         limit = 120
     else:
         state = api.remote("explore_documents", scope)
@@ -287,7 +286,7 @@ def handle(name,args):
             active_set = set(state.get("experiments") or [])
             for b in payload["basis"]:
                 if not isinstance(b, str) or b not in active_set or (
-                        (leaves.get(b) or {}).get("verdict") not in ("support","refute","anomaly")
+                        not (leaves.get(b) or {}).get("included")
                         or not state["conclusions"].get(b,"").strip()):
                     raise ValueError("演进依据需为当前主线中已有结论的有效实验。")
         if action in ("publish","baseline"):

@@ -70,8 +70,7 @@ export function EvolutionModal({
     : ['mainline.md', 'baseline.md', 'evolution.md'];
 
   const validCandidates = (data.experiments || []).filter((exp) => {
-    const vd = normalizeLeaf(data.leaves?.[exp]).verdict;
-    return VERDICT_META[vd].valid && Boolean(data.conclusions?.[exp]?.trim());
+    return normalizeLeaf(data.leaves?.[exp]).included && Boolean(data.conclusions?.[exp]?.trim());
   });
   const [basis, setBasis] = useState<Set<string>>(() => new Set(validCandidates));
   const [files, setFiles] = useState<Record<string, UploadedFile>>({});

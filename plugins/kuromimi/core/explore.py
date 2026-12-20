@@ -14,6 +14,7 @@ from pathlib import Path
 if __package__:
     from .watch_outputs import (
         REGISTRY,
+        CONCLUSION_LABELS,
         access_guard,
         activity_receipt,
         all_experiments,
@@ -32,8 +33,7 @@ if __package__:
 
 HISTORY = Path(".explore")
 REQUIRED_DOCS = ("mainline.md", "baseline.md", "evolution.md")
-VERDICTS = ("active", "support", "refute", "anomaly", "pruned")
-VALID_VERDICTS = ("support", "refute", "anomaly")
+VERDICTS = ("active", *CONCLUSION_LABELS, "pruned")
 SOURCE_SUFFIXES = set(
     ".py .pyi .r .m .jl .sh .bash .ps1 .c .cc .cpp .h .hpp .cu .cuh .rs .go .java .js .ts .lua .scala .ipynb".split()
 )
@@ -91,7 +91,7 @@ def _normalize_evidence_item(exp, item, *, check_disk=False):
 def _leaf_record(data, exp):
     raw = (data.get("leaves") or {}).get(exp)
     if not raw:
-        return dict(verdict="active", hypothesis="", evidence=[])
+        return dict(verdict="active", included=False, hypothesis="", evidence=[])
     if not isinstance(raw, dict):
         raise ValueError(f"实验「{exp}」的科研树节点记录异常。")
     verdict = raw.get("verdict", "active")
@@ -106,7 +106,7 @@ def _leaf_record(data, exp):
         norm = _normalize_evidence_item(exp, item, check_disk=False)
         if norm not in evidence:
             evidence.append(norm)
-    record = dict(verdict=verdict, hypothesis=hypothesis, evidence=evidence)
+    record = dict(verdict=verdict, included=raw.get("included", False), hypothesis=hypothesis, evidence=evidence)
     if isinstance(raw.get("modified"), int):
         record["modified"] = raw["modified"]
     if raw.get("summary") and raw.get("sourceStamp") == _source_stamp(exp):
@@ -227,6 +227,8 @@ def _overview(data):
         text = _safe_conclusion(name)
         if text:
             conclusions[name] = text
+    for name in leaves.keys() - conclusions.keys():
+        leaves[name]["included"] = False
     return dict(
         versions=versions,
         revision=data["revision"],
@@ -255,7 +257,7 @@ def _evidence(data, number, extensions, *, cite=False):
         names = {n for n in names if _leaf_record(data,n)["verdict"] != "pruned"}
         for previous in data["versions"][:number-1]:
             names.update(n for n in previous["experiments"] if n not in previous.get("archived",[])
-                         and _leaf_record(data,n)["verdict"] in VALID_VERDICTS and _safe_conclusion(n))
+                         and _leaf_record(data,n)["included"] and _safe_conclusion(n))
     names.intersection_update(all_experiments())
     if not names or not Path("outputs").exists():
         return {}
@@ -416,7 +418,7 @@ def _publish(data, payload, stage, moves):
     for exp_name in raw_basis:
         if not isinstance(exp_name, str) or exp_name not in current["experiments"]:
             raise ValueError("演进依据必须是当前主线中的未归档实验。")
-        if (_leaf_record(data, exp_name)["verdict"] not in VALID_VERDICTS
+        if (not current["leaves"][exp_name]["included"]
                 or not current["conclusions"].get(exp_name, "").strip()):
             raise ValueError("演进依据需为已有结论的有效实验。")
         if exp_name not in basis:
@@ -621,14 +623,23 @@ def _save_leaf(data, args):
     if "verdict" in args and args["verdict"] is not None:
         if args["verdict"] not in VERDICTS:
             raise ValueError("无效的实验裁决状态。")
-        if args["verdict"] in VALID_VERDICTS and not _strict_conclusion(exp).strip():
-            raise ValueError("请先填写实验结论。")
-        record["verdict"] = args["verdict"]
-        if record["verdict"] not in VALID_VERDICTS:
-            record.pop("summary", None)
-            record.pop("sourceStamp", None)
+        if args["verdict"] != record["verdict"]:
+            if "included" in args:
+                raise ValueError("结论标签已变化，请重新核对后再选择。")
+            if args["verdict"] in CONCLUSION_LABELS and not _strict_conclusion(exp):
+                raise ValueError("请先填写实验结论。")
+            record.update(verdict=args["verdict"], included=False)
+    if "included" in args:
+        if type(args["included"]) is not bool:
+            raise ValueError("无效的证据选择。")
+        if args["included"] and (record["verdict"] not in CONCLUSION_LABELS or not _strict_conclusion(exp)):
+            raise ValueError("请先填写实验结论并选择证明、证伪或反常。")
+        record["included"] = args["included"]
+    if not record["included"]:
+        record.pop("summary", None)
+        record.pop("sourceStamp", None)
     if "summary" in args:
-        if (record["verdict"] not in VALID_VERDICTS or not args.get("sourceStamp")
+        if (not record["included"] or not args.get("sourceStamp")
                 or args["sourceStamp"] != _source_stamp(exp)
                 or args.get("sourceVerdict") != record["verdict"]):
             raise ValueError("结论或裁决已更新，已忽略过期摘要。")
@@ -716,7 +727,7 @@ def _causal_context(data, k, *, exp=None, create=False, hypothesis=""):
             if leaf["verdict"] == "pruned":
                 continue
             member_editions[name] = j
-            if leaf["verdict"] in VALID_VERDICTS:
+            if leaf["included"]:
                 conclusion = _strict_conclusion(name)
                 if conclusion:
                     valid_leaves.append(dict(experiment=name, version=j, verdict=leaf["verdict"],
@@ -943,7 +954,7 @@ def explore(action, args, extensions, proof=None):
                     leaf = _leaf_record(data, target_exp)
                     if causal["memberEditions"][target_exp] < args.get("ceiling",n) and not any(
                             item["experiment"]==target_exp for item in causal["l0"]["validLeaves"]):
-                        raise ValueError("历史实验尚未裁决为有效证据。")
+                        raise ValueError("历史实验未纳入有效证据。")
                     result["experimentDetail"] = dict(
                         experiment=target_exp,
                         version=causal["memberEditions"][target_exp],

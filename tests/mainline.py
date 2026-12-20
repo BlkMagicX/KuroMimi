@@ -148,8 +148,15 @@ def verify(base):
     # While trial is 'active', mainline chat lists it under activeExperiments without dumping unvetted conclusions.
     assert snapshot_of(new_theory(1))["l1"]["activeExperiments"] == ["trial"]
     assert not valid_leaf_map(new_theory(1))
-    # Adjudicating trial as 'support' promotes it into L0 validLeaves for both mainline and experiment chats.
+    # A label never promotes an experiment by itself.
+    reject(lambda:panel("leaf_save", experiment="trial", included=True))
+    reject(lambda:panel("leaf_save", experiment="trial", included="false"))
     panel("leaf_save", experiment="trial", verdict="support", hypothesis="If X holds, baseline drops >5%")
+    assert not valid_leaf_map(new_theory(1))
+    assert read(experiment="trial")["experimentDetail"]["conclusion"] == text
+    reject(lambda:panel("summarize",experiment="trial"))
+    reject(lambda:panel("leaf_save",experiment="trial",verdict="refute",included=True))
+    panel("leaf_save",experiment="trial",verdict="support",included=True)
     assert valid_leaf_map(new_theory(1))["trial"]["summary"] == "**结论**"
     assert valid_leaf_map(new_theory(1))["trial"]["verdict"] == "support"
     reject(lambda:conclusion("save",revision=stamp,content="stale"))
@@ -185,6 +192,7 @@ def verify(base):
     panel("confirm",**grant_role("read"))
     conn.ROOT=third
     check_role("read")
+    reject(lambda:panel("leaf_save",experiment="trial",included=False))
     reject(lambda:bindings.prepare_chat(api,scope,dict(role="read",mainlineVersion=1),"new-trial","new"))
     reject(lambda:grant_role("full"))
     reject(lambda:conclusion("save",revision=saved["revision"],content="denied"))
@@ -232,7 +240,7 @@ def verify(base):
     receipts=[json.loads(p.read_bytes()) for p in (base/"activity").glob("*/inbox/*.json")]
     assert any(r["action"]=="publish" and r["name"]=="v:1" for r in receipts)
     edits=[r for r in receipts if r["action"]=="edit" and r["name"]=="e:trial"]
-    assert len(edits)==4 and len({r["actor"] for r in edits})==2, len(edits)
+    assert len(edits)==5 and len({r["actor"] for r in edits})==2, len(edits)
     assert all(set(r)=={"action","name","target","actor","at"} for r in receipts)
     print("PASS signed writes, private activity receipts and shared conclusions")
     before=read()
@@ -298,6 +306,19 @@ def verify(base):
     panel("leaf_save",experiment="alpha",verdict="refute",hypothesis="Test necessity of norm")
     panel("leaf_save",experiment="anomaly_seed",verdict="anomaly",hypothesis="Test scaling boundary",evidence=["sub/phase.png"])
     panel("leaf_save",experiment="noise",verdict="pruned",hypothesis="Bad learning rate")
+    reject(lambda:panel("leaf_save",experiment="noise",included=True))
+    reject(lambda:prepare("publish",3,basis=["alpha"],**{"mainline.md":"# Third","baseline.md":"B","evolution.md":"E"}))
+    # Old indices have no membership field. Opening a project must not rewrite them.
+    index=Path(".explore/index.json")
+    legacy_index=json.loads(index.read_text())
+    for leaf in legacy_index["leaves"].values():
+        leaf.pop("included",None)
+    index.write_text(json.dumps(legacy_index))
+    assert set(valid_leaf_map(new_theory(2)))=={"trial"}
+    assert read()["basis"]==["trial"]
+    assert json.loads(index.read_text())==legacy_index
+    for exp in ("alpha","anomaly_seed"):
+        panel("leaf_save",experiment=exp,included=True)
     # 1. Causal single-direction: M1 theory chat strictly masks M2 spine, M2 valid leaves, and M2 active experiments.
     m1_snap = snapshot_of(new_theory(1))
     assert [s["version"] for s in m1_snap["l0"]["spine"]] == [1]
@@ -332,10 +353,31 @@ def verify(base):
     def refresh():
         return bindings.refresh_context(api,db,"example",scope,"alpha")
     assert refresh() is None
+    # A revision is shared in place. Withdrawal removes the summary but retains same-edition access.
+    def revise_peer(text):
+        args=dict(scope,experiment="anomaly_seed")
+        rev=reader.handle("conclusion_read",args)["revision"]
+        reader.handle("conclusion_save",dict(args,revision=rev,content=text))
+    revise_peer("Revised boundary")
+    assert snapshot_of(refresh()[0])["changed"][0]["summary"]=="Revised boundary"
+    panel("leaf_save",experiment="anomaly_seed",included=False)
+    assert snapshot_of(refresh()[0])["withdrawnFromContext"]==["anomaly_seed"]
+    assert read(experiment="anomaly_seed")["experimentDetail"]["conclusion"]=="Revised boundary"
+    revise_peer("Unexpected phase shift")
+    panel("leaf_save",experiment="anomaly_seed",included=True)
+    assert refresh() is None
+    panel("leaf_save",experiment="anomaly_seed",verdict="support")
+    assert snapshot_of(refresh()[0])["withdrawnFromContext"]==["anomaly_seed"]
+    assert not panel("state")["leaves"]["anomaly_seed"]["included"]
+    panel("leaf_save",experiment="anomaly_seed",verdict="anomaly")
+    assert not panel("state")["leaves"]["anomaly_seed"]["included"]
+    panel("leaf_save",experiment="anomaly_seed",included=True)
     panel("leaf_save",experiment="anomaly_seed",verdict="pruned")
     delta=snapshot_of(refresh()[0])
     assert delta["withdrawnFromContext"]==["anomaly_seed"] and "documents" not in delta
     panel("leaf_save",experiment="anomaly_seed",verdict="anomaly")
+    assert refresh() is not None
+    panel("leaf_save",experiment="anomaly_seed",included=True)
     assert refresh() is None
     assert api.remote("explore_documents",dict(scope,ceiling=1))["version"]==1
     reject(lambda:api.remote("explore_documents",dict(scope,ceiling=1,version="2")))
@@ -420,8 +462,27 @@ def verify(base):
     assert focus_conclusion(experiment_context("beta",2)) == "# Second finding"
     link.unlink()
     print("PASS causal L0/L1/L2 context engine, 5-state verdicts, pruning isolation, legacy fallback and L2 mainline_read")
-    Path(".explore/2/baseline.md").unlink()
-    reject(lambda:experiment_context("next", 2, True))
+    # A legacy current leaf must stay excluded after freezing, even without other edits.
+    panel("leaf_save",experiment="beta",verdict="support")
+    legacy_index=json.loads(index.read_text())
+    legacy_index["leaves"]["beta"].pop("included")
+    index.write_text(json.dumps(legacy_index))
+    panel("confirm",**prepare("publish",3,basis=["alpha"],**{"mainline.md":"# Third","baseline.md":"B","evolution.md":"E"}))
+    assert read()["basis"]==["alpha"]
+    assert set(valid_leaf_map(new_theory(3)))=={"trial","alpha","anomaly_seed"}
+    assert not panel("state")["leaves"]["beta"]["included"]
+    assert read(version="2",experiment="beta")["experimentDetail"]["conclusion"]=="# Second finding"
+    reject(lambda:read(experiment="beta"))
+    reject(lambda:api.remote("explore_documents",dict(scope,ceiling=3,version="2",experiment="beta")))
+    for cap in (2,3):
+        bound=dict(scope,registration="demo",ceiling=cap)
+        names={e["name"] for e in api.remote("list_files",dict(bound,path="outputs"))["entries"]}
+        assert ("beta" in names)==(cap==2) and "alpha" in names
+    reject(lambda:api.remote("read_file",dict(bound,path="outputs/beta/conclusion.md")))
+    assert not any(f.startswith("beta/") for f in panel("files",version="3",action="cite")["files"])
+    print("PASS explicit inclusion, legacy freeze, partial basis and scoped reads")
+    Path(".explore/3/baseline.md").unlink()
+    reject(lambda:experiment_context("next", 3, True))
     print("PASS signed mainline edits, shared reads, local drafts, stale writes, rollback and frozen history")
 
 

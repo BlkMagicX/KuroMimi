@@ -629,6 +629,7 @@ func (x *Index) summary(w http.ResponseWriter, a Access, token string) {
 	type leafMeta struct {
 		Summary    string   `json:"summary,omitempty"`
 		Verdict    string   `json:"verdict"`
+		Included   *bool    `json:"included,omitempty"`
 		Hypothesis string   `json:"hypothesis"`
 		Evidence   []string `json:"evidence"`
 	}

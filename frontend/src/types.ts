@@ -2,6 +2,7 @@ export type Verdict = 'active' | 'support' | 'refute' | 'anomaly' | 'pruned';
 
 export interface LeafMeta {
   verdict: Verdict;
+  included: boolean;
   modified?: number;
   summary?: string;
   hypothesis: string;
@@ -68,18 +69,17 @@ export interface VerdictMeta {
   key: Verdict;
   label: string;
   short: string;
-  oddSide: 'left' | 'right';
-  valid: boolean;
+  eligible: boolean;
 }
 
 export const VERDICT_ORDER: Verdict[] = ['support', 'refute', 'anomaly', 'active', 'pruned'];
 
 export const VERDICT_META: Record<Verdict, VerdictMeta> = {
-  support: { key: 'support', label: '支持', short: '支持', oddSide: 'right', valid: true },
-  refute: { key: 'refute', label: '证伪', short: '证伪', oddSide: 'left', valid: true },
-  anomaly: { key: 'anomaly', label: '反常', short: '反常', oddSide: 'left', valid: true },
-  active: { key: 'active', label: '探索中', short: '探索中', oddSide: 'right', valid: false },
-  pruned: { key: 'pruned', label: '剪枝', short: '剪枝', oddSide: 'left', valid: false },
+  support: { key: 'support', label: '证明', short: '证明', eligible: true },
+  refute: { key: 'refute', label: '证伪', short: '证伪', eligible: true },
+  anomaly: { key: 'anomaly', label: '反常', short: '反常', eligible: true },
+  active: { key: 'active', label: '探索中', short: '探索中', eligible: false },
+  pruned: { key: 'pruned', label: '剪枝', short: '剪枝', eligible: false },
 };
 
 export function normalizeLeaf(raw?: Partial<LeafMeta> | null): LeafMeta {
@@ -89,6 +89,7 @@ export function normalizeLeaf(raw?: Partial<LeafMeta> | null): LeafMeta {
       : 'active';
   return {
     verdict,
+    included: VERDICT_META[verdict].eligible && raw?.included === true,
     summary: raw?.summary,
     modified: raw?.modified,
     hypothesis: typeof raw?.hypothesis === 'string' ? raw.hypothesis : '',

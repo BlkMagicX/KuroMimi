@@ -1,8 +1,10 @@
-KuroMimi 2.6.1 makes it easier to follow the evidence behind each mainline change.
+KuroMimi 2.6.2 separates what an experiment found from what future conversations should remember.
 
-- Successive mainline versions alternate their experiment groups between the two sides of the tree. Thicker lines highlight supporting evidence, refutations, and anomalies.
-- Drag the divider to resize the panes. Scroll to zoom, drag the empty canvas to pan, and double-click the background to reset and center the tree.
-- Switch tabs without losing your place, draft, file search, or preview.
+- Label the result, then check **纳入有效** to share it as evidence. Changing the label clears the selection. Editing the conclusion keeps it and refreshes the summary.
+- Experiments under exploration start on the right. Thick pink lines show included evidence. Faint dashed lines show other experiments. Small circles mark the end of each connection.
+- When publishing a mainline, all included experiments from the current edition start selected. Removing a citation keeps that result available as shared evidence.
+
+**Upgrading from 2.6.1** — Frozen editions keep their evidence. Review the current edition and select the conclusions you want to carry forward. Existing labels and conclusions are preserved. Update both clients and the Go sync service together so collaborators see the same selections.
 
 Choose the ZIP for Codex or Antigravity on macOS or Windows. Extract the archive, run the included installer, and reopen your desktop app.
 

@@ -25,6 +25,7 @@ TYPES = {
         "enum": ["method", "model", "features", "data", "configs", "experiment", "output"],
     },
     "arguments": {"type": "array", "items": {"type": "string"}},
+    "included": {"type": "boolean"},
     "evidence": {"type": "array", "items": {"type": "string"}},
     "verdict": {"type": "string", "enum": ["active", "support", "refute", "anomaly", "pruned"]},
     "content": {"type": "string"},
@@ -205,6 +206,9 @@ def validate(name, a):
         if spec["type"] == "array":
             if not isinstance(v, list) or not all(isinstance(i, str) for i in v):
                 raise ValueError(key)
+        elif spec["type"] == "boolean":
+            if type(v) is not bool:
+                raise ValueError(key)
         elif spec["type"] == "integer":
             if type(v) != int or not spec["minimum"] <= v <= spec.get("maximum", 10**8):
                 raise ValueError(key)
@@ -313,9 +317,10 @@ def remote(action, a, python="python3"):
         parts.append((conn.PACKAGE / "core/layout.py").read_text(encoding="utf-8").split("if __name__ ==")[0])
     if action.startswith("occam_"):
         parts.append((conn.PACKAGE / "core/occam_remote.py").read_text(encoding="utf-8"))
-    if action.startswith(("explore_", "occam_")) or action in ("archive_list", "experiment_prepare", "experiment_confirm"):
+    scoped_files = "ceiling" in a and action in ("list_files", "search_files", "read_file")
+    if scoped_files or action.startswith(("explore_", "occam_")) or action in ("archive_list", "experiment_prepare", "experiment_confirm"):
         parts.append((conn.PACKAGE / "core/lifecycle.py").read_text(encoding="utf-8"))
-    if action.startswith("explore_"):
+    if scoped_files or action.startswith("explore_"):
         parts.append((conn.PACKAGE / "core/explore.py").read_text(encoding="utf-8"))
     from .publication import workspace_proof
     proof = workspace_proof(action,a)

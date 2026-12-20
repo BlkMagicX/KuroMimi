@@ -22,7 +22,8 @@ func TestPublishedScope(t *testing.T) {
 			t.Fatal(e)
 		}
 	}
-	put(".explore/index.json", "{\"versions\":[{\"experiments\":[\"old\"]},{}],\"goal\":\"Unify\"}")
+	put(".explore/index.json", `{"versions":[{"experiments":["old"]},{}],"goal":"Unify",
+		"leaves":{"old":{"verdict":"refute","included":false},"new":{"verdict":"refute","included":true}}}`)
 	put("experiments/old/run.py", "")
 	put("experiments/new/run.py", "")
 	put("outputs/new/conclusion.md", "insight")
@@ -43,6 +44,13 @@ func TestPublishedScope(t *testing.T) {
 	}
 	defer func() { x.watcher.Close(); delete(indexes, x.id) }()
 	w := httptest.NewRecorder()
+	x.summary(w, Access{}, "")
+	for _, flag := range []string{`"included":false`, `"included":true`} {
+		if !strings.Contains(w.Body.String(), flag) {
+			t.Fatalf("missing %s in shared summary: %s", flag, w.Body.String())
+		}
+	}
+	w = httptest.NewRecorder()
 	x.list(w, httptest.NewRequest("GET", "/index", nil))
 	bodyStr := w.Body.String()
 	for _, want := range []string{"conclusion.md", "overview.png", "sub/ablation.csv", "tab/legacy.csv"} {
