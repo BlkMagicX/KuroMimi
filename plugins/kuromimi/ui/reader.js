@@ -1,6 +1,6 @@
 "use strict";
 // One metadata request for the selected experiment. Filtering and folder navigation stay local.
-let closeReader=()=>{};
+let closeReader=()=>{},rememberReader=()=>{};
 const kinds={fig:'图',tab:'表',doc:'文档'};
 const extOf=path=>path.split('.').pop().toLowerCase();
 const imageTypes={png:'png',jpg:'jpeg',jpeg:'jpeg',webp:'webp',svg:'svg+xml'};
@@ -58,7 +58,7 @@ let reading=null;
 function closePreview(){
   reading?.dispose?.();
   reading=null;
-  content.querySelector('.sync-tree [aria-current="true"]')?.removeAttribute('aria-current');
+  workspaceBody.querySelector('.sync-tree [aria-current="true"]')?.removeAttribute('aria-current');
   readerDock.replaceChildren();
   readerDock.hidden=divider.hidden=!workspaceBody.classList.contains('syncing');
   workspaceBody.classList.remove('reading')
@@ -115,7 +115,7 @@ async function renderDraft(target,path,text){
 // Share the experiment disclosure with the chat list. Only index the open experiment.
 async function syncView(reuse=false,deliberate=false){
   if(!state.sync.supported)return add(node('p','同步功能需要 macOS 或 Windows。'));
-  const current=state,old=state.filterVersion||0;
+  const current=state,old=state.filterVersion||0,pane=content;
   let exp=(old?state.historySelections?.[old]:state.experiment)||'';
   const tab=current.syncTab;
   const restore=tab&&tab.old===old&&tab.exp===exp;
@@ -225,6 +225,7 @@ async function syncView(reuse=false,deliberate=false){
         }
         if(result.excluded)current.sync.excluded=result.excluded;
         info(result.localWarning||label+'已永久删除。'+(result.trashed?(state.sync.windows?'本地副本已移至回收站。':'本地副本已移至废纸篓。'):''),!!result.localWarning);
+        void globalThis.__kuromimiRefreshWorkbench?.();
         await participation.refresh();if(active())await load(false)
       })
     })
@@ -280,7 +281,7 @@ async function syncView(reuse=false,deliberate=false){
     auto.replaceChildren(icon(packet.enabled?'pause':'play'));
     mimi.observe(packet.enabled);
     browse();
-    if(restore&&tab.scroll){content.scrollTop=tab.scroll;tab.scroll=0}
+    if(restore&&tab.scroll){pane.scrollTop=tab.scroll;tab.scroll=0}
     if(deliberate&&exp){deliberate=false;void participation.visit('e:'+exp)}
   }
   async function load(cache,background=false){
@@ -314,15 +315,18 @@ async function syncView(reuse=false,deliberate=false){
     }
   }
   function onReturn(){
-    if(!active()||locked||owner||switcher.open||document.hidden||!data?.enabled||
+    if(!active()||pane.hidden||locked||owner||switcher.open||document.hidden||!data?.enabled||
        Date.now()-refreshed<1500||view.contains(document.activeElement))return;
     refreshed=Date.now();
     load(false,true).catch(()=>{if(active())info('无法刷新同步状态，请稍后重试。',true)})
   }
   window.addEventListener('focus',onReturn);
   document.addEventListener('visibilitychange',onReturn);
+  rememberReader=()=>{
+    current.syncTab={old,exp,kind,changedOnly,query,scroll:pane.scrollTop}
+  };
   closeReader=()=>{
-    current.syncTab={old,exp,kind,changedOnly,query,scroll:content.scrollTop};
+    rememberReader=()=>{};
     cancelAnimationFrame(searchFrame);
     request++;window.removeEventListener('focus',onReturn);
     document.removeEventListener('visibilitychange',onReturn);closeReader=()=>{}
@@ -344,6 +348,7 @@ async function syncView(reuse=false,deliberate=false){
     state.history.revision=res.revision;
     state.history.leaves??={};
     state.history.leaves[name]=res.leaf;
+    void globalThis.__kuromimiRefreshWorkbench?.();
     draw();
     info((exists?'已解绑关键证据：':'已挂载关键证据 📎 ')+filePath.slice(name.length+1))
   }
@@ -484,7 +489,18 @@ async function syncView(reuse=false,deliberate=false){
     try{
       let bytes,offset=0;
       do{
-        const part=await call('published_read',{...scope,...(offset?{start:offset}:{})});
+        let part;
+        try{
+          part=await call('published_read',{...scope,...(offset?{start:offset}:{})})
+        }catch(error){
+          // A retained tab can outlive its file listing. Renew on first read only.
+          if(offset||!current()||!error.message.includes('文件列表已过期'))throw error;
+          const packet=await call('published_files',inventory(scope.experiment));
+          if(!current())return;
+          if(packet.id!==scope.id||!packet.files.some(f=>f.path===file.path&&f.size===file.size))throw error;
+          data.listing=scope.listing=packet.listing;
+          part=await call('published_read',scope)
+        }
         if(!current())return;
         if(part.size!==file.size||part.size>24*1024*1024)throw Error('文件已更新，请刷新。');
         bytes??=new Uint8Array(part.size);
@@ -544,11 +560,16 @@ function visualPreview(bytes,ext,body,tools){
       if(!disposed&&id===serial){stage.replaceChildren(canvas);sheet.cleanup()}
     }catch(e){if(id===serial)fail(e)}
   }
-  const observer=new ResizeObserver(()=>paint());
+  let lastWidth=0;
+  const observer=new ResizeObserver(()=>{
+    if(!stage.clientWidth||stage.clientWidth===lastWidth)return;
+    lastWidth=stage.clientWidth;
+    paint()
+  });
   if(ext==='pdf'){
     try{
       task=globalThis.pdfjsLib.getDocument({data:bytes,isEvalSupported:false,enableXfa:false,useSystemFonts:true,useWasm:false,isOffscreenCanvasSupported:false});
-      task.promise.then(doc=>{if(!disposed){pdf=doc;observer.observe(stage);paint()}}).catch(fail)
+      task.promise.then(doc=>{if(!disposed){pdf=doc;observer.observe(stage)}}).catch(fail)
     }catch(e){fail(e)}
   }else{
     // Embedded hosts may disallow blob: image URLs. Decode PNG bytes directly.

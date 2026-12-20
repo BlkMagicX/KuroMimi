@@ -68,18 +68,18 @@ export interface VerdictMeta {
   key: Verdict;
   label: string;
   short: string;
-  side: 'left' | 'right';
+  oddSide: 'left' | 'right';
   valid: boolean;
 }
 
 export const VERDICT_ORDER: Verdict[] = ['support', 'refute', 'anomaly', 'active', 'pruned'];
 
 export const VERDICT_META: Record<Verdict, VerdictMeta> = {
-  support: { key: 'support', label: '支持', short: '支持', side: 'right', valid: true },
-  refute: { key: 'refute', label: '证伪', short: '证伪', side: 'right', valid: true },
-  anomaly: { key: 'anomaly', label: '反常', short: '反常', side: 'right', valid: true },
-  active: { key: 'active', label: '探索中', short: '探索中', side: 'right', valid: false },
-  pruned: { key: 'pruned', label: '剪枝', short: '剪枝', side: 'left', valid: false },
+  support: { key: 'support', label: '支持', short: '支持', oddSide: 'right', valid: true },
+  refute: { key: 'refute', label: '证伪', short: '证伪', oddSide: 'left', valid: true },
+  anomaly: { key: 'anomaly', label: '反常', short: '反常', oddSide: 'left', valid: true },
+  active: { key: 'active', label: '探索中', short: '探索中', oddSide: 'right', valid: false },
+  pruned: { key: 'pruned', label: '剪枝', short: '剪枝', oddSide: 'left', valid: false },
 };
 
 export function normalizeLeaf(raw?: Partial<LeafMeta> | null): LeafMeta {

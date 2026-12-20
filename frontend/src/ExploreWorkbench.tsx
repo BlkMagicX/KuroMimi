@@ -20,6 +20,57 @@ export interface ExploreWorkbenchProps {
   initialExperiment?: string;
 }
 
+function TreeDivider({ onCompact }: { onCompact: (compact: boolean) => void }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const divider = ref.current!;
+    const split = divider.parentElement!;
+    const tree = divider.previousElementSibling!;
+    let share = 50;
+    const move = (percent: number) => {
+      const width = split.clientWidth - divider.offsetWidth;
+      if (width <= 0 || !divider.offsetWidth) return;
+      const min = Math.max(20, Math.ceil(100 * 270 / width));
+      const max = Math.min(80, Math.floor(100 - 100 * 310 / width));
+      share = Math.max(min, Math.min(max, percent));
+      split.style.setProperty('--tree-share', share + 'fr');
+      split.style.setProperty('--detail-share', (100 - share) + 'fr');
+      divider.setAttribute('aria-valuemin', String(min));
+      divider.setAttribute('aria-valuemax', String(max));
+      divider.setAttribute('aria-valuenow', String(Math.round(share)));
+    };
+    divider.onpointerdown = e => {
+      if (e.button !== 0 || !e.isPrimary) return;
+      e.preventDefault();
+      divider.setPointerCapture(e.pointerId);
+    };
+    divider.onpointermove = e => {
+      if (!divider.hasPointerCapture(e.pointerId)) return;
+      const rect = split.getBoundingClientRect();
+      move(100 * (e.clientX - rect.left - divider.offsetWidth / 2) / (rect.width - divider.offsetWidth));
+    };
+    divider.ondblclick = () => move(50);
+    divider.onkeydown = e => {
+      if (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'Home') {
+        e.preventDefault();
+        move(e.key === 'Home' ? 50 : share + (e.key === 'ArrowLeft' ? -2 : 2));
+      }
+    };
+    const observer = new ResizeObserver(entries => {
+      for (const { target, contentRect } of entries) {
+        if (!contentRect.width) continue;
+        if (target === split) move(share);
+        else onCompact(contentRect.width < 640);
+      }
+    });
+    observer.observe(split);
+    observer.observe(tree);
+    return () => observer.disconnect();
+  }, [onCompact]);
+  return <div ref={ref} className="km-tree-divider" role="separator" tabIndex={0}
+    aria-label="调整树与信息栏宽度" aria-orientation="vertical" />;
+}
+
 export function ExploreWorkbench({
   bridge,
   initialData,
@@ -37,6 +88,7 @@ export function ExploreWorkbench({
   const [validOnly, setValidOnly] = useState<boolean>(tab?.validOnly ?? false);
   const [paneWidth,setPaneWidth] = useState(() => document.getElementById('content')?.clientWidth || window.innerWidth);
   const isNarrow = paneWidth < 680;
+  const [compactTree, setCompactTree] = useState(paneWidth < 1300);
   const [viewPreference, setViewPreference] = useState<'tree' | 'list'>(tab?.viewPreference ?? 'tree');
   const [evoModal, setEvoModal] = useState<'publish' | 'baseline' | null>(null);
   const [newExpOpen, setNewExpOpen] = useState(false);
@@ -372,7 +424,7 @@ export function ExploreWorkbench({
             running={running}
             validOnly={validOnly}
             viewMode={effectiveMode}
-            compact={paneWidth<1080}
+            compact={compactTree}
             selected={selected}
             onSelect={setSelected}
             onCreateFirstMainline={
@@ -380,6 +432,7 @@ export function ExploreWorkbench({
             }
           />
         </div>
+        <TreeDivider onCompact={setCompactTree} />
         <div className="km-inspector-pane">
           <NodeInspector
             bridge={bridge}

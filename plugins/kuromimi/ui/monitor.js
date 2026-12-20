@@ -320,15 +320,18 @@ function mountMonitor(scope,deliberate=false){
   const stack=node('div',null,'monitor-stack'),split=node('div',null,'terminal-split');
   let selected=state.experiment||'',known='',revision=0,timer,disposed=false,busy=false,visible=false,online=true;
   let gpuTimer,gpuBusy=false,gpuRevision=0;
-  const chooser=select({},'',v=>{selectExperiment(v);state.monitorTab=selected=v;deliberate=true;restart()},'会话');
+  function selectSession(name){
+    if(selected===name)return;
+    selectExperiment(name);state.monitorTab=selected=name;deliberate=true;restart()
+  }
+  const chooser=select({},'',selectSession,'会话');
   chooser.prepend(icon('terminal'));
   status.setAttribute('role','status');
   const panes=[monitorPane('计算资源',toggle),monitorPane('终端',toggle,chooser)];
   stack.append(panes[0].pane,split,panes[1].pane);
   stack.hidden=true;
   add(status,stack);
-  const main=document.querySelector('main');
-  main.classList.add('monitoring');
+  const pane=content;
   let ratio=50,automatic=true;
   function toggle(pane){
     const full=stack.classList.toggle('zoom');
@@ -402,7 +405,7 @@ function mountMonitor(scope,deliberate=false){
       gpuBusy=false;scheduleGpu(token===gpuRevision?delay:0)
     }
   }
-  function active(){return !disposed&&visible&&online&&!document.hidden}
+  function active(){return !disposed&&!pane.hidden&&visible&&online&&!document.hidden}
   function schedule(delay=0){
     clearTimeout(timer);
     if(active()&&!busy)timer=setTimeout(poll,delay)
@@ -462,17 +465,17 @@ function mountMonitor(scope,deliberate=false){
   const observer=new IntersectionObserver(([entry])=>{
     if(visible!==entry.isIntersecting){visible=entry.isIntersecting;visibility()}
   });
-  observer.observe(content);
+  observer.observe(pane);
   document.addEventListener('visibilitychange',visibility);
   window.addEventListener('pagehide',hide);window.addEventListener('pageshow',show);
   const scheme=matchMedia('(prefers-color-scheme: dark)');
   const appearance=()=>panes.forEach(p=>p.appearance());
   scheme.addEventListener('change',appearance);
-  return {appearance,dispose(){
+  return {appearance,select:selectSession,pause:hide,resume:show,dispose(){
     disposed=true;revision++;gpuRevision++;clearTimeout(timer);clearTimeout(gpuTimer);observer.disconnect();layout.disconnect();cancelAnimationFrame(layoutRequest);
     document.removeEventListener('visibilitychange',visibility);
     window.removeEventListener('pagehide',hide);window.removeEventListener('pageshow',show);
     scheme.removeEventListener('change',appearance);
-    panes.forEach(p=>p.dispose());main.classList.remove('monitoring')
+    panes.forEach(p=>p.dispose())
   }}
 }

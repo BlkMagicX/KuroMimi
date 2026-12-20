@@ -2,7 +2,8 @@
 const agy = typeof AgyHost !== "undefined";
 const panelModule=document.documentElement.dataset.module;
 const clientName = agy?"Antigravity":"Codex";
-const $=id=>document.getElementById(id), content=$('content'), pending=new Map();
+const $=id=>document.getElementById(id), pending=new Map();
+let content=$('content');
 // These are bundled libraries from the signed-in local installation only.
 // No workspace files, tool responses or remote URLs can become scripts.
 const bundles=/*BUNDLES*/null, loaded=new Map();
@@ -328,7 +329,7 @@ function invalidatePages(){
   state.pages?.clear()
 }
 for(const event of ['pointerdown','keydown','input']){
-  content.addEventListener(event,()=>pageEpoch++,true)
+  workspaceBody.addEventListener(event,()=>pageEpoch++,true)
 }
 function rememberPage(key,data){
   const pages=state.pages??=new Map();
@@ -555,37 +556,84 @@ document.querySelectorAll('nav [data-page]').forEach(b=>{
   b.onclick=()=>guard(async()=>{
     const page=b.dataset.page;
     if(b.classList.contains('active'))return;
-    if(page==='Monitor'&&state.monitorTab)selectExperiment(state.monitorTab);
-    if(page==='Sync' && state.syncTab){
-      state.filterVersion=state.syncTab.old;
-      if(!state.filterVersion)selectExperiment(state.syncTab.exp)
-    }
-    await show(page,true,true);
+    await resumeTab(page);
     if(page==='Explore'&&state.line)void participation.visit('v:'+state.line)
   })
 });
+// A workspace owns one mounted section per tab. Only an explicit reload or
+// workspace change disposes it. Keeping the original nodes preserves drafts,
+// scroll positions, terminal panes and the tree viewport.
+const tabs=new Map();
+let tabWorkspace;
+function resetTabs(){
+  globalThis.KuroMimiWorkbench?.unmountExploreWorkbench?.();
+  closeReader();closePreview();leaveMonitor();
+  for(const pane of tabs.values())if(pane!==content)pane.remove();
+  tabs.clear();
+  content.replaceChildren();
+  setReaderWidth(54);
+  tabWorkspace=state
+}
+function resumeTab(view){
+  if(tabs.has(view)){
+    if(view==='Sync'&&state.syncTab){
+      state.filterVersion=state.syncTab.old;
+      if(!state.filterVersion)selectExperiment(state.syncTab.exp)
+    }else if(view==='Monitor')selectExperiment(state.monitorTab||'');
+    else if(view==='Explore'){
+      const selected=state.exploreTab?.selected;
+      if(selected?.kind==='leaf')selectExperiment(selected.version===state.versions?.length?selected.experiment:'')
+    }
+  }
+  return show(view,true,true)
+}
 async function show(view,reuse=false,deliberate=false){
   if(view==='Overview')view='Explore';
   if(state.shared&&view==='Monitor')view='Explore';
   pageEpoch++;
-  globalThis.KuroMimiWorkbench?.unmountExploreWorkbench?.();
-  closeReader();
-  workspaceBody.classList.remove('syncing');
-  if(reading?.workspace!==state)closePreview();
-  visibleChats=null;
-  leaveMonitor();
-  document.querySelector('main').classList.toggle('exploring',view==='Explore'&&!!state.workspace);
-  content.replaceChildren();content.scrollTop=0;info('');
+  if(tabWorkspace!==state)resetTabs();
+  if(workspaceBody.classList.contains('syncing'))rememberReader();
+  const cached=tabs.get(view);
+  if(cached!==content&&tabs.size){
+    content.hidden=true;
+    content.removeAttribute('id');
+    content=cached||node('section');
+    if(!cached)workspaceBody.insertBefore(content,divider);
+    content.id='content';
+    content.hidden=false
+  }
+  tabs.set(view,content);
+  const main=document.querySelector('main');
+  main.classList.toggle('exploring',view==='Explore'&&!!state.workspace);
+  main.classList.toggle('monitoring',view==='Monitor'&&!!state.id);
+  workspaceBody.classList.toggle('syncing',view==='Sync'&&!!state.id&&!!state.sync?.supported);
+  info('');
   document.querySelectorAll('nav [data-page]').forEach(b=>{
     const active=b.dataset.page===view;
     b.classList.toggle('active',active);
     b.setAttribute('aria-pressed',String(active))
   });
+  if(cached&&reuse&&content.hasChildNodes()){
+    // A link from Explore may explicitly target another edition or experiment.
+    if(view==='Monitor'&&liveMonitor){
+      liveMonitor.select(state.experiment);
+      return
+    }
+    if(view!=='Sync'||!state.syncTab)return;
+    const old=state.filterVersion||0;
+    const exp=(old?state.historySelections?.[old]:state.experiment)||'';
+    if(state.syncTab.old===old&&state.syncTab.exp===exp)return
+  }
+  if(view==='Explore')globalThis.KuroMimiWorkbench?.unmountExploreWorkbench?.();
+  if(view==='Monitor')leaveMonitor();
+  if(view==='Sync')closeReader();
+  visibleChats=null;
+  content.replaceChildren();content.scrollTop=0;
   if(view==='Settings')return settings();
   if(!state.workspace)return add(btn(pin.server?'打开工作区':'添加服务器',()=>show('Settings')));
   if(view==='Explore')return exploreView(reuse);
   if(!state.id)return add(node('p','当前工作区尚未注册。'),btn('管理注册',()=>show('Settings')));
-  if(view==='Monitor'){state.monitorTab=state.experiment;state.filterVersion=0;liveMonitor=mountMonitor({...pin},deliberate);return}
+  if(view==='Monitor'){state.monitorTab=state.experiment;liveMonitor=mountMonitor({...pin},deliberate);return}
   await syncView(reuse,deliberate)
 }
 function fileLabel(){return state.sync.windows?'在资源管理器中显示':'在访达中显示'}
@@ -953,7 +1001,7 @@ function settings(){
 // host instead of depending on localStorage or a shared browser process.
 const panelOwner=(()=>{
   const id=Array.from(crypto.getRandomValues(new Uint8Array(16)),n=>n.toString(16).padStart(2,'0')).join('');
-  let mode='new',seed,timer,epoch=0,started=false,resumeMonitor=false;
+  let mode='new',seed,timer,epoch=0,started=false;
   const modal=node('dialog',null,'chat-dialog');
   const message=node('p','另一个窗口正在使用 KuroMimi。');
   const take=node('button','在这里接管','accent');
@@ -968,8 +1016,7 @@ const panelOwner=(()=>{
   function pause(failure=false){
     if(mode==='closed'||mode==='paused')return;
     mode='paused';epoch++;clearTimeout(timer);
-    resumeMonitor=resumeMonitor||!!liveMonitor;
-    leaveMonitor();mimi.reset(false);closeMenu();pageEpoch++;
+    liveMonitor?.pause();mimi.reset(false);closeMenu();pageEpoch++;
     message.textContent=failure?'无法确认面板状态。':'另一个窗口正在使用 KuroMimi。';
     take.textContent=failure?'重试':'在这里接管';
     take.disabled=false;
@@ -1009,8 +1056,7 @@ const panelOwner=(()=>{
         })
       }else{
         mimi.reset(state.sync?.enabled);
-        if(resumeMonitor&&!liveMonitor&&state.workspace)await show('Monitor');
-        resumeMonitor=false
+        liveMonitor?.resume()
       }
     }
     if(mode==='active'&&(result.activityChanged||opening&&state.workspace))void participation.refresh();

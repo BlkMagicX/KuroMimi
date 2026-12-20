@@ -1,12 +1,17 @@
-import { useMemo } from 'preact/hooks';
+import { useLayoutEffect, useMemo, useRef } from 'preact/hooks';
 import {
   ChatItem,
   ExploreState,
   PinsState,
   SelectedNode,
   VERDICT_META,
+  Verdict,
 } from './types';
 import { buildEditionGroups, computeTreeGeometry } from './treeLayout';
+
+function linkClass(verdict: Verdict) {
+  return `verdict-${verdict}${VERDICT_META[verdict].valid ? ' is-valid' : ''}`;
+}
 
 export interface SpineLeafCanvasProps {
   data: ExploreState;
@@ -49,6 +54,61 @@ function fitByPx(raw: string, fontSize: number, maxPx: number): string {
   return out.join('') + '…';
 }
 
+// Keep gestures local to the canvas so moving it never rerenders the nodes.
+function useTreeViewport(enabled: boolean) {
+  const ref = useRef<HTMLDivElement>(null);
+  const pose = useRef({ x: 0, y: 0, zoom: 1 });
+  useLayoutEffect(() => {
+    const stage = ref.current;
+    if (!enabled || !stage) return;
+    const view = pose.current;
+    const paint = () => {
+      stage.style.setProperty('--pan-x', view.x + 'px');
+      stage.style.setProperty('--pan-y', view.y + 'px');
+      stage.style.setProperty('--zoom', String(view.zoom));
+    };
+    const wheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? stage.clientHeight : 1;
+      const zoom = Math.min(4, Math.max(0.25, view.zoom * Math.exp(-e.deltaY * unit * 0.002)));
+      if (zoom === view.zoom) return;
+      const rect = stage.getBoundingClientRect();
+      const ratio = zoom / view.zoom;
+      view.x += (e.clientX - rect.left - rect.width / 2 - view.x) * (1 - ratio);
+      view.y += (e.clientY - rect.top - rect.height / 2 - view.y) * (1 - ratio);
+      view.zoom = zoom;
+      paint();
+    };
+    let lastX = 0, lastY = 0;
+    stage.onpointerdown = e => {
+      if (!e.isPrimary || e.button !== 0 || (e.target as Element).closest('[role="treeitem"],[role="button"]')) return;
+      e.preventDefault();
+      lastX = e.clientX;
+      lastY = e.clientY;
+      stage.setPointerCapture(e.pointerId);
+      stage.classList.add('is-panning');
+    };
+    stage.onpointermove = e => {
+      if (!stage.hasPointerCapture(e.pointerId)) return;
+      view.x += e.clientX - lastX;
+      view.y += e.clientY - lastY;
+      lastX = e.clientX;
+      lastY = e.clientY;
+      paint();
+    };
+    stage.onlostpointercapture = () => stage.classList.remove('is-panning');
+    stage.ondblclick = () => {
+      view.x = view.y = 0;
+      view.zoom = 1;
+      paint();
+    };
+    stage.addEventListener('wheel', wheel, { passive: false });
+    paint();
+    return () => stage.removeEventListener('wheel', wheel);
+  }, [enabled]);
+  return ref;
+}
+
 export function SpineLeafCanvas({
   data,
   chats,
@@ -61,6 +121,7 @@ export function SpineLeafCanvas({
   onSelect,
   onCreateFirstMainline,
 }: SpineLeafCanvasProps) {
+  const viewport = useTreeViewport(viewMode === 'tree');
   const layout = useMemo(() => viewMode === 'list'
     ? { groups: buildEditionGroups(data, chats, pins, running, validOnly) }
     : { geo: computeTreeGeometry(data, chats, pins, running, validOnly, compact) },
@@ -120,9 +181,9 @@ export function SpineLeafCanvas({
                 </button>
               </div>
 
-              {(g.rightLeaves.length > 0 || g.leftLeaves.length > 0) && (
+              {g.leaves.length > 0 && (
                 <div className="km-list-leaves">
-                  {g.rightLeaves.map((item) => {
+                  {g.leaves.filter(item => item.meta.verdict !== 'pruned').map((item) => {
                     const vm = VERDICT_META[item.meta.verdict];
                     const isSel =
                       selected.kind === 'leaf' && selected.experiment === item.name;
@@ -160,7 +221,7 @@ export function SpineLeafCanvas({
                     );
                   })}
 
-                  {g.leftLeaves.map((item) => {
+                  {g.leaves.filter(item => item.meta.verdict === 'pruned').map((item) => {
                     const isSel =
                       selected.kind === 'leaf' && selected.experiment === item.name;
                     return (
@@ -199,17 +260,17 @@ export function SpineLeafCanvas({
   const geo = layout.geo!;
   const goalSelected = selected.kind === 'goal';
   const hasGoal = Boolean(geo.goal.goal);
-  const goalLine = hasGoal ? fitByPx(geo.goal.goal, 12.5, geo.goal.w - 36) : '';
+  const goalLine = hasGoal ? fitByPx(geo.goal.goal, 14, geo.goal.w - 36) : '';
   const goalRectH = geo.goal.h;
 
   return (
     <div className="km-svg-stage">
-      <div className="km-svg-scroll">
+      <div className="km-svg-scroll" ref={viewport}>
         <svg
           key={compact ? "compact" : "wide"}
           className="km-tree-svg"
           viewBox={`0 0 ${geo.width} ${geo.height}`}
-          style={{ minWidth: 0, maxWidth: `clamp(${geo.width}px, ${100 * geo.width / geo.height}cqh, ${geo.width * 1.45}px)` }}
+          style={{ minWidth: 0, maxWidth: geo.width * 0.87 }}
           role="tree"
           aria-label="科研树"
         >
@@ -251,15 +312,13 @@ export function SpineLeafCanvas({
 
           {/* 1. Causal convergence arcs (#C5A3ED) */}
           {geo.causalArcs.map((arc) => {
-            const dy = Math.max(28, Math.abs(arc.y1 - arc.y2) * 0.55);
-            const d = `M ${arc.x1} ${arc.y1} C ${arc.x1 - 12} ${arc.y1 - dy}, ${arc.x2 + 34} ${
-              arc.y2 + dy * 0.45
-            }, ${arc.x2} ${arc.y2}`;
+            const midX = (arc.x1 + arc.x2) / 2;
+            const d = `M ${arc.x1} ${arc.y1} C ${midX} ${arc.y1}, ${midX} ${arc.y2}, ${arc.x2} ${arc.y2}`;
             return (
               <path
                 key={`basis-${arc.toVersion}-${arc.fromExperiment}`}
                 d={d}
-                className={`km-svg-causal-arc ${arc.isSupport ? 'is-support' : ''}`}
+                className={`km-svg-causal-arc ${linkClass(arc.verdict)}`}
                 marker-end="url(#km-arrow-causal)"
               />
             );
@@ -277,7 +336,7 @@ export function SpineLeafCanvas({
               <path
                 key={`branch-${leaf.version}-${leaf.experiment}`}
                 d={d}
-                className={`km-svg-branch side-${leaf.side} verdict-${leaf.verdict}`}
+                className={`km-svg-branch side-${leaf.side} ${linkClass(leaf.verdict)}`}
               />
             );
           })}
@@ -368,7 +427,7 @@ export function SpineLeafCanvas({
           {/* 5. Mainline Spine Nodes */}
           {geo.spines.map((sp) => {
             const isSel = selected.kind === 'mainline' && selected.version === sp.version;
-            const summaryLine = sp.summary ? fitByPx(sp.summary, 11.5, sp.w - 44) : '';
+            const summaryLine = sp.summary ? fitByPx(sp.summary, 13, sp.w - 44) : '';
             const row1Y = sp.h / 2 - (summaryLine ? 9 : 0);
             return (
               <g
@@ -442,21 +501,21 @@ export function SpineLeafCanvas({
             );
           })}
 
-          {/* 6. Leaf Nodes (Right valid/active + Left pruned) */}
+          {/* 6. Leaf Nodes */}
           {geo.leaves.map((leaf) => {
             const isSel =
               selected.kind === 'leaf' && selected.experiment === leaf.experiment;
             const vm = VERDICT_META[leaf.verdict];
-            const isLeft = leaf.side === 'left';
+            const pruned = leaf.verdict === 'pruned';
             const tagW = vm.short.length >= 3 ? 46 : 34;
-            const titleText = fitByPx(leaf.experiment, 13, leaf.w - 24);
-            const snippet = isLeft
+            const titleText = fitByPx(leaf.experiment, 14, leaf.w - 24);
+            const snippet = pruned
               ? ''
-              : fitByPx(leaf.conclusion || leaf.hypothesis, 11.5, leaf.w - 24);
+              : fitByPx(leaf.conclusion || leaf.hypothesis, 13, leaf.w - 24);
             // Center the badge, name and optional summary as one block.
             const top = (leaf.h - (snippet ? 50 : 34)) / 2;
             const badgeY = top + 8.5;
-            const metaText = isLeft
+            const metaText = pruned
               ? ''
               : [
                   leaf.evidence.length ? `${leaf.evidence.length} 证据` : '',
@@ -522,7 +581,7 @@ export function SpineLeafCanvas({
                     dominant-baseline="central"
                     className="km-node-meta"
                   >
-                    {fitByPx(metaText,10.5,leaf.w-tagW-(leaf.running?40:28))}
+                    {fitByPx(metaText,12,leaf.w-tagW-(leaf.running?40:28))}
                   </text>
                 )}
                 <text

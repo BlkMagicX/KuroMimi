@@ -1,8 +1,8 @@
-KuroMimi 2.6.0 gives each research project one mainline. Agents can test competing ideas in parallel. You decide which results matter and when the mainline should advance.
+KuroMimi 2.6.1 makes it easier to follow the evidence behind each mainline change.
 
-- **Explore** connects each hypothesis to its experiments. Keep supporting evidence, refutations, and anomalies. Prune the rest.
-- **Monitor** follows remote runs in a separate tab.
-- **Sync** puts experiment folders and file previews side by side. Existing results keep their paths and experiment numbers.
+- Successive mainline versions alternate their experiment groups between the two sides of the tree. Thicker lines highlight supporting evidence, refutations, and anomalies.
+- Drag the divider to resize the panes. Scroll to zoom, drag the empty canvas to pan, and double-click the background to reset and center the tree.
+- Switch tabs without losing your place, draft, file search, or preview.
 
 Choose the ZIP for Codex or Antigravity on macOS or Windows. Extract the archive, run the included installer, and reopen your desktop app.
 
