@@ -6,7 +6,7 @@ import {
   SelectedNode,
   VERDICT_META,
 } from './types';
-import { buildEditionGroups, computeTreeGeometry } from './treeLayout';
+import { buildEditionGroups, computeTreeGeometry, type PositionedLeaf } from './treeLayout';
 
 export interface SpineLeafCanvasProps {
   data: ExploreState;
@@ -253,6 +253,11 @@ export function SpineLeafCanvas({
   }
 
   const geo = layout.geo!;
+  const evolution = selected.kind === 'mainline' && selected.doc === 'evolution.md' && selected.version > 1
+    ? data.versions[selected.version - 1] : undefined;
+  const basis = new Set(evolution?.basis);
+  const highlighted = (leaf: PositionedLeaf) => leaf.included &&
+    (!evolution || (leaf.version === evolution.version - 1 && basis.has(leaf.experiment)));
   const goalSelected = selected.kind === 'goal';
   const hasGoal = Boolean(geo.goal.goal);
   const goalLine = hasGoal ? fitByPx(geo.goal.goal, 14, geo.goal.w - 36) : '';
@@ -276,33 +281,33 @@ export function SpineLeafCanvas({
             </marker>
           </defs>
 
-          {/* Evidence cited by the next edition */}
-          {geo.causalArcs.map((arc) => {
-            const midX = (arc.x1 + arc.x2) / 2;
-            const d = `M ${arc.x1} ${arc.y1} C ${midX} ${arc.y1}, ${midX} ${arc.y2}, ${arc.x2} ${arc.y2}`;
+          {geo.stems.map(({ x, joint, center, branches }) => {
+            const lit = branches.filter(highlighted);
+            const top = Math.min(center, lit[0]?.spineY ?? center);
+            const bottom = Math.max(center, lit.at(-1)?.spineY ?? center);
             return (
-              <path
-                key={`basis-${arc.toVersion}-${arc.fromExperiment}`}
-                d={d}
-                className="km-svg-causal-arc is-valid"
-                marker-end="url(#km-link-end)"
-              />
+              <g key={`stem-${branches[0].version}-${branches[0].side}`}>
+                <path className="km-svg-stem"
+                  d={`M ${x} ${branches[0].spineY} V ${top} M ${x} ${branches.at(-1)!.spineY} V ${bottom}`} />
+                <path className={`km-svg-stem ${lit.length ? 'is-highlighted' : ''}`}
+                  d={`M ${joint} ${center} H ${x} M ${x} ${top} V ${bottom}`} />
+              </g>
             );
           })}
-
-          {/* 2. Branch curves from Spine outward to Left & Right leaves */}
           {geo.leaves.map((leaf) => {
             const x1 = leaf.spineX;
             const y1 = leaf.spineY;
             const x2 = leaf.side === 'right' ? leaf.x : leaf.x + leaf.w;
             const y2 = leaf.y + leaf.h / 2;
             const dx = (x2 - x1) * 0.52;
-            const d = `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
+            const d = leaf.bundled
+              ? `M ${x1} ${y1} Q ${x1} ${y2} ${x1 + Math.sign(dx) * 9} ${y2} H ${x2}`
+              : `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
             return (
               <path
                 key={`branch-${leaf.version}-${leaf.experiment}`}
                 d={d}
-                className={`km-svg-branch side-${leaf.side} ${leaf.included ? 'is-valid' : ''}`}
+                className={`km-svg-branch side-${leaf.side} ${highlighted(leaf) ? 'is-highlighted' : leaf.included ? 'is-muted' : ''}`}
                 marker-end="url(#km-link-end)"
               />
             );
@@ -313,11 +318,10 @@ export function SpineLeafCanvas({
             const midY = (edge.y1 + edge.y2) / 2;
             const isEvolution = typeof edge.toVersion === 'number' && edge.toVersion > 1;
             const targetVer = typeof edge.toVersion === 'number' ? edge.toVersion : 0;
-            const isEvoSelected =
-              isEvolution &&
-              selected.kind === 'mainline' &&
-              selected.version === targetVer &&
-              selected.doc === 'evolution.md';
+            const isEvoSelected = evolution?.version === targetVer;
+            const toggleEvolution = () => onSelect({
+              kind: 'mainline', version: targetVer, doc: isEvoSelected ? 'mainline.md' : 'evolution.md',
+            });
             return (
               <g key={`edge-${edge.fromVersion}-${String(edge.toVersion)}`}>
                 <line
@@ -325,30 +329,22 @@ export function SpineLeafCanvas({
                   y1={edge.y1}
                   x2={edge.x}
                   y2={edge.y2}
-                  className={`km-svg-spine-line ${edge.isToHead ? 'is-head' : ''}`}
+                  className="km-svg-spine-line"
                   marker-end="url(#km-link-end)"
                 />
                 {isEvolution && (
                   <g
                     className={`km-svg-evo-pill ${isEvoSelected ? 'is-selected' : ''}`}
                     transform={`translate(${edge.x}, ${midY})`}
-                    onClick={() =>
-                      onSelect({
-                        kind: 'mainline',
-                        version: targetVer,
-                        doc: 'evolution.md',
-                      })
-                    }
+                    onClick={toggleEvolution}
+                    aria-pressed={isEvoSelected}
+                    aria-label={`主线 ${edge.fromVersion} 到 ${targetVer} 的演进依据`}
                     role="button"
-                    tabIndex={0}
+                    tabindex={0}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter' || e.key === ' ') {
                         e.preventDefault();
-                        onSelect({
-                          kind: 'mainline',
-                          version: targetVer,
-                          doc: 'evolution.md',
-                        });
+                        toggleEvolution();
                       }
                     }}
                   >
@@ -371,7 +367,7 @@ export function SpineLeafCanvas({
             }}
             role="treeitem"
             aria-selected={goalSelected}
-            tabIndex={0}
+            tabindex={0}
             onKeyDown={(e) => {
               if (e.key === 'Enter' || e.key === ' ') {
                 e.preventDefault();
@@ -394,14 +390,16 @@ export function SpineLeafCanvas({
           {/* 5. Mainline Spine Nodes */}
           {geo.spines.map((sp) => {
             const isSel = selected.kind === 'mainline' && selected.version === sp.version;
+            const current = sp.isHead && sp.version > 0;
             const summaryLine = sp.summary ? fitByPx(sp.summary, 13, sp.w - 44) : '';
             const row1Y = sp.h / 2 - (summaryLine ? 9 : 0);
             return (
               <g
                 key={`spine-${sp.version}`}
-                className={`km-svg-spine-node ${sp.isHead ? 'is-head' : ''} ${
+                className={`km-svg-spine-node ${current ? 'is-head' : ''} ${
                   isSel ? 'is-selected' : ''
                 }`}
+                aria-current={current ? 'step' : undefined}
                 transform={`translate(${sp.x}, ${sp.y})`}
                 onClick={() =>
                   sp.version > 0
@@ -410,7 +408,7 @@ export function SpineLeafCanvas({
                 }
                 role="treeitem"
                 aria-selected={isSel}
-                tabIndex={0}
+                tabindex={0}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' || e.key === ' ') {
                     e.preventDefault();
@@ -424,7 +422,7 @@ export function SpineLeafCanvas({
                   cx="18"
                   cy={row1Y}
                   r="4"
-                  className={`km-spine-indicator ${sp.isHead ? 'is-head' : ''}`}
+                  className="km-spine-indicator"
                 />
                 <text
                   x="30"
@@ -434,20 +432,6 @@ export function SpineLeafCanvas({
                 >
                   {sp.version > 0 ? `主线 ${sp.version}` : '发布主线 1'}
                 </text>
-                {sp.isHead && sp.version > 0 && (
-                  <g transform={`translate(${sp.w - 50}, ${row1Y - 9})`}>
-                    <rect width="38" height="18" rx="9" className="km-pill-pink" />
-                    <text
-                      x="19"
-                      y="9"
-                      text-anchor="middle"
-                      dominant-baseline="central"
-                      className="km-pill-pink-text"
-                    >
-                      当前
-                    </text>
-                  </g>
-                )}
                 {!sp.isHead && sp.date && (
                   <text
                     x={sp.w - 14}
@@ -507,7 +491,7 @@ export function SpineLeafCanvas({
                 }
                 role="treeitem"
                 aria-selected={isSel}
-                tabIndex={0}
+                tabindex={0}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' || e.key === ' ') {
                     e.preventDefault();

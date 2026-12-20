@@ -296,7 +296,7 @@ export function EvolutionModal({
           <section className={`km-evo-basis ${basisList.length === 0 ? 'is-collapsed' : ''}`}>
             <div className="km-evo-basis-bar">
               <div className="km-evo-basis-title">
-                <span>演进实验依据</span>
+                <span>演进依据</span>
                 {basis.size > 0 && <small className="km-count-pill">已选 {basis.size}</small>}
               </div>
             </div>

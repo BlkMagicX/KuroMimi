@@ -221,7 +221,6 @@ export function NodeInspector({
   const [editingGoal, setEditingGoal] = useState(false);
 
   // Mainline doc state
-  const [docKey, setDocKey] = useState<DocKey>('mainline.md');
   const [editingSummary, setEditingSummary] = useState(false);
   const [summaryDraft, setSummaryDraft] = useState('');
   const [mainlineMenuOpen, setMainlineMenuOpen] = useState(false);
@@ -249,7 +248,6 @@ export function NodeInspector({
     setEditingGoal(false);
   }, [data.goal, selected.kind]);
 
-  // Sync docKey when selecting a mainline node (or clicking "演进" edge)
   useEffect(() => {
     setMainlineMenuOpen(false);
     setLeafMenuOpen(false);
@@ -257,14 +255,6 @@ export function NodeInspector({
     setFlash('');
     if (selected.kind === 'mainline') {
       const v = data.versions[selected.version - 1];
-      const requested = selected.doc || 'mainline.md';
-      const validDoc: DocKey =
-        requested === 'evolution.md' && selected.version === 1
-          ? 'mainline.md'
-          : requested === 'baseline.md' && !v?.baseline
-          ? 'mainline.md'
-          : requested;
-      setDocKey(validDoc);
       setEditingSummary(false);
       setSummaryDraft(v?.summary || '');
       if (selected.version > 0) bridge.visitSubject(`v:${selected.version}`);
@@ -280,7 +270,6 @@ export function NodeInspector({
   }, [
     selected.kind,
     selected.kind === 'mainline' ? selected.version : '',
-    selected.kind === 'mainline' ? selected.doc : '',
     selected.kind === 'leaf' ? selected.experiment : '',
   ]);
 
@@ -375,7 +364,7 @@ export function NodeInspector({
               <small>主线版本</small>
               <strong>{head || '未建'}</strong>
             </div>
-            <div className="km-stat-card is-pink">
+            <div className="km-stat-card verdict-support">
               <small>证明</small>
               <strong>{counts.support}</strong>
             </div>
@@ -400,7 +389,7 @@ export function NodeInspector({
 
         {included.length > 0 && (
           <div className="km-inspector-block">
-            <strong>有效证据 · {included.length}</strong>
+            <strong>已纳入上下文 · {included.length}</strong>
             <div className="km-chip-list">
               {included.map((item) => (
                 <button
@@ -432,6 +421,9 @@ export function NodeInspector({
         </aside>
       );
     }
+    const docKey: DocKey = selected.doc === 'evolution.md' && version > 1 ? 'evolution.md'
+      : selected.doc === 'baseline.md' && v.baseline ? 'baseline.md' : 'mainline.md';
+    const setDocKey = (doc: DocKey) => onSelect({ kind: 'mainline', version, doc });
     const isHead = version === head;
     const backfill = isHead && version === 1 && !v.baseline;
 
@@ -611,7 +603,7 @@ export function NodeInspector({
 
             {v.basis && v.basis.length > 0 && (
               <div className="km-basis-row">
-                <small>演进实验依据：</small>
+                <small>演进依据</small>
                 <div className="km-chip-list">
                   {v.basis.map((expName) => {
                     const vd = normalizeLeaf(data.leaves?.[expName]).verdict;
@@ -619,7 +611,7 @@ export function NodeInspector({
                       <button
                         key={expName}
                         type="button"
-                        className={`km-evidence-chip ${vd === 'support' ? 'is-pink' : 'is-purple'}`}
+                        className={`km-evidence-chip verdict-${vd}`}
                         onClick={() =>
                           onSelect({
                             kind: 'leaf',
@@ -1050,7 +1042,7 @@ export function NodeInspector({
                   event.currentTarget.checked = meta.included;
                   void saveLeafPatch({ verdict: meta.verdict, included });
                 }} />
-              纳入有效
+              纳入上下文
             </label>
           )}
         </div>

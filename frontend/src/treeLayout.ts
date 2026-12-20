@@ -22,7 +22,6 @@ export interface PositionedSpine {
   date: string;
   summary: string;
   title: string;
-  basis: string[];
   baseline: boolean;
   totalLeaves: number;
   validCount: number;
@@ -51,6 +50,7 @@ export interface PositionedLeaf {
   h: number;
   spineX: number;
   spineY: number;
+  bundled: boolean;
 }
 
 export interface SpineEdge {
@@ -59,17 +59,13 @@ export interface SpineEdge {
   x: number;
   y1: number; // bottom (earlier)
   y2: number; // top (later)
-  isToHead: boolean;
 }
 
-export interface CausalArc {
-  fromExperiment: string;
-  fromVersion: number;
-  toVersion: number;
-  x1: number;
-  y1: number;
-  x2: number;
-  y2: number;
+interface BranchStem {
+  x: number;
+  joint: number;
+  center: number;
+  branches: PositionedLeaf[];
 }
 
 export interface TreeGeometry {
@@ -80,7 +76,7 @@ export interface TreeGeometry {
   spines: PositionedSpine[]; // ordered top (Mn) to bottom (M1) for painting, causal links run upward
   leaves: PositionedLeaf[];
   spineEdges: SpineEdge[];
-  causalArcs: CausalArc[];
+  stems: BranchStem[];
 }
 
 export function recentFirst(data: ExploreState, names: string[]) {
@@ -153,28 +149,26 @@ export function computeTreeGeometry(
   const PRUNED_W = compact ? 105 : 168;
   const LEAF_GAP_Y = 10;
   const BAND_GAP_Y = 40;
-  const BRANCH_GAP_X = compact ? 19 : 52;
+  const BRANCH_GAP_X = compact ? 34 : 52;
   const padX = compact ? 8 : 24;
   const goalText = (data.goal || '').trim();
 
-  // Side depends on the published version, never the filter or display order.
+  // Alternate the pruned column by edition. Inclusion only changes the branch highlight.
   const extent = { left: GOAL_W / 2, right: GOAL_W / 2 };
   const rows = groups.map(group => {
-    const flipped = group.version > 0 && group.version % 2 === 0;
+    const prunedOnLeft = group.version === 0 || group.version % 2 === 1;
     const heights = { left: 0, right: 0 };
     const items = group.leaves.map(item => {
-      // Exploring leaves follow the included side without entering shared context.
-      const startsRight = item.meta.verdict === 'active' || item.meta.included;
-      const side = startsRight !== flipped ? 'right' : 'left';
       const pruned = item.meta.verdict === 'pruned';
+      const side = pruned === prunedOnLeft ? 'left' : 'right';
       const w = pruned ? PRUNED_W : LEAF_W;
       const h = pruned ? 44 : (item.conclusion || item.meta.hypothesis).trim() ? 64 : 48;
       const offset = heights[side] ? heights[side] + LEAF_GAP_Y : 0;
       heights[side] = offset + h;
       extent[side] = Math.max(extent[side], SPINE_W / 2 + BRANCH_GAP_X + w);
-      return { item, side, offset, w, h } as const;
+      return { item, side, w, h, offset };
     });
-    return { group, heights, items };
+    return { group, items, heights };
   });
   const spineX = padX + extent.left;
   const width = spineX + extent.right + padX;
@@ -188,25 +182,16 @@ export function computeTreeGeometry(
     goal: goalText,
   };
 
-  const firstY = goal.y + goal.h + 42;
-  let nextSpine = firstY;
-  const nextLeaf = { left: firstY, right: firstY };
+  let nextY = goal.y + goal.h + 42;
   const spines: PositionedSpine[] = [];
   const leaves: PositionedLeaf[] = [];
-  const leafByKey = new Map<string, PositionedLeaf>();
+  const stems: BranchStem[] = [];
 
-  for (const { group: g, heights, items } of rows) {
+  for (const { group: g, items, heights } of rows) {
     const spineH = g.summary ? 62 : 44;
-    // Adjacent editions can share vertical space on opposite sides.
-    const centerY = Math.max(
-      nextSpine + spineH / 2,
-      heights.left ? Math.max(nextLeaf.left, nextSpine - BAND_GAP_Y + LEAF_GAP_Y) + heights.left / 2 : 0,
-      heights.right ? Math.max(nextLeaf.right, nextSpine - BAND_GAP_Y + LEAF_GAP_Y) + heights.right / 2 : 0,
-    );
-    nextSpine = centerY + spineH / 2 + BAND_GAP_Y;
-    for (const side of ['left', 'right'] as const) {
-      if (heights[side]) nextLeaf[side] = centerY + heights[side] / 2 + BAND_GAP_Y;
-    }
+    const band = Math.max(spineH, heights.left, heights.right);
+    const centerY = nextY + band / 2;
+    nextY += band + BAND_GAP_Y;
 
     let validCount = 0;
     let anomalyCount = 0;
@@ -222,7 +207,6 @@ export function computeTreeGeometry(
       date: g.edition?.date || '',
       summary: g.summary,
       title: g.edition?.title || '',
-      basis: g.edition?.basis || [],
       baseline: Boolean(g.edition?.baseline),
       totalLeaves: g.allNonArchived.length,
       validCount,
@@ -233,10 +217,20 @@ export function computeTreeGeometry(
       h: spineH,
     };
     spines.push(spineNode);
-    for (const { item, side, offset, w, h } of items) {
+    for (const side of ['left', 'right'] as const) {
+      const row = items.filter(item => item.side === side);
       const direction = side === 'right' ? 1 : -1;
       const joint = spineX + direction * SPINE_W / 2;
-      const leaf: PositionedLeaf = {
+      const bundled = row.length >= 5;
+      const startX = bundled ? joint + direction * BRANCH_GAP_X * 0.4 : joint;
+      const last = row.length - 1;
+      const step = Math.min(10, (spineH - 24) / Math.max(1, last));
+      const top = centerY - heights[side] / 2;
+      const starts = row.map(({ offset, h }, i) => bundled
+        ? top + offset + h / 2 + (i === 0 ? 9 : i === last ? -9 : 0)
+        : centerY + (i - last / 2) * step);
+
+      const branches = row.map(({ item, w, h, offset }, i) => ({
         experiment: item.name,
         version: g.version,
         side,
@@ -249,13 +243,14 @@ export function computeTreeGeometry(
         pinned: item.pinned,
         running: item.running,
         x: joint + direction * BRANCH_GAP_X - (side === 'left' ? w : 0),
-        y: centerY - heights[side] / 2 + offset,
+        y: top + offset,
         w, h,
-        spineX: joint,
-        spineY: centerY,
-      };
-      leaves.push(leaf);
-      if (leaf.included) leafByKey.set(`${g.version}:${item.name}`, leaf);
+        spineX: startX,
+        spineY: starts[i],
+        bundled,
+      }));
+      leaves.push(...branches);
+      if (bundled) stems.push({ x: startX, joint, center: centerY, branches });
     }
   }
 
@@ -269,7 +264,6 @@ export function computeTreeGeometry(
       x: spineX,
       y1: topSpine.y,
       y2: goal.y + goal.h,
-      isToHead: false,
     });
     for (let i = spines.length - 1; i > 0; i--) {
       const lower = spines[i];
@@ -280,32 +274,11 @@ export function computeTreeGeometry(
         x: spineX,
         y1: lower.y,
         y2: upper.y + upper.h,
-        isToHead: upper.isHead,
       });
     }
   }
 
-  // Causal convergence arcs: from basis leaves of M_{k-1} upward into M_k
-  const causalArcs: CausalArc[] = [];
-  for (const sp of spines) {
-    if (sp.version <= 1 || !sp.basis?.length) continue;
-    for (const expName of sp.basis) {
-      const source = leafByKey.get(`${sp.version - 1}:${expName}`);
-      if (!source) continue;
-      const left = source.side === 'left';
-      causalArcs.push({
-        fromExperiment: expName,
-        fromVersion: source.version,
-        toVersion: sp.version,
-        x1: left ? source.x + source.w : source.x,
-        y1: source.y + 10,
-        x2: left ? sp.x : sp.x + sp.w,
-        y2: sp.y + sp.h - 10,
-      });
-    }
-  }
-
-  const height = Math.max(nextSpine, nextLeaf.left, nextLeaf.right) - BAND_GAP_Y + 20;
+  const height = nextY - BAND_GAP_Y + 20;
   return {
     width,
     height,
@@ -314,6 +287,6 @@ export function computeTreeGeometry(
     spines,
     leaves,
     spineEdges,
-    causalArcs,
+    stems,
   };
 }

@@ -444,6 +444,9 @@ def verify(base):
     assert "noise" in snapshot_of(new_theory(2))["l1"]["activeExperiments"]
     panel("leaf_save",experiment="noise",verdict="pruned")
     previous_edit=panel("state")["leaves"]["alpha"]["modified"]
+    for include in (False, True):
+        selected=panel("leaf_save",experiment="alpha",included=include)["leaf"]
+        assert selected["included"] is include and selected["modified"]==previous_edit
     with patch("core.occam._native_json",return_value={"content":"Concise finding"}):
         assert panel("summarize",experiment="alpha")["leaf"]["summary"]=="Concise finding"
     assert panel("state")["leaves"]["alpha"]["modified"]==previous_edit

@@ -1,7 +1,9 @@
-KuroMimi 2.6.3 fixes the placement of experiments under exploration in the research tree.
+KuroMimi 2.6.5 makes it easier to follow the mainline and see which experiments informed each step.
 
-- Exploring experiments now start on the right in edition 1, move to the left in edition 2, and return to the right in edition 3. The pattern repeats with each edition.
-- They keep their faint dashed connections. Only evidence you explicitly include enters shared context or appears in the evidence filter.
+- Pruned experiments appear on the left in edition 1. All other experiments appear on the right. The two sides swap with each new edition.
+- Pink outlines and lines trace the mainline. A soft glow marks the current edition. Pink branches show which conclusions you included in shared context.
+- Select an evolution step to highlight only the experiments it cited. Select it again to return to the full tree.
+- Green marks a supporting result. Changing whether a conclusion is shared keeps its place in the tree.
 
 The Go sync service deployed for 2.6.2 is unchanged.
 

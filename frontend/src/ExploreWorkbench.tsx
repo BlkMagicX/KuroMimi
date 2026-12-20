@@ -328,9 +328,9 @@ export function ExploreWorkbench({
             className={`km-filter-pill ${validOnly ? 'is-active' : ''}`}
             aria-pressed={validOnly}
             onClick={() => setValidOnly(!validOnly)}
-            title="仅显示主线与有效实验"
+            title="仅显示主线与已纳入上下文的实验"
           >
-            仅看有效 ✦
+            仅看已纳入
           </button>
 
           {!isNarrow && (

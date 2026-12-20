@@ -227,35 +227,32 @@ main.exploring #content {display:flex;flex-direction:column}
 }
 
 .km-svg-spine-line {
-  stroke: var(--edge);
-  stroke-width: 2;
-}
-
-.km-svg-spine-line.is-head {
   stroke: var(--km-pink);
-  stroke-width: 2.3;
+  stroke-width: 3;
 }
 
-.verdict-support { --tone:var(--km-pink); --tone-text:light-dark(#a02258,#ffabc9) }
+.verdict-support { --tone:#52c994; --tone-text:light-dark(#13744d,#8be4b7) }
 .verdict-refute { --tone:#78a8ef; --tone-text:light-dark(#24579f,#a6ccff) }
 .verdict-anomaly { --tone:#e6af27; --tone-text:light-dark(#825900,#ffda72) }
 .verdict-active, .verdict-pruned {
   --tone:light-dark(#bebfc6,#71717b);
   --tone-text:light-dark(#62626a,#bbbac3);
 }
-.km-svg-branch, .km-svg-causal-arc {
+.km-svg-branch, .km-svg-stem {
   fill: none;
   stroke: var(--km-pink);
   stroke-width: 3;
   transition: d 370ms cubic-bezier(.2,.8,.22,1), stroke 180ms, stroke-width 180ms;
 }
 
-.km-svg-branch:not(.is-valid) {
+:is(.km-svg-branch, .km-svg-stem):not(.is-highlighted) {
   stroke: light-dark(#a6a8b1, #a6a6b0);
   stroke-width: 1.55;
   stroke-dasharray: 5 4;
   stroke-opacity: .5;
 }
+
+.km-svg-branch.is-muted:not(.is-highlighted) { stroke-dasharray: none }
 
 /* SVG Cards */
 .km-svg-goal,
@@ -265,7 +262,7 @@ main.exploring #content {display:flex;flex-direction:column}
   cursor: pointer;
 }
 
-.km-svg-spine-node.is-head { --tone:var(--km-pink) }
+.km-svg-spine-node { --tone:var(--km-pink) }
 .km-node-card {
   fill:var(--control);
   stroke:color-mix(in srgb,var(--tone,var(--edge)) 82%,var(--edge));
@@ -289,25 +286,14 @@ main.exploring #content {display:flex;flex-direction:column}
 .km-svg-leaf-node.verdict-pruned .km-node-card {stroke-dasharray:5 4}
 .km-svg-leaf-node.verdict-pruned .km-leaf-title {fill:var(--sub)}
 
-.km-spine-indicator {
-  fill: var(--dim);
+.km-svg-spine-node > .km-node-card {
+  stroke: var(--km-pink);
+  stroke-width: 1.7;
 }
-
-.km-spine-indicator.is-head {
-  fill: var(--km-pink);
+.km-svg-spine-node.is-head > .km-node-card {
+  filter: drop-shadow(0 0 6px color-mix(in srgb, var(--km-pink) 52%, transparent));
 }
-
-.km-pill-pink {
-  fill: var(--km-pink);
-}
-
-.km-pill-pink-text {
-  fill: #1f1319;
-  font-size: 12px;
-  font-weight: 700;
-  text-anchor: middle;
-  dominant-baseline: central;
-}
+.km-spine-indicator { fill: var(--km-pink) }
 
 .km-goal-caption {
   fill: var(--dim);
@@ -362,14 +348,14 @@ main.exploring #content {display:flex;flex-direction:column}
 
 .km-svg-evo-pill rect {
   fill: var(--paper);
-  stroke: var(--edge);
+  stroke: var(--km-pink);
   stroke-width: 1;
 }
 
 .km-svg-evo-pill.is-selected rect,
 .km-svg-evo-pill:hover rect {
-  stroke: var(--km-purple);
-  fill: var(--km-purple-soft);
+  stroke-width: 1.8;
+  fill: var(--km-pink-soft);
 }
 
 .km-svg-evo-pill text {
@@ -772,7 +758,7 @@ main.exploring #content {display:flex;flex-direction:column}
   .km-verdict-pill svg { width:11px; height:11px }
 }
 .km-verdict-pill:not(:disabled):hover { color:var(--tone-text); border-color:var(--tone) }
-.km-verdict-tag, .km-evidence-chip[class*="verdict-"] {
+.km-stat-card.verdict-support, .km-verdict-tag, .km-evidence-chip[class*="verdict-"] {
   font-weight:600; border-color:color-mix(in srgb,var(--tone) 72%,var(--edge));
   background:color-mix(in srgb,var(--tone) 15%,var(--control)); color:var(--tone-text);
 }
@@ -830,17 +816,6 @@ button.km-evidence-chip {
   white-space:normal;
   overflow-wrap:anywhere;
   cursor: pointer;
-}
-
-.km-evidence-chip.is-pink {
-  border-color: var(--km-pink-border);
-  background: var(--km-pink-soft);
-  color: light-dark(#a61b56, #ffb8d3);
-}
-
-.km-evidence-chip.is-purple {
-  border-color: color-mix(in srgb, var(--km-purple) 60%, transparent);
-  background: var(--km-purple-soft);
 }
 
 .km-chip-open {
@@ -1094,11 +1069,6 @@ button.km-evidence-chip {
   background: var(--paper);
   display: grid;
   gap: 2px;
-}
-
-.km-stat-card.is-pink {
-  border-color: var(--km-pink-border);
-  background: var(--km-pink-soft);
 }
 
 .km-stat-card strong {

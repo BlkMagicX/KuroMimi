@@ -619,7 +619,8 @@ def _save_leaf(data, args):
     active = experiment_names(data)
     if exp not in active or exp not in all_experiments() or exp in _archive_names():
         raise ValueError("只能编辑当前主线中的未归档实验节点。")
-    record = _leaf_record(data, exp)
+    previous = _leaf_record(data, exp)
+    record = previous.copy()
     if "verdict" in args and args["verdict"] is not None:
         if args["verdict"] not in VERDICTS:
             raise ValueError("无效的实验裁决状态。")
@@ -659,7 +660,8 @@ def _save_leaf(data, args):
                 checked.append(norm)
         record["evidence"] = checked
     leaves = data.setdefault("leaves", {})
-    if "summary" not in args and record != _leaf_record(data, exp):
+    # Context selection and generated summaries must not reorder the tree.
+    if any(record[key] != previous[key] for key in ("verdict", "hypothesis", "evidence")):
         record["modified"] = time.time_ns() // 1000000
     leaves[exp] = record
     rev = _persist_index_only(data)
