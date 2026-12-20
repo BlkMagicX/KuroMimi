@@ -1,6 +1,7 @@
 """The typed command catalogue shared by the CLI, MCP and desktop component."""
 
 import json
+import os
 import re
 import shlex
 import subprocess
@@ -24,7 +25,12 @@ TYPES = {
         "enum": ["method", "model", "features", "data", "configs", "experiment", "output"],
     },
     "arguments": {"type": "array", "items": {"type": "string"}},
+    "evidence": {"type": "array", "items": {"type": "string"}},
+    "verdict": {"type": "string", "enum": ["active", "support", "refute", "anomaly", "pruned"]},
     "content": {"type": "string"},
+    "goal": {"type": "string"},
+    "summary": {"type": "string"},
+    "hypothesis": {"type": "string"},
 }
 for k in ("page", "start", "lines"):
     TYPES[k] = {"type": "integer", "minimum": 1}
@@ -51,7 +57,7 @@ tool(
     "",
     W + " experiment",
 )
-tool("mainline_read", "Read the current server edition, revision and Markdown as data for editing.", W+" id")
+tool("mainline_read", "Read the server Spine & Leaf skeleton (L0), edition Markdown documents (L1), and optional historical edition or experiment leaf metadata (L2) as data.", W+" id", "version experiment")
 tool("mainline_propose", "Stage one complete revised mainline.md, baseline.md or evolution.md for local Explore review. Only the user can confirm a server write.", W+" id revision path content", write=True)
 tool("list_servers", "Show local server profiles without identities.")
 for op in ("add", "update"):
@@ -112,6 +118,9 @@ tool(
     True,
 )
 tool("list_experiments", "List direct experiment folders and their local chat bindings.", W)
+tool("delete_subexperiment",
+     "On an explicit user request, delete one active subexperiment by exact direct child name of the top-level experiment. Includes matching output trees and local mirrors. Never targets an entire experiment or an individual file.",
+     W + " id experiment target", write=True, destructive=True)
 tool("remove_local_copy", "Exclude this experiment on this device and trash its local synced folder only.",
      W + " id experiment confirm", "", True, True)
 tool("restore_local_sync", "Include this experiment in future local pulls without starting a transfer.",
@@ -173,7 +182,7 @@ for op in ("enable_sync", "disable_sync", "preview_changes", "sync_outputs"):
 tool("get_palette", "Read the Cube palette including all color ramps.")
 tool(
     "plot_figure",
-    "Execute an existing remote plotting script with Cube helpers. Export only PDF unless requested.",
+    "Execute an existing remote plotting script with Cube helpers. Export only PNG at 600 DPI by default. Use PDF only on explicit request.",
     W + " path",
     "environment arguments",
     True,
@@ -373,9 +382,41 @@ def call(name, a, *, panel=False):
             base["pinned"] = a
         return base
     conn.select_server(a["server"], a.get("workspace") if name != "open_workspace" else "/")
+    live = None
+    thread = os.environ.get("KUROMIMI_CALL_THREAD",os.environ.get(
+        "ANTIGRAVITY_CONVERSATION_ID" if conn.CLIENT=="antigravity" else "CODEX_THREAD_ID"))
+    if thread and not panel:
+        from .bindings import managed_scope
+        bound = managed_scope(thread,a)
+        if bound:
+            if name == "mainline_read":
+                a = dict(a,ceiling=bound["ceiling"])
+            elif name in ("read_file","list_files","search_files"):
+                a = dict(a,**bound)
+            else:
+                live = remote("workspace_status",{})
+                if (live["id"] != bound["registration"] or live["mainlineVersion"] != bound["ceiling"]
+                        or bound["boundExperiment"] not in live["experiments"]):
+                    raise ValueError("实验已冻结或归属已变化，仅可读取绑定版本的资料。")
     if name in ("mainline_read", "mainline_propose"):
         from .publication import agent
         return agent(name,a)
+    if name == "delete_subexperiment":
+        # No caller-supplied lifecycle action. Top-level deletion stays panel-only.
+        target = a["target"]
+        if (not re.fullmatch(r"[\w][\w .-]*", a["experiment"])
+                or "/" in target or target.casefold() in ("fig","tab","report","raw")
+                or any(not part or part.startswith((".", "__", "~")) or part.endswith((" ", "."))
+                       or any(c in part for c in "\\:\r\n\0*?[]") for part in target.split("/"))):
+            raise ValueError("请指定顶层实验名和该实验下的准确子实验相对路径。")
+        scope = dict(a, action="delete_stage")
+        revision = remote("experiment_prepare", scope)["revision"]
+        if not revision:
+            raise ValueError("未找到对应子实验。")
+        local = sync.deletion_preview(conn.ROOT, scope)
+        return sync.delete_with_mirror(
+            conn.ROOT, scope, local,
+            lambda: remote("experiment_confirm", dict(scope, revision=revision)))
     if name in ("remove_local_copy", "restore_local_sync"):
         if a["confirm"] != a["experiment"]:
             raise ValueError("请重新确认本地实验名称")
@@ -467,7 +508,7 @@ def call(name, a, *, panel=False):
         if any(v.startswith("--root") for v in args):
             raise ValueError("Use the pinned root")
         return cli("layout", "extend", a["area"], *([a["name"]] if a.get("name") else []), *args)
-    status = remote("panel_start" if panel and name == "workspace_status" else "workspace_status", {})
+    status = live or remote("panel_start" if panel and name == "workspace_status" else "workspace_status", {})
     prefs = conn.ROOT / "config/environments.json"
     mapping = json.loads(prefs.read_text()) if prefs.exists() else {}
     key = conn.SERVER + ":" + status["workspace"]

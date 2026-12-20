@@ -7,11 +7,21 @@ import tarfile
 from . import server as conn
 
 
+def receipt_source():
+    # check_access has already verified this device for the selected workspace.
+    import inspect
+    from .publication import identity
+    from .watch_outputs import activity_receipt
+    return inspect.getsource(activity_receipt)+"\n_layout_actor="+repr(identity())+"\n"
+
+
 def run_companion(args):
     package = conn.PACKAGE
     python = shlex.quote(args.python)
     if args.action == "layout":
         payload = (package / "core/layout.py").read_bytes()
+        if args.arguments[:2]==["extend","experiment"]:
+            payload = receipt_source().encode()+payload
         command = "exec " + python + " - " + shlex.join(args.arguments)
     else:
         resources = {

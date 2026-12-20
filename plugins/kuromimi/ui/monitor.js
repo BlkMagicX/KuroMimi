@@ -315,12 +315,12 @@ function monitorPane(title,toggle,chooser=null){
   }}
 }
 
-function mountMonitor(scope){
+function mountMonitor(scope,deliberate=false){
   const status=node('small',null,'monitor-status');
   const stack=node('div',null,'monitor-stack'),split=node('div',null,'terminal-split');
   let selected=state.experiment||'',known='',revision=0,timer,disposed=false,busy=false,visible=false,online=true;
   let gpuTimer,gpuBusy=false,gpuRevision=0;
-  const chooser=select({},'',v=>{selectExperiment(v);selected=v;restart()},'会话');
+  const chooser=select({},'',v=>{selectExperiment(v);state.monitorTab=selected=v;deliberate=true;restart()},'会话');
   chooser.prepend(icon('terminal'));
   status.setAttribute('role','status');
   const panes=[monitorPane('计算资源',toggle),monitorPane('终端',toggle,chooser)];
@@ -432,7 +432,7 @@ function mountMonitor(scope){
       if(!active()||revision!==token)return;
       reveal();
       const names=data.experiments;
-      if(!selected){selected=data.experiment||'';selectExperiment(selected)}
+      if(!selected){state.monitorTab=selected=data.experiment||'';selectExperiment(selected)}
       mimi.frame(data.connected,data.experiment===selected&&data.running);
       updateChoices(names,selected);
       if(!names.length||!names.includes(selected)){
@@ -441,6 +441,7 @@ function mountMonitor(scope){
       if(!data.connected){
         panes[1].render(null,'终端连接暂时中断，正在重连。');delay=3000;return
       }
+      if(deliberate){deliberate=false;void participation.visit('e:'+selected)}
       if(!data.selected){
         panes[1].render(null,'此实验暂无同名 tmux 会话。');return
       }

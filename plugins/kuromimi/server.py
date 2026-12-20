@@ -13,8 +13,9 @@ import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from threading import Lock
 from pathlib import Path
+from copy import deepcopy
 
-from core import api, chats, reader, organize, publication
+from core import api, chats, reader, organize, publication, sync
 from core.api import TOOLS
 from core import occam, updates, panels
 AGY = occam.AGY
@@ -34,7 +35,7 @@ api.tool("panel_start", "Load one consistent workspace and experiment snapshot."
 api.tool("chat_project", "Initialize the registered workspace's local Codex project.", "server workspace", write=True)
 api.tool("chat_list", "Refresh visible chats from the local Codex client.", "server workspace")
 FIELDS = "server workspace experiment note"
-api.tool("chat_prepare", "Prepare one user-selected experiment chat action.", FIELDS+" action", "environment binding target")
+api.tool("chat_prepare", "Prepare one user-selected experiment chat action.", FIELDS+" action", "environment binding target hypothesis")
 api.tool("chat_confirm", "Confirm the exact dialog previously displayed.", FIELDS+" ticket confirm", "surface" if AGY else "", True, True)
 api.tool("chat_open", "Open an existing KuroMimi chat by its local binding.", FIELDS+" binding", "surface" if AGY else "", True)
 api.tool("chat_cite", "Attach one selected result to a read-only theory thread.", FIELDS+" binding path", "images", True)
@@ -52,7 +53,7 @@ operations = {}
 EXPLORE = set(publication.OPS)
 for op,(fields,optional) in publication.OPS.items():
     api.tool(op,"Manage the linear research history from the KuroMimi panel.", AREA+" "+fields, optional,
-             op in ("explore_device","explore_prepare","explore_confirm"))
+             op in ("explore_device","explore_prepare","explore_confirm","explore_leaf_save","explore_goal_save","explore_summarize"))
 READER = {"published_files", "published_read", "native_preview", "conclusion_read", "conclusion_save"}
 api.tool("conclusion_read", "Read the selected experiment's Markdown conclusion.", AREA+" experiment", "version")
 api.tool("conclusion_save", "Save a user-entered experiment conclusion.", AREA+" experiment revision content", "", True)
@@ -76,15 +77,25 @@ def experiment_action(name, args):
             organize.validate_target(args.get("target",""))
         revision = api.remote(name, args)["revision"]
         token = secrets.token_urlsafe(24)
-        operations[token] = (time.monotonic()+120, dict(args), profile, revision)
+        deleting = args["action"] in ("delete", "delete_stage")
+        local = sync.deletion_preview(chats.conn.ROOT, args) if deleting else None
+        operations[token] = (time.monotonic()+120, dict(args), profile, revision, local)
+        if deleting:
+            return dict(ticket=token, paths=[row[0] for row in revision])
         return dict(ticket=token)
     scope = dict(args)
     token, confirm = scope.pop("ticket"), scope.pop("confirm")
     record = operations.pop(token, None)
-    if not record or record[1] != scope or record[2] != profile or confirm != scope["experiment"]:
+    expected = scope["experiment"]
+    if scope["action"] == "delete_stage":
+        expected += "/" + scope.get("target","")
+    if (not record or record[0] <= time.monotonic() or record[1] != scope
+            or record[2] != profile or confirm != expected):
         raise ValueError("确认已过期或不匹配，请重新操作。")
     def apply():
         return api.remote(name, dict(scope, revision=record[3]))
+    if scope["action"] in ("delete", "delete_stage"):
+        return sync.delete_with_mirror(chats.conn.ROOT, scope, record[4], apply)
     if scope["action"]=="rename":
         return organize.rename_experiment(scope,apply)
     return apply()
@@ -146,6 +157,10 @@ def chat_action(name, args):
         action = args["action"]
         extra = "environment" if action in ("new", "add") else "binding"
         expected=set(scope) | {"action",extra}
+        if action == "new" and "hypothesis" in args:
+            if len(args["hypothesis"]) > 500 or "\0" in args["hypothesis"]:
+                raise ValueError("实验假设不能超过 500 个字符。")
+            expected.add("hypothesis")
         if action=="rename":
             expected.add("target")
             chats.title(args["experiment"],args.get("target",""))
@@ -168,7 +183,18 @@ def chat_action(name, args):
 
 BASE = Path(__file__).resolve().parent
 VERSION = json.loads((BASE / "plugin.json").read_text())["version"]
-URI = "ui://kuromimi/workspace-" + VERSION + ".html"
+
+def _ui_stamp():
+    ui = BASE / "ui"
+    return max(
+        (p.stat().st_mtime_ns for p in ui.iterdir() if p.is_file()),
+        default=0,
+    )
+
+
+# A desktop can cache the panel across reinstalls of the same plugin version.
+UI_PREFIX = "ui://kuromimi/workspace-" + VERSION
+URI = f"{UI_PREFIX}-{_ui_stamp()}.html"
 RESOURCE = {"name": "KuroMimi workspace", "uri": URI, "mimeType": "text/html;profile=mcp-app"}
 APP = {
     "kuromimi",
@@ -202,13 +228,16 @@ api.tool("update_prepare", "Check the exact release before displaying a confirma
 api.tool("update_confirm", "Install a release after panel confirmation.", "ticket confirm", "", True, True)
 api.tool("update_status", "Read the current local installation state.", "")
 api.tool("team_panel", "Manage workspace invitations inside the panel.", "action", "server workspace content", True)
+api.tool("activity_panel", "Read collaboration badges or record an explicit visit.", "server workspace", "visit", True)
 api.tool("panel_session", "Coordinate the active local panel.", "action panelSession")
-PANEL = set(occam.OPS) | updates.OPS | {"team_panel","panel_session"}
+PANEL = set(occam.OPS) | updates.OPS | {"team_panel","panel_session","activity_panel"}
 if AGY:
     APP.add("app_copy_clipboard")
 APP.update(CHAT | LIFECYCLE | READER | EXPLORE | PANEL)
+MODULES = {"kuromimi": ("Explore", "探索"), "kuromimi_monitor": ("Monitor", "监控"), "kuromimi_sync": ("Sync", "同步")}
 for name, entry in TOOLS.items():
     if name in APP:
+        entry["inputSchema"]["properties"]["panelModule"]={"type":"string","enum":[item[0] for item in MODULES.values()]}
         entry["inputSchema"]["properties"]["panelSession"]={"type":"string","pattern":"^[a-f0-9]{32}$"}
         entry["_meta"] = {"ui": {"visibility": ["model", "app"]}, "openai/widgetAccessible": True}
 for name in ("monitor_frame", "remove_local_copy", "restore_local_sync", *CHAT, *LIFECYCLE, *READER, *EXPLORE, *PANEL):
@@ -245,6 +274,25 @@ else:
     TOOLS["kuromimi"]["_meta"]["openai/outputTemplate"] = URI
 
 
+# Distinct resource URIs let the desktop keep a tab per module.
+RESOURCES = {}
+for name, (module, label) in MODULES.items():
+    entry = deepcopy(TOOLS["kuromimi"])
+    uri = URI if module == "Explore" else URI[:-5] + "-" + module.lower() + ".html"
+    title = "KuroMimi · " + label
+    entry.update(name=name, title=title, description=f"Open the KuroMimi {module} tab for the saved or pinned workspace.")
+    meta = entry["_meta"]
+    meta["ui"]["resourceUri"] = uri
+    if AGY:
+        for shortcut in meta["com.google.antigravity/ui"]["entrypoints"]:
+            shortcut["title"] = title
+    else:
+        meta["openai/outputTemplate"] = uri
+    RESOURCES[module] = dict(RESOURCE, uri=uri, name=title)
+    TOOLS[name] = entry
+    APP.add(name)
+
+
 def _escape_script_tag(js_source: str) -> str:
     return re.sub(r"</script", r"<\/script", js_source, flags=re.IGNORECASE)
 
@@ -273,7 +321,7 @@ def _unwrap_ext_apps_esm(js_source: str) -> str:
 
 
 @lru_cache(maxsize=1)
-def html():
+def _html_cached(_stamp):
     """One offline resource. Only parse the requested renderer in the webview."""
     ui = BASE / "ui"
     bundles = {}
@@ -295,47 +343,57 @@ def html():
         template = template.replace("/*HOST*/",_escape_script_tag((ui/"host.js").read_text(encoding="utf-8")),1)
         template = template.replace("/*HOST_STYLE*/",(ui/"host.css").read_text(encoding="utf-8"),1)
     template = template.replace("<!--MASCOT-->", (BASE/"assets/kuromimi.svg").read_text(encoding="utf-8"))
-    for name in ("status", "monitor", "chats", "explore", "reader", "occam", "updates", "invites", "panel"):
-        template = template.replace("/*" + name.upper() + "*/", (ui / (name + ".js")).read_text(encoding="utf-8"))
-    styles = [ui / (name + ".css") for name in ("panel", "reader", "explore")]
+    for name in ("status", "monitor", "chats", "explore", "reader", "occam", "updates", "invites", "activity", "workbench", "panel"):
+        template = template.replace("/*" + name.upper() + "*/", _escape_script_tag((ui / (name + ".js")).read_text(encoding="utf-8")), 1)
+    styles = [ui / (name + ".css") for name in ("panel", "reader", "explore", "workbench")]
     return (template.replace("/*STYLE*/", "".join(p.read_text(encoding="utf-8") for p in styles))
             .replace("/*MARKED*/", (ui / "vendor/marked/marked.umd.js").read_text(encoding="utf-8").split("//# sourceMappingURL=")[0])
             .replace("__KUROMIMI_VERSION__", VERSION)
             .replace("/*BUNDLES*/null", json.dumps(bundles)))
 
 
+def html():
+    return _html_cached(_ui_stamp())
+
+
 def invoke(params):
     name = params["name"]
     args = dict(params.get("arguments") or {})
+    module = args.pop("panelModule", "Explore")
+    if name in MODULES:
+        name = "kuromimi"
     if name == "panel_session":
         api.validate(name,args)
         if args["action"] not in ("claim","renew","take","release"):
             raise ValueError("Invalid panel operation")
-        active=panels.lease(args["action"],args["panelSession"])
+        active=panels.lease(args["action"],args["panelSession"],module=module)
         from core.invitations import inbox
         mail=inbox() if active else {}
         if args["action"]=="release":
             panels.lease("release",args["panelSession"],shared=True)
         elif mail.get("pending") and not panels.lease("claim",args["panelSession"],shared=True):
             mail["pending"]=[]
-        return dict(structuredContent=dict(active=active,inbox=mail),content=[])
+        from core import activity
+        changed=activity.heartbeat() if active else False
+        return dict(structuredContent=dict(active=active,inbox=mail,activityChanged=changed),content=[])
     token = args.pop("panelSession",None)
-    if token is not None and (name not in APP or not panels.lease("check",token)):
+    if token is not None and (name not in APP or not panels.lease("check",token,module=module)):
         return dict(isError=True,structuredContent={"inactive":True},content=[dict(type="text",text="此面板已暂停。")])
     with panels.exclusive(name,args) as ready:
         if not ready:
             return dict(isError=True,structuredContent={"busy":True},content=[dict(type="text",text="已有相同操作正在进行。")])
-        return _invoke(dict(params,arguments=args))
+        return _invoke(dict(params,name=name,arguments=args))
 
 
 def _invoke(params):
     name = params["name"]
     meta=params.get("_meta") or {}
     tid=next((meta[k] for k in ("codex/threadId","openai/threadId","threadId","thread_id","codex_thread_id") if isinstance(meta.get(k),str)),None)
+    tid = tid or os.environ.get("CODEX_THREAD_ID")
     if AGY:
         tid = next((meta[k] for k in ("conversationId","antigravity/conversationId","com.google.antigravity/conversationId")
                     if isinstance(meta.get(k),str)),os.environ.get("ANTIGRAVITY_CONVERSATION_ID"))
-    if name not in (CHAT | EXPLORE | (READER - {"conclusion_save"}) | {"kuromimi"}) and chats.bound_theory(tid):
+    if name not in (CHAT | (EXPLORE - {"explore_leaf_save", "explore_goal_save", "explore_summarize", "explore_fill"}) | (READER - {"conclusion_save"}) | {"kuromimi", "activity_panel"}) and chats.bound_theory(tid):
         raise ValueError("主线对话只读，请在实验栏执行。")
     if name not in TOOLS:
         raise ValueError("Unknown tool")
@@ -345,7 +403,12 @@ def _invoke(params):
         return dict(isError=not res.get("ok"), structuredContent=res, content=[])
     if name in PANEL:
         try:
-            if name=="team_panel":
+            if name=="activity_panel":
+                from core import activity
+                args=params.get("arguments") or {}
+                api.validate(name,args)
+                out=activity.handle(args)
+            elif name=="team_panel":
                 from core import invitations
                 args=params.get("arguments") or {}
                 api.validate(name,args)
@@ -364,6 +427,17 @@ def _invoke(params):
             return dict(structuredContent=out,content=[])
         except Exception as exc:
             return dict(isError=True,content=[dict(type="text",text=str(exc)[:400])])
+    if name in ("explore_summarize","explore_fill"):
+        # Isolate host inference from the mutable SSH selection and the foreground queue.
+        args=params.get("arguments") or {}
+        api.validate(name,args)
+        proc=subprocess.run([sys.executable,"-B","-X","utf8","-c",
+            "import json,sys,server; from core import publication; print(json.dumps(publication.handle(sys.argv[1],json.load(sys.stdin))))",name],
+            cwd=BASE, input=json.dumps(args).encode(), capture_output=True,timeout=210)
+        if proc.returncode:
+            msg="无法生成草稿，请核对主线、材料长度和本机 Agent 状态。" if name=="explore_fill" else "摘要未更新，请重试。"
+            return dict(isError=True,content=[dict(type="text",text=msg)])
+        return dict(structuredContent=json.loads(proc.stdout),content=[])
     if name in CHAT | LIFECYCLE | READER | EXPLORE:
         try:
             # Reload changed profiles without restarting the desktop process.
@@ -377,6 +451,7 @@ def _invoke(params):
             return dict(isError=True, content=[dict(type="text", text=str(exc)[:400])])
     p = subprocess.run(
         [sys.executable, "-B", "-X", "utf8", str(BASE / "cli.py"), "tool", name, "-"],
+        env=dict(os.environ,KUROMIMI_CALL_THREAD=tid or ""),
         input=json.dumps(params.get("arguments") or {}).encode(),
         capture_output=True,
         timeout=360,
@@ -416,7 +491,7 @@ def dispatch(method, params):
             protocolVersion=version or "2025-03-26",
             capabilities={"tools": {}, "resources": {}},
             serverInfo={"name": "kuromimi", "title": "KuroMimi", "version": VERSION},
-            instructions="Use the kuromimi tool for the desktop panel. Pin server and canonical workspace on subsequent calls. Never use a shell command to change core/mainline.md. Only the user in the KuroMimi panel manages KuroMimi chat titles, notes, creation and deletion. Never alter them via other tools. Experiment archive, restore and permanent deletion require explicit user confirmation in the panel. Never perform them via shell or generic tools.",
+            instructions="Use the kuromimi tool for the desktop panel. Pin server and canonical workspace on subsequent calls. Never use a shell command to change core/mainline.md. Only the user in the KuroMimi panel manages KuroMimi chat titles, notes, creation and deletion. Never alter them via other tools. Only whole top-level experiment deletion, archiving and restoration require the panel. Within active experiments, authorized users may request deletion of subexperiments and files via shell without panel confirmation. Prefer delete_subexperiment for a whole direct child to clean its code, outputs and matching local copies. Never remove a top-level experiment via shell or by emptying it.",
         )
     if method == "ping":
         return {}
@@ -425,17 +500,23 @@ def dispatch(method, params):
     if method == "tools/call":
         return invoke(params)
     if method == "resources/list":
-        return {"resources": [RESOURCE]}
+        return {"resources": list(RESOURCES.values())}
     if method == "resources/templates/list":
         return {"resourceTemplates": []}
     if method == "resources/read":
-        if params["uri"] != URI:
+        # Existing chats may still reference a previous panel revision.
+        uri = params["uri"]
+        match = re.fullmatch(re.escape(UI_PREFIX) + r"(?:-[0-9]+)?(?:-(monitor|sync))?\.html", uri)
+        if not match:
             raise ValueError("Unknown resource")
+        module = (match.group(1) or "explore").capitalize()
+        panel = html().replace('data-module="Explore"', f'data-module="{module}"', 1)
         return dict(
             contents=[
                 dict(
-                    RESOURCE,
-                    text=html(),
+                    RESOURCES[module],
+                    uri=uri,
+                    text=panel,
                     _meta={
                         "ui": {
                             "prefersBorder": False,
@@ -488,7 +569,7 @@ def main():
                 monitor.submit(respond, msg)
             elif name == "chat_project":
                 projects.submit(respond, msg)
-            elif name in PANEL or name in ("audit_layout", "diagnose_server"):
+            elif name in PANEL or name in ("audit_layout", "diagnose_server", "explore_summarize", "explore_fill"):
                 checks.submit(respond, msg)
             else:
                 foreground.submit(respond,msg)

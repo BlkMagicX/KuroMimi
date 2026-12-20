@@ -75,8 +75,11 @@ def common_files():
         "ui/occam.js",
         "ui/monitor.js",
         "ui/chats.js",
+        "ui/activity.js",
         "ui/explore.js",
         "ui/explore.css",
+        "ui/workbench.js",
+        "ui/workbench.css",
         "ui/vendor/katex/katex.min.js",
         "ui/vendor/katex/katex.min.css",
         "ui/vendor/katex/LICENSE",
@@ -90,6 +93,7 @@ def common_files():
         "ui/vendor/xterm/xterm.js",
         "ui/vendor/xterm/xterm.css",
         "ui/vendor/xterm/LICENSE",
+        "ui/vendor/preact/LICENSE",
     ]:
         yield plug / n
     for n in [
@@ -105,6 +109,7 @@ def common_files():
         "transport",
         "updates",
         "invitations",
+        "activity",
         "panels",
         "watch_outputs",
         "remote",

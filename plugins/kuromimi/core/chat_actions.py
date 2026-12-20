@@ -50,8 +50,8 @@ def _retitle(db, rpc, row, exp, note, undo):
             # Archived threads keep their historical binding until restored in Codex.
             return
         raise
-    before=chats.instructions((*keys,old,previous),old_title,row["environment"],legacy)
-    if marker.read_text(encoding="utf-8")!=before or thread.get("name")!=old_title:
+    disk_before=marker.read_text(encoding="utf-8")
+    if not chats.valid_marker(disk_before,(*keys,old,previous),old_title,row["environment"],legacy) or thread.get("name")!=old_title:
         raise ValueError("请先核对已有对话的名称与绑定。")
     if thread.get("status",{}).get("type") not in ("idle","notLoaded"):
         raise ValueError("对话仍在运行，稍后再试。")
@@ -65,7 +65,7 @@ def _retitle(db, rpc, row, exp, note, undo):
         raise ValueError("Codex 未确认新名称，请稍后重试。")
     after=chats.instructions((*keys,exp,note),new_title,row["environment"],legacy and old!=exp)
     _write(marker,after)
-    undo.append((_write,(marker,before)))
+    undo.append((_write,(marker,disk_before)))
     db.execute("DELETE FROM original_titles WHERE binding=?", (row["binding"],))
     db.execute("UPDATE chats SET experiment=?,version=? WHERE binding=?",
                (exp,row["version"] if old!=exp else "note:"+note,row["binding"]))

@@ -16,6 +16,10 @@ from urllib.parse import quote, urlencode
 from . import server as conn
 
 
+class StaleSubject(ValueError):
+    pass
+
+
 def endpoint(server, workspace):
     path = conn.ROOT / "config" / ("sync-" + server + ".json")
     if not path.exists():
@@ -85,6 +89,8 @@ class Client:
                 continue
             if response.status != 200:
                 client.close()
+                if op=="activity" and response.status==410:
+                    raise StaleSubject("已删除的项目")
                 if op=="invite":
                     raise ValueError("邀请无效、已过期或次数已用完。" if response.status==409 else "设备无权执行此操作，请核对授权。")
                 raise ValueError({401:"设备授权已失效。",403:"请向工作区管理员申请同步权限。",
@@ -166,18 +172,20 @@ class Client:
         with ThreadPoolExecutor(max_workers=min(4,len(groups))) as pool:
             list(pool.map(fetch,groups))
 
-    def changes(self, since):
+    def changes(self, since, *, activity=False):
         # Hold the stream on its own connection, never a worker's download socket.
         token = self.login()
         client = self.connection()
         try:
-            client.request("GET",self.base+"events?"+urlencode(dict(since=since)),
+            client.request("GET",self.base+"events?"+urlencode(dict(since=since,channel="activity" if activity else "files")),
                            headers={"Authorization":"Bearer "+token})
             with client.getresponse() as response:
                 if response.status != 200:
                     self.until = 0
                     raise ConnectionError("事件流中断。")
                 for line in response:
+                    if activity and line.startswith(b":"):
+                        yield None
                     if line.startswith(b"data: "):
                         yield line[6:].strip().decode("ascii")
         finally:
@@ -188,23 +196,20 @@ class Client:
         delay = 1
         while True:
             try:
-                first = self.inventory(experiment=args.experiment,module=args.module)
                 if args.enable:
+                    self.inventory(experiment=args.experiment,module=args.module)
                     sync.check_identity(root,server,workspace,self.key)
                     sync.schedule(root,server,workspace,False)
                     return 0
-                def apply(packet):
-                    args.partial = packet["partial"]
-                    args.removed = packet["removed"]
-                    sync.transfer(args,root,server,workspace,self.key,self,None,packet["units"])
-                    return packet["rev"]
-                revision = apply(first)
+                def apply(since=None):
+                    return sync.transfer(args,root,server,workspace,self.key,self,None,since=since)
+                revision = apply()
                 if not args.watch:
                     return 0
                 delay = 1
                 for event in self.changes(revision):
                     if event != revision:
-                        revision = apply(self.inventory(since=revision))
+                        revision = apply(revision)
                 self.until = 0
             except (OSError, http.client.HTTPException, ValueError) as exc:
                 if not args.watch:
@@ -232,7 +237,12 @@ def dispatch(action,args):
                 raise ValueError("文档超过预览上限。")
             data = response.read()
     elif action=="review_text":
-        meta = client.inventory(**args)["units"][args["experiment"]+"/"+args["module"]][name]
+        units = client.inventory(experiment=args["experiment"])["units"]
+        meta = (units.get(args["experiment"]) or {}).get(name)
+        if meta is None and args.get("module"):
+            meta = (units.get(args["experiment"]+"/"+args["module"]) or {}).get(name)
+        if meta is None:
+            raise ValueError("文件已变更，请刷新同步列表。")
         return dict(id=client.key,text=client.read(name,meta,limit=1<<20).decode())
     else:
         if name.split("/")[0]!=args["experiment"]:

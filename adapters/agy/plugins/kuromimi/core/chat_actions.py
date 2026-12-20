@@ -35,8 +35,8 @@ def _retitle(db, rpc, row, exp, note, undo):
     marker = folder / "AGENTS.md"
     if not re.fullmatch("[a-f0-9]{32}", row["binding"]) or marker.resolve() != marker:
         raise ValueError("本地对话目录异常。")
-    before = chats.instructions((*keys, old, previous), old_title, row["environment"], legacy)
-    if marker.read_text(encoding="utf-8") != before:
+    disk_before = marker.read_text(encoding="utf-8")
+    if not chats.valid_marker(disk_before, (*keys, old, previous), old_title, row["environment"], legacy):
         raise ValueError("请先核对已有对话的名称与绑定。")
 
     tid = row["thread"]
@@ -63,7 +63,7 @@ def _retitle(db, rpc, row, exp, note, undo):
 
     after = chats.instructions((*keys, exp, note), new_title, row["environment"], legacy and old != exp)
     _write(marker, after)
-    undo.append((_write, (marker, before)))
+    undo.append((_write, (marker, disk_before)))
     db.execute(
         "UPDATE chats SET experiment=?,version=? WHERE binding=?",
         (exp, row["version"] if old != exp else "note:" + note, row["binding"]),

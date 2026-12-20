@@ -498,7 +498,7 @@ def save_figure(
     fig: mpl.figure.Figure,
     output_stem: str | Path,
     *,
-    formats: Sequence[str] = ("pdf",),
+    formats: Sequence[str] = ("png",),
     dpi: int = 600,
     pad_inches: float = 0.045,
     palette_maps: Sequence[str] = (),

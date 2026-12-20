@@ -29,3 +29,4 @@ __pycache__/
 /conversations/
 /config/
 /workspaces/
+node_modules/

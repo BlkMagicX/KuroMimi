@@ -18,8 +18,9 @@ MODULES = ("fig", "tab", "report")
 EXTENSIONS = {
     "fig": {".pdf", ".png", ".svg", ".jpg", ".jpeg", ".eps", ".tif", ".tiff", ".webp"},
     "tab": {".csv", ".json", ".jsonl"},
-    "report": {".json", ".jsonl", ".md", ".pdf", ".html", ".htm", ".txt", ".docx", ".tex", ".rst", ".ipynb"},
+    "report": {".json", ".jsonl", ".md", ".markdown", ".pdf", ".html", ".htm", ".txt", ".docx", ".tex", ".rst", ".ipynb"},
 }
+ALL_EXTENSIONS = set().union(*EXTENSIONS.values())
 
 
 def configure(parser):
@@ -299,12 +300,99 @@ def change_local_copy(root, server, workspace, key, name, remove):
         return dict(excluded=updated, trashed=exists)
 
 
-def transfer(args, root, server, workspace, key, ssh, host, units):
-    if not units and args.experiment:
-        raise ValueError("No matching published modules. Check the experiment and run layout audit.")
+def _mirror_targets(root, scope):
+    """Resolve only the confirmed experiment, never the project or a chat directory."""
+    server, ws, key, name = (scope[k] for k in ("server", "workspace", "id", "experiment"))
+    action = scope["action"]
+    if action not in ("delete", "delete_stage") or ("target" in scope) != (action == "delete_stage"):
+        raise ValueError("删除范围不明确。")
+    parts = scope["target"].split("/") if action == "delete_stage" else []
+    if parts and (len(parts) != 1 or parts[0].casefold() in ("raw", *MODULES)):
+        raise ValueError("请指定一级子实验名。")
+    for part in (name, *parts):
+        if not part or part.startswith(".") or any(c in part for c in "/\\:\0\r\n"):
+            raise ValueError("无效的实验路径。")
+        if sys.platform == "win32":
+            windows.validate_part(part)
+    source, identity = check_identity(root, server, ws, key)
+    excluded = exclusions(root, server, ws, key)
+    cache = source.with_suffix(".files.json")
+    if cache.is_symlink() or (cache.exists() and not cache.is_file()):
+        raise ValueError("同步索引异常，请先核对。")
+    base = workspace_dir(root, server, key)
+    if parts:
+        prefixes = [(name, *parts)]
+        if parts[0] not in MODULES:
+            prefixes.extend((name, module, *parts) for module in MODULES)
+    else:
+        prefixes = [(name,)]
+    targets = {}
+    for prefix in prefixes:
+        path = base
+        for part in ("outputs", *prefix):
+            path /= part
+            if path.is_symlink() or path.resolve() != path or path.is_mount():
+                raise ValueError("本地同步目录含链接或挂载点，已停止删除。")
+            if not path.exists():
+                break
+            if not path.is_dir() or not any(unicodedata.normalize("NFC", n) == unicodedata.normalize("NFC", part)
+                                           for n in os.listdir(path.parent)):
+                raise ValueError("本地目录与实验路径不一致，已停止删除。")
+        else:
+            if not source.is_file():
+                raise ValueError("无法核实本地同步目录的归属，已停止删除。")
+            st = path.stat()
+            targets[path] = (st.st_dev, st.st_ino, st.st_mtime_ns)
+    return targets, source, identity, excluded, tuple("/".join(p)+"/" for p in prefixes)
+
+
+def deletion_preview(root, scope):
+    with transfer_lock(root):
+        return _mirror_targets(root, scope)[0]
+
+
+def delete_with_mirror(root, scope, expected, commit):
+    """Share the pull lock across both hosts. Only a verified server success permits local cleanup."""
+    with transfer_lock(root):
+        targets, source, identity, excluded, prefixes = _mirror_targets(root, scope)
+        if targets != expected:
+            raise ValueError("本地同步目录已变化，请重新确认。")
+        cache = source.with_suffix(".files.json")
+        before = json.loads(cache.read_text()) if cache.exists() else {}
+        after = {k:v for k,v in before.items() if not k.startswith(prefixes)}
+        result = commit()
+        if any(result.get(k) != scope.get(k) for k in ("action", "experiment", "target")):
+            raise ValueError("服务器未确认删除范围，本地副本已保留。")
+        try:
+            if _mirror_targets(root, scope)[0] != targets:
+                raise ValueError("同步目录已变化")
+            for path in targets:
+                (windows.recycle if sys.platform == "win32" else mac_trash)(path)
+                if path.exists() or path.is_symlink():
+                    raise OSError("本地副本仍存在")
+            if before != after:
+                save(cache, after)
+            if scope["action"] == "delete" and scope["experiment"] in excluded:
+                excluded = [n for n in excluded if n != scope["experiment"]]
+                save(source.with_suffix(".excluded.json"), dict(scope=identity, names=excluded))
+        except Exception:
+            # The server operation cannot be retried as though it had failed.
+            return dict(result, localWarning="服务器已删除，但本地清理未完成。请检查同步目录和文件占用。")
+        return dict(result, excluded=excluded, trashed=bool(targets))
+
+
+def transfer(args, root, server, workspace, key, ssh, host, units=None, *, since=None):
     dest = workspace_dir(root, server, key) / "outputs"
     with transfer_lock(root):
+        # Do not queue an old index behind a confirmed deletion and recreate its folders.
+        if host is None and units is None:
+            packet = ssh.inventory(experiment=args.experiment, module=args.module, since=since)
+            args.partial, args.removed = packet["partial"], packet["removed"]
+            units, since = packet["units"], packet["rev"]
+        if not units and args.experiment:
+            raise ValueError("No matching published modules. Check the experiment and run layout audit.")
         update(args, root, server, workspace, key, ssh, host, units, dest)
+        return since
 
 
 def plan(args, root, server, workspace, key, units, dest):
@@ -317,7 +405,11 @@ def plan(args, root, server, workspace, key, units, dest):
     current = {} if not args.experiment else dict(previous)
     if getattr(args, "partial", False):
         touched = set(units).union(args.removed)
-        current = {k:v for k,v in previous.items() if "/".join(k.split("/",2)[:2]) not in touched}
+        current = {
+            k: v
+            for k, v in previous.items()
+            if k.split("/", 1)[0] not in touched and "/".join(k.split("/", 2)[:2]) not in touched
+        }
 
     def safe_dir(p):
         if sys.platform == "win32" and (p.resolve() != p or not p.is_relative_to(dest)):
@@ -334,15 +426,16 @@ def plan(args, root, server, workspace, key, units, dest):
     seen = set()
     for unit, entries in units.items():
         parts = PurePosixPath(unit).parts
+        legacy_mod = len(parts) == 2 and parts[1] in MODULES
         if (
-            len(parts) != 2
+            len(parts) not in (1, 2)
+            or (len(parts) == 2 and not legacy_mod)
             or parts[0].startswith(".")
             or parts[0] == "/"
-            or parts[1] not in MODULES
             or (args.experiment and parts[0] != args.experiment)
-            or (args.module and parts[1] != args.module)
+            or (legacy_mod and args.module and parts[1] != args.module)
         ):
-            raise ValueError("Unexpected experiment module")
+            raise ValueError("Unexpected experiment unit")
         if local_name(parts[0]) in excluded:
             continue
         if sys.platform == "win32":
@@ -351,14 +444,19 @@ def plan(args, root, server, workspace, key, units, dest):
         folder = dest.joinpath(*parts)
         safe_dir(folder)
         folders.append(folder)
+        allowed = EXTENSIONS[args.module] if args.module else (EXTENSIONS[parts[1]] if legacy_mod else ALL_EXTENSIONS)
+        min_len = 3 if legacy_mod else 2
         for item, meta in entries.items():
             rel = PurePosixPath(item)
             if (
-                len(rel.parts) < 3
-                or rel.parts[:2] != parts
-                or any(p.startswith(".") or p.casefold() == "raw" for p in rel.parts[2:])
-                or rel.suffix.lower() not in EXTENSIONS[parts[1]]
-                or rel.name.lower().endswith((".tmp.csv", ".partial.csv"))
+                len(rel.parts) < min_len
+                or rel.parts[: len(parts)] != parts
+                or any(
+                    p.startswith((".", "~")) or p.casefold() in ("raw", "__pycache__")
+                    for p in rel.parts[len(parts) :]
+                )
+                or rel.suffix.lower() not in allowed
+                or rel.name.lower().endswith((".tmp.csv", ".partial.csv", ".tmp", ".partial"))
             ):
                 skipped += 1
                 continue

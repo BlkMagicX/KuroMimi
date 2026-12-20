@@ -1,5 +1,6 @@
 "use strict";
 const agy = typeof AgyHost !== "undefined";
+const panelModule=document.documentElement.dataset.module;
 const clientName = agy?"Antigravity":"Codex";
 const $=id=>document.getElementById(id), content=$('content'), pending=new Map();
 // These are bundled libraries from the signed-in local installation only.
@@ -43,7 +44,7 @@ function previewAssets(ext,text=''){
 }
 let liveMonitor;
 function leaveMonitor(){liveMonitor?.dispose();liveMonitor=null}
-let seq=0, profiles={}, pin={}, state={}, locked=false, nativeFiles=false;
+let seq=0, profiles={}, pin={}, state={}, locked=false;
 // Accept only host-provided presentation tokens used by this panel.
 const tokens = [
   '--color-background-primary','--color-background-secondary','--color-background-tertiary',
@@ -126,7 +127,7 @@ if(!agy)window.addEventListener('message',e=>{
   if(!m.method&&pending.has(m.id)){pending.get(m.id)(m);pending.delete(m.id)}
   if(m.method==='ui/notifications/host-context-changed'){applyAppearance(m.params);liveMonitor?.appearance()}
   if(m.method==='ui/notifications/tool-result'&&m.params.structuredContent?.servers)panelOwner.start(m.params.structuredContent);
-  if(m.method==='ui/resource-teardown'){panelOwner.stop();leaveMonitor();closeReader();closeMenu();parent.postMessage({jsonrpc:'2.0',id:m.id,result:{}},'*')}
+  if(m.method==='ui/resource-teardown'){panelOwner.stop();leaveMonitor();closeReader();closePreview();closeMenu();parent.postMessage({jsonrpc:'2.0',id:m.id,result:{}},'*')}
 });
 const info=(text,error=false)=>{ $('notice').className=error?'error':'';$('notice').textContent=text };
 async function guard(fn){
@@ -320,8 +321,8 @@ function choices(items){return Object.fromEntries(items.map(v=>[v,v]))}
 // map, including when two profiles use the same absolute workspace path.
 let pageEpoch=0;
 const invalidates=new Set(['conclusion_save','chat_confirm','panel_pin','experiment_confirm','explore_confirm',
-  'create_experiment','register_workspace','unregister_workspace','remove_local_copy',
-  'restore_local_sync','sync_outputs','enable_sync','disable_sync','update_server']);
+  'explore_leaf_save','explore_goal_save','explore_summarize','create_experiment','register_workspace','unregister_workspace',
+  'remove_local_copy','restore_local_sync','sync_outputs','enable_sync','disable_sync','update_server']);
 function invalidatePages(){
   pageEpoch++;
   state.pages?.clear()
@@ -367,7 +368,13 @@ function call(name,args={},scoped=true){
 }
 async function requestTool(name,args,scoped){
   if(invalidates.has(name))invalidatePages();
-  const result=await panelOwner.request(name,scoped?{...pin,...args}:args);
+  const params=scoped?{...pin,...args}:args;
+  let result=await panelOwner.request(name,params);
+  // Concurrent tabs can briefly share a startup lock. Retry only read-only startup.
+  for(let retry=0;name==='panel_start'&&result.structuredContent?.busy&&retry<6;retry++){
+    await new Promise(resolve=>setTimeout(resolve,150*(retry+1)));
+    result=await panelOwner.request(name,params)
+  }
   if(result.isError){
     const detail=(result.content?.[0]?.text||'操作失败').replace(/^kuromimi: /,'');
     const known={'an archived experiment reserves this name':'同名实验已归档，请先从归档列表恢复。','Invalid host':'主机地址无效','Invalid or missing user':'请填写正确的用户名','Invalid or missing linux_user':'请填写 Linux 用户名','Invalid or missing distribution':'请填写 WSL 发行版','Invalid port':'SSH 端口无效','Select a registered workspace':'请选择已注册的工作区','Select an available environment':'请选择可用环境','Invalid server name':'服务器名称无效','Choose an existing key path':'请选择已有的本地密钥文件','Unknown server':'找不到服务器'};
@@ -375,40 +382,38 @@ async function requestTool(name,args,scoped){
   }
   return result.structuredContent||JSON.parse(result.content[0].text)
 }
-const switcher=$('switcher'),switchButton=$('switch-project');
+const switcher=$('switcher');
 let draftId=0,saving=false;
 const roleLabels={pending:'待授权',full:'完全访问',experiment:'仅访问实验',read:'仅阅读'};
 function canEditExperiment(){return state.role==='full'||state.role==='experiment'||(!state.role&&!state.mainlineVersion)}
 function updateRole(role){
   if(!role||state.role===role)return;
   state.role=role;
+  if(role==='pending')participation.reset();else void participation.refresh();
   invalidatePages();
   paintProject()
 }
 function paintProject(){
   const label=state.id||state.workspace?.split('/').pop()||(state.workspace?'/':'');
   $('project-name').textContent=label;
+  document.title=label?'KuroMimi · '+pin.server+' / '+label:'KuroMimi';
   $('project-name').title=label?[pin.server,state.workspace,state.environment].join(' · '):'';
   document.querySelector('nav [data-page="Monitor"]').hidden=!!state.shared;
-  switchButton.hidden=!Object.keys(profiles).length;
   $('code').hidden=!state.workspace||!!state.role&&state.role!=='full';
-  document.title=label?'KuroMimi · '+pin.server+' / '+label:'KuroMimi';
 }
-async function activate(server,status,view='Overview',experiment=''){
+async function activate(server,status,view='Explore',experiment=''){
+  if(view==='Overview')view='Explore';
   leaveMonitor();
   // Scope belongs to this panel, never to the global saved workspace or another chat.
   const same=pin.server===server&&pin.workspace===status.workspace;
   state={...status,experiment:experiment||(same?state.experiment:'')};
   pin={server,workspace:status.workspace};
+  participation.reset();
   mimi.reset(status.sync?.enabled);
   state.snapshotTime=Date.now();
   mimi.task(status.running?.includes(state.experiment));
   paintProject();
   const current=state;
-  if(status.versions){
-    const local=status.chats?status:await call('chat_list');
-    rememberPage('Overview',{role:status.role,experiments:status.experiments,versions:status.versions,chats:local.chats,pins:local.pins})
-  }
   const page=show(view,true);
   if(!status.shared&&status.id&&status.workspace!=='/'){
     call('chat_project').catch(error=>{
@@ -428,30 +433,20 @@ async function init(data){
   paintProject();
   if(!server)return show('Settings');
   if(!initial.workspace){
-    await show('Overview');return openSwitcher(server)
+    await show('Settings');return openSwitcher(server)
   }
   try{
     const status=await call('panel_start',{server,workspace:initial.workspace},false);
-    await activate(server,status,'Overview',initial.experiment)
+    await activate(server,status,panelModule,initial.experiment)
   }catch(error){
-    if(!state.workspace)await show('Overview');
+    if(!state.workspace)await show('Explore');
     throw error
   }
 }
-function context(){
-  if(!pin.workspace)return;
-  const view={...pin,role:state.role,experiment:state.experiment||null};
-  const text='KuroMimi panel selection (existing chat bindings stay fixed) '+JSON.stringify(view);
-  if(agy){
-    if(AgyHost.canUpdateContext)AgyHost.updateContext('KuroMimi · '+(state.id||pin.server)+(state.experiment?' / '+state.experiment:''),text).catch(()=>{});
-    return
-  }
-  rpc('ui/update-model-context',{content:[{type:'text',text}]}).catch(()=>{})
-}
+// Navigation is local to the panel. Only chat actions supply conversation context.
 function selectExperiment(name){
   if(state.experiment===name)return;
   state.experiment=name;mimi.task(Date.now()-state.snapshotTime<5000&&state.running?.includes(name));
-  context()
 }
 function pathChoice(){
   return $('workspace').value||$('path').value.trim()
@@ -515,7 +510,6 @@ function openSwitcher(server){
   switcher.showModal();
   previewServer()
 }
-switchButton.onclick=()=>openSwitcher(pin.server);
 $('server').onchange=previewServer;
 $('workspace').onchange=previewEnvironment;
 $('path').oninput=()=>{
@@ -553,31 +547,46 @@ $('switch-form').onsubmit=async e=>{
   await guard(async()=>{
     const view=document.querySelector('nav [data-page].active')?.dataset.page;
     const keep=result.status.id&&(view==='Monitor'||view==='Sync');
-    await activate(server,result.status,keep?view:'Overview');
-    context()
+    await activate(server,result.status,keep?view:'Explore');
   })
 };
 $('code').onclick=()=>guard(()=>call('open_vscode'));
-document.querySelectorAll('nav [data-page]').forEach(b=>b.onclick=()=>guard(()=>show(b.dataset.page,true)));
-async function show(view,reuse=false){
-  if(state.shared&&view==='Monitor')view='Overview';
+document.querySelectorAll('nav [data-page]').forEach(b=>{
+  b.onclick=()=>guard(async()=>{
+    const page=b.dataset.page;
+    if(b.classList.contains('active'))return;
+    if(page==='Monitor'&&state.monitorTab)selectExperiment(state.monitorTab);
+    if(page==='Sync' && state.syncTab){
+      state.filterVersion=state.syncTab.old;
+      if(!state.filterVersion)selectExperiment(state.syncTab.exp)
+    }
+    await show(page,true,true);
+    if(page==='Explore'&&state.line)void participation.visit('v:'+state.line)
+  })
+});
+async function show(view,reuse=false,deliberate=false){
+  if(view==='Overview')view='Explore';
+  if(state.shared&&view==='Monitor')view='Explore';
   pageEpoch++;
+  globalThis.KuroMimiWorkbench?.unmountExploreWorkbench?.();
   closeReader();
+  workspaceBody.classList.remove('syncing');
+  if(reading?.workspace!==state)closePreview();
   visibleChats=null;
   leaveMonitor();
-  content.replaceChildren();info('');
+  document.querySelector('main').classList.toggle('exploring',view==='Explore'&&!!state.workspace);
+  content.replaceChildren();content.scrollTop=0;info('');
   document.querySelectorAll('nav [data-page]').forEach(b=>{
     const active=b.dataset.page===view;
     b.classList.toggle('active',active);
     b.setAttribute('aria-pressed',String(active))
   });
   if(view==='Settings')return settings();
-  if(!state.workspace)return add(pin.server?btn('打开工作区',()=>openSwitcher(pin.server),false,'folder'):btn('添加服务器',()=>show('Settings'),false,'plus'));
-  if(view==='Overview')return overview(undefined,reuse);
-  if(!state.id)return add(node('p','当前工作区尚未注册。'),btn('管理注册',()=>show('Settings')));
+  if(!state.workspace)return add(btn(pin.server?'打开工作区':'添加服务器',()=>show('Settings')));
   if(view==='Explore')return exploreView(reuse);
-  if(view==='Monitor'){state.filterVersion=0;liveMonitor=mountMonitor({...pin});return}
-  await syncView(reuse)
+  if(!state.id)return add(node('p','当前工作区尚未注册。'),btn('管理注册',()=>show('Settings')));
+  if(view==='Monitor'){state.monitorTab=state.experiment;state.filterVersion=0;liveMonitor=mountMonitor({...pin},deliberate);return}
+  await syncView(reuse,deliberate)
 }
 function fileLabel(){return state.sync.windows?'在资源管理器中显示':'在访达中显示'}
 // One read-only check per workspace opening. Cache the pending promise as
@@ -638,13 +647,14 @@ function backgroundChecks(target,retry=false){
     drawLayout(target,current,results.flat(),pendingCheck)
   })
 }
-// Only the experiment panel can obtain and redeem a scoped, single-use ticket.
-function lifecyclePrompt(action,name){
+// Only the workspace panel can obtain and redeem a scoped, single-use ticket.
+function lifecyclePrompt(action,name,paths=[]){
   const deleting=action.startsWith('delete'),archived=action==='delete_archive';
   const label=deleting?'永久删除':action==='archive'?'归档':'恢复';
-  const title=label+(archived?'归档实验':'实验')+'「'+name+'」？';
-  const detail=deleting
-    ? (archived?'将永久删除服务器上的归档代码、图片、表格和报告。':'将永久删除服务器上的实验代码和全部输出，包括 raw。')+'无法撤销。本地副本和 '+clientName+' 对话保留。'
+  const stage=action==='delete_stage';
+  const title=label+(stage?'子实验':archived?'归档实验':'实验')+'「'+name+'」？';
+  const detail=archived?'将永久删除服务器上的归档代码、图片、表格和报告。无法撤销。本地副本和对话保留。':deleting
+    ? '将永久删除服务器上的实验目录及对应的 raw、fig、tab、report，无法撤销。本机对应的同步文件夹将移至'+(state.sync.windows?'回收站':'废纸篓')+'。对话保留。'
     : action==='archive'
     ? '服务器仅保留实验代码、图片、表格和报告。raw 将永久删除，撤销归档也无法找回。本地副本和对话保留。'
     : '将代码、图片、表格和报告放回原目录，创建空的 raw 文件夹。';
@@ -654,7 +664,8 @@ function lifecyclePrompt(action,name){
   cancel.type='button';cancel.onclick=()=>dlg.close();
   form.append(node('h3',title),node('p',detail));
   if(deleting){
-    const field=input('输入实验名以确认');
+    if(paths.length)form.append(node('pre',paths.join('\n'),'stage-paths'));
+    const field=input(stage?'输入完整实验路径以确认':'输入实验名以确认');
     field.autocomplete='off';field.spellcheck=false;
     ok.disabled=true;
     field.oninput=()=>{ok.disabled=field.value!==name};
@@ -669,22 +680,19 @@ function lifecyclePrompt(action,name){
 }
 async function changeExperiment(action,name){
   const scope={id:state.id,experiment:name,action};
-  const {ticket}=await call('experiment_prepare',scope);
-  if(!await lifecyclePrompt(action,name))return;
+  const {ticket,paths}=await call('experiment_prepare',scope);
+  if(!await lifecyclePrompt(action,name,paths))return;
   const result=await call('experiment_confirm',{...scope,ticket,confirm:name});
   if(result.experiment!==name||result.action!==action)throw Error('请刷新实验列表并核对操作结果。');
   if(action==='restore')selectExperiment(name);
   else if(action!=='delete_archive'&&state.experiment===name)selectExperiment('');
   checks.delete(state);
   const message={archive:'已归档，raw 已永久清除。',restore:'已恢复实验。',delete:'服务器实验已永久删除。',delete_archive:'归档已永久删除。'};
-  try{await overview()}catch(e){
-    const {list,chats}=visibleChats;
-    const next=action==='restore'?[...new Set([...list,name])].sort():
-      action==='delete_archive'?list:list.filter(n=>n!==name);
-    renderOverview(next,chats,state.experiment);
-    info(message[action]+'列表刷新失败，请重新打开实验页。',true);return
+  try{await show('Explore')}catch(e){
+    info((result.localWarning||message[action])+'列表刷新失败，请重新打开探索页。',true);return
   }
-  info(message[action]);
+  if(result.excluded)state.sync.excluded=result.excluded;
+  info(result.localWarning||message[action]+(result.trashed?(state.sync.windows?'本地副本已移至回收站。':'本地副本已移至废纸篓。'):''),!!result.localWarning);
   if(action==='archive')$('notice').append(btn('撤销归档',()=>changeExperiment('restore',name)))
 }
 async function archivedExperiments(){
@@ -703,14 +711,14 @@ async function archivedExperiments(){
     remove.append(icon('trash'));
     restore.onclick=()=>{choice=['restore',name];dlg.close()};
     remove.onclick=()=>{choice=['delete_archive',name];dlg.close()};
-    const item=row(node('span',name),restore,remove);item.className='line';
+    const item=row(node('span',name),participation.group('e:'+name),restore,remove);item.className='line';
     dlg.append(item)
   }
   dlg.append(row(close));document.querySelector('main').append(dlg);
   await new Promise(resolve=>{dlg.onclose=()=>{dlg.remove();resolve()};dlg.showModal();close.focus()});
   if(choice)await changeExperiment(...choice)
 }
-function renamePrompt(title,current,description,action='重命名'){
+function renamePrompt(title,current,description,action='重命名',scope={}){
   const dlg=node('dialog',null,'chat-dialog'),form=node('form'),field=input(title,current);
   field.maxLength=120;field.autocomplete='off';field.spellcheck=false;
   const cancel=node('button','取消'),ok=node('button',action,'accent');
@@ -718,6 +726,7 @@ function renamePrompt(title,current,description,action='重命名'){
   field.oninput=()=>{ok.disabled=!field.value.trim()||field.value.trim()===current};
   form.append(node('h3',title),field,node('p',description),row(cancel,ok));dlg.append(form);
   dlg.setAttribute('aria-label',title);document.querySelector('main').append(dlg);
+  assistInput(field,title.includes('对话')?'note':'name',scope);
   dlg.showModal();field.select();
   return new Promise(done=>{
     form.onsubmit=e=>{e.preventDefault();if(!ok.disabled)dlg.close('ok')};
@@ -733,7 +742,7 @@ async function renameExperiment(name,undo=''){
   const result=await call('experiment_confirm',{...scope,ticket,confirm:name});
   state.sync.excluded=result.excluded;checks.delete(state);
   if(state.experiment===name)selectExperiment(target);
-  await overview();info('实验已重命名。');
+  await show('Explore');info('实验已重命名。');
   if(!undo)$('notice').append(btn('撤销',()=>renameExperiment(target,name)))
 }
 function isPinned(kind,key){return state.pins?.[kind]?.includes(key)||false}
@@ -836,15 +845,15 @@ function renderOverview(list,chats,expanded){
   }
   if(historical){
     const old=versions[n-1];
-    bar.append(btn('查看总纲',()=>{state.line=n;return show('Explore')}));
+    bar.append(btn('查看总纲',async()=>{state.line=n;await show('Explore');void participation.visit('v:'+n)}));
     add(bar);
     for(const name of old.experiments){
       const archived=old.archived?.includes(name);
       const label=node('span',name);
       const item=row(icon('folder'),label);item.className='line old-run';
-      if(archived)item.append(node('small','已归档'));
+      if(archived)item.append(node('small','已归档'),participation.group('e:'+name));
       else{
-        item.append(btn('查看成果',()=>oldResults(n,name)));
+        item.append(btn('查看成果',()=>oldResults(n,name)),participation.group('e:'+name));
         if(canEditExperiment())item.append(moreButton('历史实验 '+name,entry=>{
           entry('继承代码','plus',()=>inheritExperiment(n,name))
         }))
@@ -895,6 +904,14 @@ function renderOverview(list,chats,expanded){
   if(!groups.size)add(node('p','暂无实验。'))
 }
 function settings(){
+  if(Object.keys(profiles).length){
+    const change=btn(state.workspace?'切换工作区':'打开工作区',()=>openSwitcher(pin.server));
+    change.setAttribute('aria-haspopup','dialog');
+    change.setAttribute('aria-controls','switcher');
+    const workspace=row(node('strong',state.id||pin.server),change);
+    workspace.classList.add('workspace-choice');
+    add(workspace)
+  }
   teamInvites.settings();
   const updatesBox=node('div');
   updatesBox.id='updates-box';
@@ -944,8 +961,8 @@ const panelOwner=(()=>{
   modal.oncancel=e=>e.preventDefault();
   modal.append(message,row(take));
   document.querySelector('main').append(modal);
-  function raw(name,args){
-    const params={...args,panelSession:id};
+  async function raw(name,args){
+    const params={...args,panelSession:id,panelModule};
     return agy?AgyHost.callTool(name,params):rpc('tools/call',{name,arguments:params})
   }
   function pause(failure=false){
@@ -996,19 +1013,21 @@ const panelOwner=(()=>{
         resumeMonitor=false
       }
     }
+    if(mode==='active'&&(result.activityChanged||opening&&state.workspace))void participation.refresh();
     if(mode==='active')void teamInvites.tick(result.inbox||{})
   }
   take.onclick=()=>{take.disabled=true;heartbeat('take')};
-  function start(data){
+  function start(data,claimAction='claim'){
     if(mode!=='new')return;
     seed=data;
     if(document.hidden){mode='hidden';return}
-    heartbeat('claim')
+    heartbeat(claimAction)
   }
   document.addEventListener('visibilitychange',()=>{
     if(mode==='paused'||mode==='closed'||mode==='new')return;
     if(document.hidden){
-      clearTimeout(timer);epoch++;mode='hidden';
+      clearTimeout(timer);
+      epoch++;mode='hidden';
       raw('panel_session',{action:'release'}).catch(()=>{})
     }else if(mode==='hidden')heartbeat('claim')
   });
@@ -1032,7 +1051,7 @@ const panelOwner=(()=>{
 })();
 
 if(agy){
-window.addEventListener('pagehide',()=>{leaveMonitor();closeReader();closeMenu()});
+window.addEventListener('pagehide',()=>{leaveMonitor();closeReader();closePreview();closeMenu()});
 let initializedFromResult=false;
 AgyHost.connect({
   onToolInput(){
@@ -1049,7 +1068,6 @@ AgyHost.connect({
     liveMonitor?.appearance();
   }
 }).then(()=>{
-  nativeFiles=AgyHost.nativeFiles;
   // If opened from an entrypoint before toolResult arrives, fall back gracefully after a brief wait.
   setTimeout(()=>{
     if(!initializedFromResult&&!state.workspace&&!switcher.open){
@@ -1060,6 +1078,5 @@ AgyHost.connect({
 }else rpc('ui/initialize',{appInfo:{name:'KuroMimi',version:'__KUROMIMI_VERSION__'},appCapabilities:{},protocolVersion:'2026-01-26'}).then(result=>{
   notify('ui/notifications/initialized');
   applyAppearance(result?.hostContext);
-  nativeFiles=!!result?.hostCapabilities?.experimental?.['openai/files'];
   new ResizeObserver(()=>notify('ui/notifications/size-changed',{height:document.querySelector('main').offsetHeight})).observe(document.querySelector('main'));
 }).catch(e=>info(e.message,true));

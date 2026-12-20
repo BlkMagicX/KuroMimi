@@ -1,4 +1,4 @@
-"""One live webview per desktop host, including independent MCP processes."""
+"""One live webview per module and desktop host, including independent MCP processes."""
 from contextlib import closing, contextmanager
 import os
 import re
@@ -10,12 +10,16 @@ from . import server as conn
 TTL = 16
 
 
-def lease(action, token, *, shared=False):
+def lease(action, token, *, shared=False, module="Explore"):
     if not isinstance(token, str) or not re.fullmatch("[a-f0-9]{32}", token):
         raise ValueError("Invalid panel identifier")
     if action not in ("claim", "renew", "take", "release", "check"):
         raise ValueError("Invalid panel operation")
-    client = "pending-applications" if shared else conn.CLIENT
+    if module not in ("Explore", "Monitor", "Sync"):
+        raise ValueError("Invalid panel module")
+    client = conn.CLIENT if module == "Explore" else conn.CLIENT + "-" + module
+    if shared:
+        client = "pending-applications"
     path = conn.ROOT / "cache/panels.sqlite3"
     if path.is_symlink():
         raise ValueError("Linked panel state")

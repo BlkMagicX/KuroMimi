@@ -66,7 +66,7 @@
   .sync-detail,.sync-children{transition:opacity 130ms ease-out,transform 160ms cubic-bezier(.2,0,0,1)}
   .sync-folder svg:first-child{transition:transform 150ms cubic-bezier(.2,0,0,1)}
   .sync-tree .browser-item,.sync-controls .tool-icon{transition:background-color 100ms ease-out}
-  .sync-tree,.reader>.browser-list:not([hidden]),.sync-detail .browser-rows>*:not(.chat-fold,.reader-spin){animation:line-in 145ms ease-out}
+  .sync-tree,.reader>.browser-list:not([hidden]){animation:line-in 145ms ease-out}
 }
 @media(prefers-reduced-motion:reduce){.sync-detail .reader-spin{animation:none}}
 
@@ -78,3 +78,49 @@ svg[data-file-icon=photo]{--file-tint:var(--color-file-image,#ff66ad)}
 svg[data-file-icon=spreadsheet]{--file-tint:var(--color-file-spreadsheet,#04b84c)}
 svg[data-file-icon=document]{--file-tint:var(--color-file-document,#0285ff)}
 svg[data-file-icon=code]{--file-tint:light-dark(#e2601a,#ff9952)}
+
+/* Sync directory metadata */
+.sync-tree .exp-toggle>span:first-of-type{text-align:left}
+.sync-tree div.sync-folder{display:flex;align-items:center;box-sizing:border-box}
+.sync-tree .sync-folder:not(button)>svg:first-child{width:15px;transform:none}
+.sync-tree .sync-folder>.folder-meta>.exp-code{flex:none}
+.sync-tree .sync-folder>.folder-meta>.exp-size{flex:none;text-align:right}
+.sync-tree .exp-toggle,.sync-tree .browser-item.sync-folder{container-type:inline-size}
+.sync-tree .exp-toggle>.folder-meta,.sync-tree .sync-folder>.folder-meta{
+  display:inline-flex;align-items:center;gap:9px;flex:none;margin-left:auto;min-width:0;
+  font-size:11.5px;line-height:16px;color:var(--dim);font-weight:400;font-variant-numeric:tabular-nums;white-space:nowrap
+}
+.folder-meta[hidden]{display:none!important}
+.folder-meta>.exp-code,.folder-meta>.exp-size{flex:none;text-align:right}
+.folder-meta>.exp-size{min-width:52px}
+.folder-meta>.exp-code{
+  color:var(--sub);background:light-dark(#eff0f1,#38393c);border-radius:5px;
+  padding:1px 6px;font-size:11px;font-weight:500;line-height:16px;letter-spacing:.01em
+}
+.sync-tree :is(.exp-toggle,.sync-folder):is(:hover,[aria-expanded=true]) .exp-code{
+  background:light-dark(#e7e8ea,#414246)
+}
+.stage-paths{font:12px/1.55 var(--font-mono,monospace);white-space:pre-wrap;overflow-wrap:anywhere;max-height:28vh;overflow:auto}
+@container (max-width:430px){
+  .folder-meta .year{display:none}
+  .folder-meta>.exp-size{min-width:40px}
+}
+@media(max-width:440px){
+  .sync-controls {flex-wrap:wrap}
+  .sync-controls .picker {flex-basis:100%;width:100%}
+  .sync-controls .km-sync-pills {margin-right:auto}
+  .sync-controls .km-sync-pill {padding-inline:8px}
+  .sync-tree .line button.sync-folder svg:first-child {display:block}
+  .sync-tree .line .exp-toggle svg:first-child {display:block}
+  .sync-detail>.reader-bar small {max-width:none}
+}
+@media(max-width:419px){
+  .sync-tree .line .exp-toggle:has(.folder-meta:not([hidden])),.sync-tree .browser-item.sync-folder{
+    flex-wrap:wrap;row-gap:1px;min-height:42px;height:auto
+  }
+  .sync-tree .exp-toggle>.folder-meta,.sync-tree .sync-folder>.folder-meta{
+    flex-basis:100%;justify-content:flex-end;font-size:11px;gap:7px
+  }
+  .folder-meta>.exp-size{min-width:0}
+  .sync-tree .exp-toggle>span:first-of-type,.sync-tree .sync-folder>span:first-of-type{flex:1}
+}

@@ -12,7 +12,7 @@ from types import SimpleNamespace
 from . import sync
 from . import server as conn
 
-TEXT = {".json", ".jsonl", ".csv", ".md", ".txt", ".tex", ".rst", ".htm", ".html"}
+TEXT = {".json", ".jsonl", ".csv", ".md", ".markdown", ".txt", ".tex", ".rst", ".htm", ".html"}
 
 
 def destination(key):
@@ -88,9 +88,9 @@ def review(args, remote):
 
 def diff(name, remote):
     parts = PurePosixPath(name).parts
-    if len(parts) < 3 or parts[0].startswith(".") or parts[1] not in sync.MODULES:
+    if len(parts) < 2 or parts[0].startswith("."):
         raise ValueError("请选择待同步文件")
-    args = dict(experiment=parts[0], module=parts[1])
+    args = dict(experiment=parts[0])
     pending = review(args, remote)
     item = next((c for c in pending["changes"] if c["path"] == name and c["text"]), None)
     if not item:

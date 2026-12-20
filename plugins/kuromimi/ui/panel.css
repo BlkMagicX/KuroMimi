@@ -26,9 +26,8 @@
 }
 *{box-sizing:border-box}
 [hidden]{display:none!important}
-html{scrollbar-gutter:stable}
 body{margin:0}
-main{max-width:1120px;margin:auto;padding:9px clamp(14px,2.2vw,24px) 32px}
+main{display:flex;flex-direction:column;width:100%;height:100dvh;min-height:460px;margin:0;padding:9px clamp(14px,1.2vw,20px) 14px}
 nav,.row,.line,.toolbar{display:flex;align-items:center;gap:8px}
 h3,p{margin:0;overflow-wrap:anywhere}
 h3{font-size:15px;letter-spacing:-.2px;margin:24px 0 10px;font-weight:600}
@@ -58,12 +57,10 @@ nav{position:relative;flex:none;gap:4px;padding-bottom:7px;border-bottom:1px sol
 .project svg{display:block;width:16px;height:16px}
 #code svg{width:18px;height:18px}
 #switcher{width:min(380px,92vw);max-height:94dvh}
-#switch-title{margin:0 0 16px;font-size:16px}
 #scope{display:grid;gap:13px;grid-template-columns:minmax(0,1fr)}
 #scope label{min-width:0}
 #scope .picker,#scope input{width:100%;min-height:var(--control-height);color:var(--ink);font-size:14px}
 #scope #path{font:13px/20px var(--code)}
-#switch-form .row button{border-radius:99px;padding-inline:16px}
 #switch-error{color:var(--color-text-danger,light-dark(#b42318,#ff928a));max-height:85px;overflow:auto}
 #switch-error:empty{display:none}
 #switcher[aria-busy=true] #use::before{content:'';width:12px;height:12px;border:1.5px solid currentColor;border-left-color:transparent;border-radius:50%;animation:spin .8s linear infinite,appear .18s step-end}
@@ -79,7 +76,35 @@ nav [data-page].active,nav [data-page].active:hover{
 @media(prefers-reduced-motion:no-preference){
   nav [data-page]{transition:background-color .12s,color .12s,box-shadow .12s}
 }
-#content{margin-top:12px}
+nav .project [data-page="Settings"]{padding:4px;display:inline-flex;justify-content:center}
+nav .project [data-page="Settings"] svg{display:block}
+.workspace-choice{justify-content:space-between;margin-top:0}
+.workspace-choice strong{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1}
+#workspace-body{display:flex;flex:1;min-width:0;min-height:0;margin-top:12px}
+#content{min-width:0;min-height:0;flex:1;overflow:auto;scrollbar-width:thin}
+#content>:first-child{margin-top:0}
+#reader-divider{display:grid;place-items:center;flex:none;width:14px;cursor:col-resize;touch-action:none}
+#reader-divider:after{content:"";height:38px;width:3px;border-radius:4px;background:var(--edge)}
+#reader-divider:is(:hover,:focus-visible,:active):after{background:var(--dim)}
+#reader-dock{display:flex;flex-direction:column;flex:0 0 var(--reader-width,54%);min-width:0;
+  overflow:hidden;border:1px solid var(--rule);border-radius:14px;padding:4px 14px 14px;background:var(--control)}
+#reader-dock>.reader-bar:first-child{border-bottom:1px solid var(--rule);padding-bottom:6px;gap:6px;margin-bottom:0}
+#reader-dock>.reader-bar{flex:none;flex-wrap:wrap}
+#reader-dock>.reader-bar .reader-name{flex:1;min-width:0;font-size:13px}
+#reader-dock>.preview-body{flex:1;min-height:0;max-height:none;padding:8px 0}
+#reader-dock .preview-visual{max-height:100%}
+#workspace-body:not(.syncing) :is(#reader-dock,#reader-divider),
+#workspace-body.syncing.reading :is(#content,#reader-divider){display:none}
+#workspace-body.syncing.reading #reader-dock{flex:1}
+#workspace-body.syncing #reader-dock:empty::before{content:"选择文件预览";margin:auto;color:var(--dim);font-size:13px}
+#content .sync-tree .browser-item[aria-current=true]{background:var(--active)}
+@media(max-width:640px){
+  #workspace-body.syncing #reader-divider,#workspace-body.syncing #reader-dock:empty{display:none}
+  #workspace-body.syncing #reader-dock:not(:empty){flex:1}
+  #workspace-body.syncing:has(#reader-dock:not(:empty)) #content,
+  #reader-dock button:is([aria-label="展开预览"],[aria-label="恢复分栏"]){display:none}
+}
+#confirm{width:min(360px,92vw)}
 .toolbar{flex-wrap:wrap;gap:4px;margin:0 0 10px}
 .toolbar button{font-size:13px}
 .toolbar .accent{margin-left:auto}
@@ -91,12 +116,22 @@ nav [data-page].active,nav [data-page].active:hover{
 #notice{white-space:pre-wrap;max-height:150px;overflow:auto}
 #notice:not(:empty){margin-top:12px}
 #notice.error{color:var(--color-text-danger,light-dark(#b42318,#ff928a))}
-dialog{background:var(--control);color:inherit;max-width:min(400px,92vw);padding:20px;border:1px solid var(--edge);border-radius:16px;box-shadow:0 12px 38px #0002}
+dialog{background:var(--control);color:inherit;max-width:min(400px,92vw);max-height:92dvh;overflow:auto;padding:clamp(14px,4vw,20px);border:1px solid var(--edge);border-radius:16px;box-shadow:0 12px 38px #0002}
 dialog::backdrop{background:#0005}
-dialog .row{justify-content:end;margin:18px 0 0}
+dialog .row{justify-content:end;margin:16px 0 0}
+dialog h3,#switch-title,.chat-dialog h3{font-size:16px;margin:0 0 14px;line-height:22px}
+dialog :is(input:not([type=checkbox],[type=radio],[type=file]):not(.km-write-row input),.picker){min-height:var(--control-height);font-size:14px}
+:is(#switch-form,#confirm,.chat-dialog) .row button:not(.tool-icon),.km-evo-submit-group button,.km-editor-actions button{
+  min-height:var(--control-height);padding-inline:14px;border-radius:99px
+}
+dialog :is(.row,.km-evo-submit-group,.km-editor-actions){gap:6px}
+dialog :is(input:not([type=checkbox],[type=radio]),textarea,.picker){border-radius:var(--radius)}
+dialog .km-write-row button,dialog .km-write-row input{font-size:13px}
+dialog .km-write-row input{min-width:0}
+dialog :is(.km-evo-form,.km-form-stack,.km-form-stack>div,.km-doc-slot-editor){grid-template-columns:minmax(0,1fr)}
 @media(max-width:620px){
   main{padding:16px}
-  nav [data-page] svg{display:none}
+  nav > [data-page] svg{display:none}
   nav{padding-bottom:7px;gap:0}
   nav button{font-size:13px;padding:5px 7px}
   .toolbar{gap:2px}
@@ -143,8 +178,7 @@ dialog .row{justify-content:end;margin:18px 0 0}
 .hunk{background:var(--active);color:var(--dim)}
 
 /* Keep the same vertical reading order in the sidebar and full-page view. */
-main.monitoring{display:flex;flex-direction:column;height:max(460px,100dvh);padding-bottom:0}
-.monitoring #content{container-type:inline-size;margin-top:0;display:flex;flex-direction:column;flex:1;min-height:0;min-width:0}
+.monitoring #content{container-type:inline-size;display:flex;flex-direction:column;flex:1;min-height:0;min-width:0}
 .monitoring #content>p:empty,.monitor-status:empty:not(.connecting){display:none}
 .monitor-status{display:flex;align-items:center;gap:6px;align-self:flex-end;min-height:36px;font-size:12px}
 .monitor-status.connecting:before{content:'';width:11px;height:11px;border-radius:50%;border:1.5px solid var(--edge);border-top-color:var(--sub);animation:spin .8s linear infinite,appear .22s step-end}
@@ -189,7 +223,6 @@ main.monitoring{display:flex;flex-direction:column;height:max(460px,100dvh);padd
 .check-issues pre{font:12px/1.5 var(--code);white-space:pre-wrap;overflow-wrap:anywhere;max-height:140px;overflow:auto}
 #confirm h3{margin:0 0 10px;font-size:16px}
 #confirm p{white-space:pre-line;color:var(--sub);line-height:1.65}
-#confirm .row button{border-radius:99px;padding-inline:15px}
 #confirm button.danger{color:white;background:light-dark(#ce2c31,#c93439)}
 #confirm button.danger:hover{background:#b32329}
 
@@ -277,9 +310,7 @@ main.monitoring{display:flex;flex-direction:column;height:max(460px,100dvh);padd
 .chat-entry button:first-child span{white-space:pre;unicode-bidi:plaintext}
 .chat-list svg{width:15px;height:15px;color:var(--dim)}
 .chat-dialog{width:min(370px,92vw)}
-.chat-dialog h3{margin:0 0 16px}
 .chat-dialog input{width:100%}
-.chat-dialog .row button{border-radius:99px;padding-inline:15px}
 .chat-dialog .danger{background:var(--color-text-danger,light-dark(#b42318,#ba3030));color:white}
 .chat-fields{display:grid;gap:8px;grid-template-columns:minmax(0,1fr)}
 .chat-delete-title{display:block;margin:12px 0;font-size:13px;overflow-wrap:anywhere}
@@ -344,7 +375,7 @@ nav button,.line .exp-toggle,.picker,#scope input,.option{height:var(--control-h
 #mimi .right{transform-origin:68px 43px}
 #mimi .eyes{transform-origin:50px 73px}
 #mimi[data-state=failed] .right{transform:rotate(74deg) scaleY(.82)}
-@media(max-width:365px){nav{gap:2px}nav [data-page]{padding-inline:4px}#project-name{display:none}}
+@media(max-width:365px){nav{gap:2px}nav [data-page]{padding-inline:4px}}
 @media(prefers-reduced-motion:no-preference){
   #mimi[data-state=boot] .ear{animation:peek .5s ease-out both}
   #mimi[data-state=connecting] .ear{animation:seek 1.2s ease-in-out infinite}
@@ -374,3 +405,33 @@ nav .has-update::after{content:"";position:absolute;right:1px;top:2px;width:6px;
 #updates-box details{font-size:13px;margin-top:4px;color:var(--sub)}
 #updates-box summary{cursor:pointer}
 .release-notes{white-space:pre-wrap;overflow-wrap:anywhere;max-height:12rem;overflow:auto;line-height:1.55;margin-top:6px}
+
+/* Shared workspace identities. Only the live status mark animates. */
+#mimi .prompt{stroke:var(--member,#FF85B4)}
+button.participants:not([hidden]){
+  display:inline-flex;align-items:center;justify-content:flex-end;flex:none;
+  gap:0;padding:2px 3px;margin:0;min-width:0;height:28px;
+  overflow:visible;border:0;background:transparent;border-radius:var(--radius)
+}
+button.participants[hidden]{display:none}
+button.participants:hover{background:var(--hover)}
+.participant{
+  position:relative;box-sizing:border-box;display:inline-flex;flex:0 0 22px;
+  width:22px;height:22px;border-radius:50%;align-items:center;justify-content:center;
+  background:light-dark(var(--tint),color-mix(in srgb,var(--member) 24%,#242328));
+  box-shadow:0 0 0 1px var(--paper);color:var(--sub)
+}
+.participants .participant+.participant{margin-left:-4px}
+button.participants .participant>svg,.participation-list .participant>svg,.member-list .participant>svg{
+  display:block;flex:none;width:17px;height:17px;fill:#231F26;stroke:none;overflow:visible
+}
+.participant .prompt,#mimi .prompt{transform-box:fill-box;transform-origin:center;transform:scale(1.35);stroke-width:4.8}
+.participant.creator{box-shadow:0 0 0 1px color-mix(in srgb,var(--member) 74%,var(--dim)),0 1px 3px #0002}
+.participant.overflow{background:var(--active);font-size:10px;padding-right:2px;min-width:25px}
+.participant sup{position:absolute;bottom:-2px;right:-2px;line-height:10px;
+  padding-inline:2px;border-radius:5px;background:var(--paper);color:var(--ink);font-size:9px}
+.participation-list .member-list>.row{padding:7px 6px;gap:10px;align-items:center;justify-content:flex-start;flex-wrap:nowrap}
+.participation-list .member-list>.row>div{min-width:0;overflow-wrap:anywhere}
+.participation-list .member-list small{display:block;color:var(--dim)}
+.reader-bar:has(.participants){flex-wrap:wrap}
+.reader-bar:has(.participants)>.reader-name{min-width:max-content}

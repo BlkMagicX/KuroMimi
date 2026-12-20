@@ -120,6 +120,7 @@ func (a *Access) grant(device, role string) {
 		a.Members = map[string]member{}
 	}
 	a.Members[device] = member{Role: role}
+	a.assign()
 	a.AccessRevision = random()
 }
 func (a *Access) manage(key string, c command, now int64) (result, bool, error) {

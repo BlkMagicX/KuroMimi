@@ -131,10 +131,11 @@ def shared(action,args):
     c=transport.endpoint(conn.SERVER,p["workspace"])
     if action=="explore_conclusion_read":
         exp=args["experiment"]
-        unit=exp+"/report"
-        name=unit+"/conclusion.md"
         v=args.get("version")
-        meta=c.inventory(experiment=exp,module="report",version=v)["units"].get(unit,{}).get(name)
+        units=c.inventory(experiment=exp,version=v)["units"]
+        flat={k:m for group in units.values() for k,m in group.items()}
+        name=exp+"/conclusion.md" if (exp+"/conclusion.md") in flat else exp+"/report/conclusion.md"
+        meta=flat.get(name)
         text=c.read(name,meta,v,24004).decode("utf-8-sig") if meta else ""
         return dict(text=text,revision="readonly")
     if action not in ("list_experiments","workspace_status","panel_start","explore_state","list_environments"):

@@ -9,7 +9,7 @@ if __package__:
     from .experiment import experiment
     from .lifecycle import lifecycle
     from .monitor import terminal_snapshot, busy_experiments
-    from .watch_outputs import REGISTRY, all_experiments, experiment_names, inventory, registration, lineage, access_guard
+    from .watch_outputs import REGISTRY, all_experiments, experiment_names, inventory, registration, lineage, access_guard, activity_receipt
     from .explore import explore
 import fcntl
 import fnmatch
@@ -133,17 +133,48 @@ def checked(name):
 
 def files(action, args):
     p = checked(args.get("path", "."))
+    visible = None
+    if "ceiling" in args:
+        data = lineage()
+        cap,head = args["ceiling"],len(data["versions"])
+        root=Path.cwd()
+        if cap > head or registration()!=args["registration"] or (cap==0 and head):
+            raise ValueError("请核对对话所属主线。")
+        physical=set(all_experiments())
+        past={n:v["version"] for v in data["versions"][:-1] for n in v["experiments"]}
+        def visible(path):
+            parts=path.relative_to(root).parts
+            if not parts:
+                return True
+            if parts[0]==".archive":
+                return False
+            if parts[0]==".explore":
+                return len(parts)==1 or (parts[1].isdigit() and 1<=int(parts[1])<=cap)
+            if parts[0] in ("outputs","experiments"):
+                if len(parts)==1:
+                    return True
+                name=parts[1]
+                edition=past.get(name,head)
+                verdict=data.get("leaves",{}).get(name,{}).get("verdict","active")
+                return (edition<=cap and name in physical and verdict!="pruned"
+                        and (edition==cap or verdict in ("support","refute","anomaly")))
+            return cap==head
+        if not visible(p):
+            raise ValueError("文件不在可见证据范围内。")
     if action == "list_files":
         return {
             "entries": [
                 {"name": x.name, "folder": x.is_dir(), "link": x.is_symlink()}
-                for x in sorted(p.iterdir())[:1000]
+                for x in sorted(p.iterdir())[:1000] if not visible or visible(x)
             ]
         }
     if action == "search_files":
         result = []
         for parent, dirs, names in os.walk(p):
             dirs[:] = [d for d in dirs if d not in (".git", ".venv", "__pycache__", "node_modules")]
+            if visible and len(Path(parent).relative_to(Path.cwd()).parts)<2:
+                dirs[:]=[d for d in dirs if visible(Path(parent)/d)]
+                names=[n for n in names if visible(Path(parent)/n)]
             for filename in names:
                 if fnmatch.fnmatch(filename, args["pattern"]):
                     result.append(str((Path(parent) / filename).relative_to(Path.cwd())))
@@ -185,14 +216,18 @@ def review_inventory(args):
     return {"id": key, "units": units, "experiments": names}
 
 
+def _all_extensions(extensions):
+    return set().union(*extensions.values()) if isinstance(extensions, dict) else set(extensions)
+
+
 def review_text(args, extensions):
     result = review_inventory(args)
     name = args["path"]
     if not any(name in group for group in result["units"].values()):
         raise ValueError("文件已变更，请刷新同步列表")
     p = checked("outputs/" + name)
-    if (p != Path.cwd() / "outputs" / name or p.suffix.lower() not in extensions[name.split("/")[1]]
-        or p.suffix.lower() not in {".csv", ".json", ".jsonl", ".md", ".txt", ".tex", ".rst", ".html", ".htm"}):
+    if (p != Path.cwd() / "outputs" / name or p.suffix.lower() not in _all_extensions(extensions)
+        or p.suffix.lower() not in {".csv", ".json", ".jsonl", ".md", ".markdown", ".txt", ".tex", ".rst", ".html", ".htm"}):
         raise ValueError("此文件不支持文本比较")
     with p.open("rb") as stream:
         data = stream.read(1048577)
@@ -343,7 +378,7 @@ def require_write(action, args, proof, data):
         raise ValueError("仅管理员可取消工作区注册。")
     if role in ("pending","read"):
         raise ValueError("当前设备仅可阅读和同步，请在探索页申请编辑权限。")
-    if role!="full" and (action=="unregister_workspace" or
+    if role!="full" and (action in ("unregister_workspace", "explore_goal_save") or
                          action=="access_check" and args.get("scope")!="experiment"):
         raise ValueError("当前设备仅可编辑实验，不能执行工作区级操作。")
     if request.get("workspace")!=str(Path.cwd()) or not time.time()<=request.get("expires",0)<=time.time()+180:
@@ -363,18 +398,26 @@ def remote_call(action, args, extensions, proof=None):
                     or not time.time()<=request.get("expires",0)<=time.time()+180):
                 raise ValueError("请先在探索页复制设备公钥，联系工作区管理员授权。")
             verify_device(device,dict(request,action=action,arguments=args),signature,"kuromimi-workspace")
-    if action in WORKSPACE_WRITES and action!="explore_conclusion_save":
+    if action in WORKSPACE_WRITES and action not in ("explore_conclusion_save", "explore_leaf_save", "explore_goal_save"):
         require_write(action,args,proof,lineage())
         if action=="access_check":
             return {"allowed":True}
     if action=="read_check":
         return {"allowed": True}
-    if action=="explore_conclusion_save":
+    if action in ("explore_conclusion_save", "explore_leaf_save", "explore_goal_save"):
         return explore(action,args,extensions,proof)
     if action.startswith("occam_"):
-        return occam_remote(action, args)
+        result=occam_remote(action, args)
+        if action=="occam_apply" and result.get("count"):
+            for name in {m["experiment"] for m in args["moves"]}:
+                activity_receipt(proof.get("device"),"edit","e:"+name,registry=REGISTRY)
+        return result
     if action.startswith("explore_"):
-        return explore(action, args, extensions, proof)
+        result = explore(action, args, extensions, proof)
+        if action=="explore_state" and args.get("action")=="overview":
+            names=result["experiments"]
+            result["running"]=busy_experiments(names) if names else []
+        return result
     if action == "list_experiments":
         data = lineage()
         names = [] if device_role(data,proof.get("device"))=="pending" else experiment_names(data)
@@ -385,7 +428,11 @@ def remote_call(action, args, extensions, proof=None):
                     role=device_role(data,proof.get("device")),
                     running=busy_experiments(names) if registered else [])
     if action in ("archive_list", "experiment_prepare", "experiment_confirm"):
-        return lifecycle(action, args, REGISTRY, registry)
+        result=lifecycle(action, args, REGISTRY, registry)
+        if action=="experiment_confirm":
+            activity_receipt(proof.get("device"),result["action"],"e:"+result["experiment"],
+                             result["target"] if result["action"]=="delete_stage" else "e:"+result.get("target",""),REGISTRY)
+        return result
     if action in ("list_workspaces", "register_workspace", "unregister_workspace"):
         return registry(action, args, proof)
     if action == "list_environments":
@@ -456,9 +503,9 @@ def remote_call(action, args, extensions, proof=None):
         path = Path("outputs") / name
         parts = Path(name).parts
         if (registration() != args["id"] or str(Path.cwd()) != args["workspace"]
-                or exp not in published_scope(args.get("version"))[0] or len(parts)<3 or parts[0]!=exp
-                or path.suffix.lower() not in extensions.get(parts[1], ())
-                or any(part.startswith((".", "~")) or part.casefold()=="raw" for part in parts[2:])
+                or exp not in published_scope(args.get("version"))[0] or len(parts)<2 or parts[0]!=exp
+                or path.suffix.lower() not in _all_extensions(extensions)
+                or any(part.startswith((".", "~")) or part.casefold() in ("raw", "__pycache__") for part in parts[1:])
                 or path.resolve(strict=True) != Path.cwd() / path or not path.is_file()):
             raise ValueError("仅可预览当前实验的发布文件。")
         with path.open("rb") as f:

@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-module="Explore">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -9,19 +9,21 @@
 <body><main>
 <nav aria-label="工作区">
   <button data-page="Explore" data-icon="explore">探索</button>
-  <button data-page="Overview" data-icon="overview">实验</button>
   <button data-page="Monitor" data-icon="terminal">监控</button>
   <button data-page="Sync" data-icon="sync">同步</button>
-  <button data-page="Settings" data-icon="settings">设置</button>
   <div class="project">
     <span id="mimi" role="img"><!--MASCOT--></span>
     <span id="project-name"></span>
-    <button id="switch-project" data-icon="swap" aria-label="切换工作区" title="切换工作区" aria-haspopup="dialog" aria-controls="switcher" hidden></button>
     <button id="code" data-icon="editor" aria-label="在 VS Code 中打开" title="在 VS Code 中打开" hidden></button>
+    <button data-page="Settings" data-icon="settings" aria-label="设置" title="设置"></button>
   </div>
 </nav>
 <div id="notice" role="status" aria-live="polite"></div>
-<section id="content"></section>
+<div id="workspace-body">
+  <section id="content"></section>
+  <div id="reader-divider" role="separator" aria-label="调整预览宽度" aria-orientation="vertical" tabindex="0" hidden></div>
+  <aside id="reader-dock" aria-label="预览" hidden></aside>
+</div>
 <dialog id="switcher" aria-labelledby="switch-title">
   <form id="switch-form">
     <h3 id="switch-title">切换工作区</h3>
@@ -43,4 +45,4 @@
   <div class="row"><button value="cancel">取消</button><button class="accent" value="ok">确认</button></div>
 </form></dialog>
 </main><script>/*EXT_APPS*/</script><script>/*HOST*/</script><script>/*OCCAM*/</script><script>/*MONITOR*/</script><script>/*CHATS*/</script>
-<script>/*MARKED*/</script><script>/*READER*/</script><script>/*EXPLORE*/</script><script>/*STATUS*/</script><script>/*UPDATES*/</script><script>/*INVITES*/</script><script>/*PANEL*/</script></body></html>
+<script>/*MARKED*/</script><script>/*READER*/</script><script>/*EXPLORE*/</script><script>/*STATUS*/</script><script>/*UPDATES*/</script><script>/*INVITES*/</script><script>/*ACTIVITY*/</script><script>/*WORKBENCH*/</script><script>/*PANEL*/</script></body></html>

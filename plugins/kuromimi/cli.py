@@ -32,9 +32,15 @@ def check_access(args):
         from pathlib import PurePosixPath
         path = args.path if action == "write" else args.script
         parts = PurePosixPath(path).parts
-        if (len(parts)==4 and parts[0].casefold()=="outputs" and parts[2].casefold()=="report"
-                and parts[3].casefold()=="conclusion.md"):
-            raise ValueError("请在实验栏手动填写实验结论。")
+        if (
+            (len(parts)==3 and parts[0].casefold()=="outputs" and parts[2].casefold()=="conclusion.md")
+            or (len(parts)==4 and parts[0].casefold()=="outputs" and parts[2].casefold()=="report"
+                and parts[3].casefold()=="conclusion.md")
+        ):
+            raise ValueError("请在探索栏手动填写实验结论。")
+        if (action == "write" and len(parts) >= 4 and parts[0].casefold() == "outputs"
+                and parts[2].casefold() == "report" and PurePosixPath(path).suffix.lower() not in (".md", ".markdown")):
+            raise ValueError("实验记录只支持 Markdown (.md)。")
         if parts and parts[0] in ("experiments","outputs"):
             scope = "experiment"
     elif action not in ("run","shell","tunnel","bootstrap","check-figure","start","use"):
@@ -212,8 +218,6 @@ def main():
         if parts and parts[0].casefold() in ("experiments", "outputs"):
             if len(parts) < 3 or parts[0] not in ("experiments", "outputs"):
                 raise ValueError("Select an existing experiment")
-            if parts[0] == "outputs" and (len(parts) < 4 or parts[2] not in ("raw","fig","tab","report")):
-                raise ValueError("Write to raw, fig, tab or report")
             api.remote("occam_ensure", dict(experiment=parts[1]))
     if args.action in ("layout", "plot", "check-figure"):
         return run_companion(args)
@@ -228,7 +232,12 @@ def main():
     if args.action == "read":
         return filesystem.read(args)
     if args.action == "write":
-        return conn.remote(filesystem.write_script(args.path)).returncode
+        script=filesystem.write_script(args.path)
+        if len(parts)>=3 and parts[0] in ("experiments","outputs"):
+            from core.plot import receipt_source
+            code=receipt_source()+"activity_receipt(_layout_actor,'edit',"+repr("e:"+parts[1])+")"
+            script+="\npython3 -I -B -c "+shlex.quote(code)+"\n"
+        return conn.remote(script).returncode
     if args.action == "shell":
         return execution.shell(args)
     if args.action == "tunnel":

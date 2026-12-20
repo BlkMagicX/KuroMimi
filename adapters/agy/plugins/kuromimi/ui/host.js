@@ -146,6 +146,32 @@ const AgyHost = (() => {
     }
   }
 
+  async function openConversation(conversationId) {
+    if (!conversationId) return false;
+    try {
+      if (globalThis.sidecar?.ui?.toggleConversation) {
+        globalThis.sidecar.ui.toggleConversation(conversationId);
+        return true;
+      }
+    } catch {}
+    if (!connected) return false;
+    const attempts = [
+      { method: 'com.google.antigravity/toggle-conversation', params: { conversationId } },
+      { method: 'com.google.antigravity/open-conversation', params: { conversationId } },
+      {
+        method: 'com.google.antigravity/toggle-aux-pane',
+        params: { tabType: 'conversation', conversationId },
+      },
+    ];
+    for (const req of attempts) {
+      try {
+        const res = await app.request(req, passthroughSchema);
+        if (res && !res.isError) return true;
+      } catch {}
+    }
+    return false;
+  }
+
   async function openLink(url) {
     if (!connected || !hostCapabilities?.openLinks || !url) return false;
     try {
@@ -182,6 +208,7 @@ const AgyHost = (() => {
     updateContext,
     sendMessage,
     openFileView,
+    openConversation,
     openLink,
     copyText,
     applyTheme,

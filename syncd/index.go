@@ -8,6 +8,7 @@ import (
 	"github.com/fsnotify/fsnotify"
 	"io"
 	"io/fs"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -22,6 +23,10 @@ type meta [4]int64
 type unit map[string]meta
 type edition struct{ Experiments, Archived []string }
 type Index struct {
+	stages             map[string]int64
+	publishedDirs      map[string]map[string]int64
+	activityRev, inbox string
+	activityWake       chan struct{}
 	sync.RWMutex
 	id, workspace, root string
 	watcher             *fsnotify.Watcher
@@ -58,7 +63,13 @@ func getIndex(a Access) (*Index, error) {
 	if e != nil {
 		return nil, e
 	}
-	x := &Index{id: a.ID, root: root, workspace: a.Workspace, watcher: w, wake: make(chan struct{}), watches: map[string]bool{}}
+	x := &Index{activityRev: random(), activityWake: make(chan struct{}), id: a.ID, root: root, workspace: a.Workspace, watcher: w, wake: make(chan struct{}), watches: map[string]bool{}}
+	if a.Admin != "" {
+		x.inbox, _ = filepath.Abs(filepath.Join(activityDir(a), "inbox"))
+		if os.MkdirAll(x.inbox, 0700) == nil {
+			_ = w.Add(x.inbox)
+		}
+	}
 	if e = x.scan(nil); e != nil {
 		w.Close()
 		return nil, e
@@ -68,15 +79,28 @@ func getIndex(a Access) (*Index, error) {
 	return x, nil
 }
 
-var formats = map[string]string{"fig": " .pdf .png .svg .jpg .jpeg .eps .tif .tiff .webp ", "tab": " .csv .json .jsonl ", "report": " .json .jsonl .md .pdf .html .htm .txt .docx .tex .rst .ipynb "}
+var formats = map[string]string{
+	"fig":    " .pdf .png .svg .jpg .jpeg .eps .tif .tiff .webp ",
+	"tab":    " .csv .json .jsonl ",
+	"report": " .json .jsonl .md .markdown .pdf .html .htm .txt .docx .tex .rst .ipynb ",
+}
+var readableFormats = " .pdf .png .svg .jpg .jpeg .eps .tif .tiff .webp .csv .json .jsonl .md .markdown .html .htm .txt .docx .tex .rst .ipynb "
 
 func safe(n string) bool {
-	return n != "" && !strings.HasPrefix(n, ".") && !strings.HasPrefix(n, "~") && !strings.ContainsAny(n, "\\/:") && !strings.EqualFold(n, "raw") && !strings.EqualFold(n, "__pycache__")
+	return n != "" && !strings.HasPrefix(n, ".") && !strings.HasPrefix(n, "~") &&
+		!strings.ContainsAny(n, "\\/:") && !strings.EqualFold(n, "raw") &&
+		!strings.EqualFold(n, "__pycache__") && n != "node_modules" && n != "venv"
 }
 func eligible(group, name string) bool {
 	ext := strings.ToLower(filepath.Ext(name))
 	low := strings.ToLower(name)
-	return safe(name) && ext != "" && strings.Contains(formats[group], " "+ext+" ") && !strings.HasSuffix(low, ".tmp.csv") && !strings.HasSuffix(low, ".partial.csv")
+	allowed := readableFormats
+	if group != "" {
+		allowed = formats[group]
+	}
+	return safe(name) && ext != "" && strings.Contains(allowed, " "+ext+" ") &&
+		!strings.HasSuffix(low, ".tmp.csv") && !strings.HasSuffix(low, ".partial.csv") &&
+		!strings.HasSuffix(low, ".tmp") && !strings.HasSuffix(low, ".partial")
 }
 func (x *Index) dir(rel string) (bool, error) {
 	p := filepath.Join(x.root, rel)
@@ -98,19 +122,16 @@ func (x *Index) dir(rel string) (bool, error) {
 	}
 	return true, nil
 }
-func (x *Index) scanUnit(k string) error {
-	delete(x.units, k)
-	exp, group, _ := strings.Cut(k, "/")
-	ok, e := x.dir("outputs/" + exp)
-	if e != nil || !ok {
-		return e
-	}
-	base := "outputs/" + k
-	ok, e = x.dir(base)
+func (x *Index) scanUnit(exp string) error {
+	delete(x.units, exp)
+	delete(x.publishedDirs, exp)
+	base := "outputs/" + exp
+	ok, e := x.dir(base)
 	if e != nil || !ok {
 		return e
 	}
 	entries := unit{}
+	dirs := map[string]int64{}
 	e = filepath.WalkDir(filepath.Join(x.root, base), func(p string, d fs.DirEntry, e error) error {
 		if e != nil {
 			return e
@@ -128,9 +149,10 @@ func (x *Index) scanUnit(k string) error {
 			if !ok {
 				return filepath.SkipDir
 			}
+			dirs[rel[8:]] = created(p)
 			return nil
 		}
-		if !eligible(group, d.Name()) || d.Type()&os.ModeSymlink != 0 {
+		if !eligible("", d.Name()) || d.Type()&os.ModeSymlink != 0 {
 			return nil
 		}
 		st, e := d.Info()
@@ -143,7 +165,8 @@ func (x *Index) scanUnit(k string) error {
 		return nil
 	})
 	if e == nil {
-		x.units[k] = entries
+		x.units[exp] = entries
+		x.publishedDirs[exp] = dirs
 	}
 	return e
 }
@@ -154,12 +177,15 @@ func (x *Index) scan(dirty map[string]bool) error {
 	x.Lock()
 	defer x.Unlock()
 	x.changed = nil
+	foldersChanged := dirty == nil
 	if dirty == nil {
 		for p := range x.watches {
 			x.watcher.Remove(p)
 		}
 		x.watches = map[string]bool{}
 		x.units = map[string]unit{}
+		x.stages = map[string]int64{}
+		x.publishedDirs = map[string]map[string]int64{}
 		x.names = []string{}
 		x.history = nil
 		for _, d := range []string{"", "experiments", "outputs", ".explore"} {
@@ -180,7 +206,7 @@ func (x *Index) scan(dirty map[string]bool) error {
 					return e
 				}
 				var h struct{ Versions []edition }
-				if json.Unmarshal(b, &h) != nil || len(h.Versions) == 0 {
+				if json.Unmarshal(b, &h) != nil || h.Versions == nil {
 					return errors.New("invalid history")
 				}
 				x.history = h.Versions
@@ -193,28 +219,34 @@ func (x *Index) scan(dirty map[string]bool) error {
 				for _, p := range dirs {
 					if p.IsDir() && !strings.HasPrefix(p.Name(), "__") && safe(p.Name()) {
 						x.names = append(x.names, p.Name())
+						x.scanStages(p.Name())
 					}
 				}
 			}
 		}
 		if x.watches[filepath.Join(x.root, "outputs")] {
 			for _, exp := range x.names {
-				for group := range formats {
-					if e := x.scanUnit(exp + "/" + group); e != nil {
-						return e
-					}
+				if e := x.scanUnit(exp); e != nil {
+					return e
 				}
 			}
 		}
 	} else {
-		for k := range dirty {
-			if slices.Contains(x.names, strings.Split(k, "/")[0]) {
-				if e := x.scanUnit(k); e != nil {
+		for exp := range dirty {
+			if slices.Contains(x.names, exp) {
+				prior := x.publishedDirs[exp]
+				if e := x.scanUnit(exp); e != nil {
 					return e
 				}
-				x.changed = append(x.changed, k)
+				foldersChanged = foldersChanged || !maps.Equal(prior, x.publishedDirs[exp])
+				x.changed = append(x.changed, exp)
 			}
 		}
+	}
+	if foldersChanged {
+		x.activityRev = random()
+		close(x.activityWake)
+		x.activityWake = make(chan struct{})
 	}
 	x.prev = x.rev
 	x.rev = random()
@@ -223,14 +255,27 @@ func (x *Index) scan(dirty map[string]bool) error {
 	return nil
 }
 func (x *Index) watch() {
-	defer func() { x.Lock(); x.broken = true; close(x.wake); x.Unlock() }()
-	var trigger <-chan time.Time
+	defer func() { x.Lock(); x.broken = true; close(x.wake); close(x.activityWake); x.Unlock() }()
+	var trigger, receipts <-chan time.Time
 	dirty := map[string]bool{}
 	for {
 		select {
+		case <-receipts:
+			receipts = nil
+			if a, ok := access(x.id); ok && a.Workspace == x.workspace {
+				if _, err := x.activity(a, 0, ""); err != nil {
+					x.signalActivity()
+				}
+			}
 		case ev, ok := <-x.watcher.Events:
 			if !ok {
 				return
+			}
+			if filepath.Dir(ev.Name) == x.inbox {
+				if strings.HasSuffix(ev.Name, ".json") && !ev.Has(fsnotify.Remove) && receipts == nil {
+					receipts = time.After(120 * time.Millisecond)
+				}
+				continue
 			}
 			rel, _ := filepath.Rel(x.root, ev.Name)
 			p := strings.Split(filepath.ToSlash(rel), "/")
@@ -249,7 +294,19 @@ func (x *Index) watch() {
 				}
 				dirty = nil
 			case "experiments":
-				if len(p) > 2 || ev.Op == fsnotify.Write {
+				if len(p) > 2 {
+					if !stageName(p[len(p)-1]) || !ev.Has(fsnotify.Create|fsnotify.Remove|fsnotify.Rename) {
+						continue
+					}
+					x.RLock()
+					_, was := x.stages[strings.Join(p[1:], "/")]
+					x.RUnlock()
+					st, err := os.Lstat(ev.Name)
+					if !was && (err != nil || !st.IsDir()) {
+						continue
+					}
+				}
+				if ev.Op == fsnotify.Write {
 					continue
 				}
 				dirty = nil
@@ -259,9 +316,19 @@ func (x *Index) watch() {
 						continue
 					}
 					dirty = nil
-				} else if formats[p[2]] != "" && safe(p[1]) {
+				} else if safe(p[1]) {
+					inRaw := false
+					for _, seg := range p[2:] {
+						if strings.EqualFold(seg, "raw") {
+							inRaw = true
+							break
+						}
+					}
+					if inRaw {
+						continue
+					}
 					if dirty != nil {
-						dirty[p[1]+"/"+p[2]] = true
+						dirty[p[1]] = true
 					}
 				} else {
 					continue
@@ -309,8 +376,9 @@ func (x *Index) matches(exp string, v int) bool {
 func (x *Index) list(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	v, _ := strconv.Atoi(q.Get("version"))
+	mod := q.Get("module")
 	x.RLock()
-	if v < 0 || v > 0 && v >= len(x.history) {
+	if v < 0 || v > 0 && v >= len(x.history) || (mod != "" && formats[mod] == "") {
 		x.RUnlock()
 		w.WriteHeader(409)
 		return
@@ -324,15 +392,24 @@ func (x *Index) list(w http.ResponseWriter, r *http.Request) {
 			names = append(names, n)
 		}
 	}
-	for k, entries := range x.units {
+	for exp, entries := range x.units {
 		if q.Get("names") == "1" {
 			break
 		}
-		exp, g, _ := strings.Cut(k, "/")
-		if (partial && !slices.Contains(x.changed, k)) || (q.Get("experiment") != "" && exp != q.Get("experiment")) || (q.Get("module") != "" && g != q.Get("module")) || !slices.Contains(names, exp) {
+		if (partial && !slices.Contains(x.changed, exp)) || (q.Get("experiment") != "" && exp != q.Get("experiment")) || !slices.Contains(names, exp) {
 			continue
 		}
-		units[k] = entries
+		if mod == "" {
+			units[exp] = entries
+		} else {
+			filtered := unit{}
+			for file, m := range entries {
+				if eligible(mod, filepath.Base(file)) {
+					filtered[file] = m
+				}
+			}
+			units[exp] = filtered
+		}
 	}
 	if partial {
 		for _, k := range x.changed {
@@ -350,11 +427,11 @@ var changed = errors.New("stale file")
 
 func (x *Index) open(name string, version int, mtime int64) (*os.File, os.FileInfo, error) {
 	p := strings.Split(name, "/")
-	if len(p) < 3 || version < 0 {
+	if len(p) < 2 || version < 0 {
 		return nil, nil, os.ErrNotExist
 	}
 	x.RLock()
-	m, ok := x.units[p[0]+"/"+p[1]][name]
+	m, ok := x.units[p[0]][name]
 	ok = ok && x.matches(p[0], version)
 	x.RUnlock()
 	if !ok {
@@ -468,6 +545,9 @@ func (x *Index) events(w http.ResponseWriter, r *http.Request, allowed func() bo
 	for {
 		x.RLock()
 		rev, ch, bad := x.rev, x.wake, x.broken
+		if r.URL.Query().Get("channel") == "activity" {
+			rev, ch = x.activityRev, x.activityWake
+		}
 		x.RUnlock()
 		if bad || !allowed() {
 			return
@@ -546,44 +626,55 @@ func (x *Index) summary(w http.ResponseWriter, a Access, token string) {
 			names = append(names, n)
 		}
 	}
+	type leafMeta struct {
+		Summary    string   `json:"summary,omitempty"`
+		Verdict    string   `json:"verdict"`
+		Hypothesis string   `json:"hypothesis"`
+		Evidence   []string `json:"evidence"`
+	}
 	type entry struct {
-		Version     int      "json:\"version\""
-		Title       string   "json:\"title\""
-		Date        string   "json:\"date\""
-		Updated     string   "json:\"updated\""
-		Baseline    bool     "json:\"baseline\""
-		Experiments []string "json:\"experiments\""
-		Archived    []string "json:\"archived\""
-		Attachments []string "json:\"attachments\""
+		Version     int      `json:"version"`
+		Title       string   `json:"title"`
+		Summary     string   `json:"summary"`
+		Basis       []string `json:"basis"`
+		Date        string   `json:"date"`
+		Updated     string   `json:"updated"`
+		Baseline    bool     `json:"baseline"`
+		Experiments []string `json:"experiments"`
+		Archived    []string `json:"archived"`
+		Attachments []string `json:"attachments"`
 	}
 	h := struct {
 		Versions []entry
 		Revision string
-	}{[]entry{}, "initial"}
-	if len(x.history) > 0 {
-		path := filepath.Join(x.root, ".explore", "index.json")
+		Goal     string
+		Leaves   map[string]leafMeta
+	}{[]entry{}, "initial", "", map[string]leafMeta{}}
+	path := filepath.Join(x.root, ".explore", "index.json")
+	if info, e := os.Lstat(path); e == nil && info.Mode().IsRegular() {
 		root, e := os.OpenRoot(x.root)
 		if e != nil {
 			w.WriteHeader(409)
 			return
 		}
 		defer root.Close()
-		info, e := os.Lstat(path)
-		if e != nil || !info.Mode().IsRegular() {
-			w.WriteHeader(409)
-			return
-		}
 		raw, e := root.ReadFile(".explore/index.json")
 		if e != nil || json.Unmarshal(raw, &h) != nil || len(h.Versions) != len(x.history) {
 			w.WriteHeader(409)
 			return
 		}
 	}
+	if h.Leaves == nil {
+		h.Leaves = map[string]leafMeta{}
+	}
 	for j := range h.Versions {
 		v := &h.Versions[j]
 		v.Attachments = []string{}
 		if v.Archived == nil {
 			v.Archived = []string{}
+		}
+		if v.Basis == nil {
+			v.Basis = []string{}
 		}
 		if j == len(h.Versions)-1 {
 			v.Experiments = names
@@ -601,5 +692,10 @@ func (x *Index) summary(w http.ResponseWriter, a Access, token string) {
 			}
 		}
 	}
-	json.NewEncoder(w).Encode(result{"id": x.id, "workspace": x.workspace, "role": a.role(key), "experiments": names, "versions": h.Versions, "revision": h.Revision, "accessRevision": a.AccessRevision, "pending": pending})
+	json.NewEncoder(w).Encode(result{
+		"id": x.id, "workspace": x.workspace, "role": a.role(key),
+		"experiments": names, "versions": h.Versions, "revision": h.Revision,
+		"goal": h.Goal, "leaves": h.Leaves,
+		"accessRevision": a.AccessRevision, "pending": pending,
+	})
 }

@@ -35,7 +35,7 @@ Managed chats are tracked in `~/kuromimi/conversations/antigravity/chats.sqlite3
 
 ## Full-page conversations
 
-The Antigravity app runs the bundled KuroMimi conversations sidecar locally. In the global view, creating a conversation requests an empty desktop conversation, binds its ID and queues the workspace rules and edition for the first turn. No clipboard step or model prompt is needed. Only confirmed requests from the panel are processed. Existing unbound rows are refreshed when reopened. If the helper is disabled, enable KuroMimi's conversations entry in Sidecars and reopen the pending row. Do not create a second chat.
+The Antigravity app runs the bundled KuroMimi conversations sidecar locally. In both the global view and the side pane, creating a conversation requests an empty desktop conversation, binds its ID and queues the workspace rules and edition for the first turn. No clipboard step or model prompt is needed. Only confirmed requests from the panel are processed. Existing unbound rows are refreshed when reopened. If the helper is disabled, enable KuroMimi's conversations entry in Sidecars and reopen the pending row. Do not create a second chat.
 
 ## Verification
 

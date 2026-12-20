@@ -28,6 +28,7 @@ import (
 )
 
 type Access struct {
+	Order          []string               `json:"memberOrder,omitempty"`
 	ID             string                 "json:\"id\""
 	Workspace      string                 "json:\"workspace\""
 	Root           string                 "json:\"root\""
@@ -47,6 +48,7 @@ func access(id string) (a Access, ok bool) {
 	if e != nil || json.Unmarshal(b, &a) != nil || a.ID != id || a.Admin == "" || !filepath.IsAbs(a.Root) {
 		return
 	}
+	a.assign() // Legacy members get stable slots before any grant changes.
 	return a, true
 }
 func (a Access) allows(k string) bool {
@@ -207,7 +209,10 @@ func main() {
 		log.Fatal("Private IP required")
 	}
 	cert(ip)
+	go seedActivity()
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v1/{id}/activity", activityHandler)
+	mux.HandleFunc("POST /v1/{id}/activity", activityHandler)
 	mux.HandleFunc("GET /v1/issuer", func(w http.ResponseWriter, r *http.Request) { http.ServeFile(w, r, "ca.pem") })
 	mux.HandleFunc("POST /v1/{id}/invite", inviteHandler)
 	mux.HandleFunc("GET /v1/{id}/challenge", func(w http.ResponseWriter, r *http.Request) {

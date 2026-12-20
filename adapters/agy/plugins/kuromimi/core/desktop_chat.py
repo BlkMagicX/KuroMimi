@@ -52,8 +52,9 @@ def _ensure(db, binding):
     scope = (row["server"], row["workspace"], row["experiment"], note)
     name = chats.title(row["experiment"], note)
     marker = chats.conn.CONVERSATIONS / binding / "AGENTS.md"
-    expected = chats.instructions(scope, name, row["environment"], legacy=not key.startswith("note:"))
-    if marker.resolve() != marker or marker.read_text(encoding="utf-8") != expected:
+    if marker.resolve() != marker or not chats.valid_marker(
+        marker.read_text(encoding="utf-8"), scope, name, row["environment"], legacy=not key.startswith("note:")
+    ):
         raise ValueError("Invalid marker")
     if not db.execute("""SELECT 1 FROM chat_injections WHERE binding=? AND kind='init'
                          AND delivered=0 AND length(payload)>0""", (binding,)).fetchone():

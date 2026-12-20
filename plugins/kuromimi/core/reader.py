@@ -42,8 +42,8 @@ def index(args):
         for entries in packet["units"].values():
             for name,meta in entries.items():
                 parts=Path(name).parts
-                if (len(parts)<3 or parts[0]!=exp or Path(name).suffix.lower() not in sync.EXTENSIONS.get(parts[1],())
-                        or any(s.startswith((".","~")) or s.casefold()=="raw" for s in parts[2:])):
+                if (len(parts)<2 or parts[0]!=exp or Path(name).suffix.lower() not in sync.ALL_EXTENSIONS
+                        or any(s.startswith((".","~")) or s.casefold() in ("raw","__pycache__") for s in parts[1:])):
                     continue
                 records[name]=(meta,None)
                 result["files"].append(dict(path=name,size=meta[0],pending=False))
@@ -194,7 +194,7 @@ def native_file(args):
     if keys=={"version"}:
         item=api.remote("explore_read",args)
         return stage(name,base64.b64decode(item["data"],validate=True))
-    if keys=={"content"} and name in ("mainline.md","evolution.md","baseline.md"):
+    if keys=={"content"} and name in ("mainline.md","evolution.md","baseline.md","conclusion.md","comparison.md"):
         data=base64.b64decode(args["content"],validate=True)
         data.decode("utf-8-sig")
         return stage(name,data)

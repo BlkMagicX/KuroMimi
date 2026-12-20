@@ -38,7 +38,19 @@ def check_chat_start(chats, agy):
             if n == 2:
                 assert args["head"] == 2 and args["create"] == (args["experiment"] == "fresh")
             source = docs if n == 2 else {"mainline.md":"Earlier theory"}
-            return dict(version=n, current=n==2, revision="revision", updated="date", documents=source)
+            l0 = dict(
+                goal="Unify mechanism",
+                spine=[dict(version=1, date="2026-01-01", summary="M1", basis=[])]
+                + ([dict(version=2, date="2026-01-02", summary="M2", basis=["past"])] if n == 2 else []),
+                validLeaves=[dict(experiment="past", version=1, verdict="support", hypothesis="H1", conclusion="Historic finding", evidence=[])],
+            )
+            extra = (
+                dict(experimentFocus=dict(experiment=args["experiment"], verdict="active", hypothesis="",
+                                          conclusion="" if args.get("create") else "Current finding", evidence=[]))
+                if "experiment" in args
+                else dict(activeExperiments=[])
+            )
+            return dict(version=n, current=n==2, revision="revision", updated="date", documents=source, l0=l0, **extra)
 
     class Host:
         def create_conversation(self, name, **options):
@@ -81,6 +93,8 @@ def check_chat_start(chats, agy):
                 assert handle(dict(hookEventName="PreInvocation",conversationId=cid)) == {}
             else:
                 text = messages.pop()
+            assert text.count("Current finding") == int(exp=="existing")
+            assert text.count("Historic finding") == 1
             for skill in ("kuromimi","occam-code-skill","cube-plot-style"):
                 assert ("/" if agy else "$")+skill in text
             if exp.startswith("@"):
@@ -90,7 +104,7 @@ def check_chat_start(chats, agy):
             else:
                 assert "Earlier theory" not in text and all(text.count(v)==1 for v in docs.values())
                 assert f"experiments/{exp}/" in text and f"outputs/{exp}/" in text
-                assert "/demo/python" in text and "vector PDF" in text and "ensure_layout" in text
+                assert "/demo/python" in text and "PNG at 600 DPI" in text and "vector PDF" in text and "Markdown (.md)" in text and "ensure_layout" in text
         assert created == ["fresh"]
         if agy:
             pending = dict(args, experiment="@mainline-1", note="retry")
@@ -249,7 +263,7 @@ with tempfile.TemporaryDirectory() as tmp:
     from core import occam, chats, organize
     assert server.VERSION == json.loads(Path("plugins/kuromimi/plugin.json").read_bytes())["version"]
     assert all(server.TOOLS[n]["_meta"]["ui"]["visibility"]==["app"] for n in server.PANEL)
-    assert server.PANEL == set(occam.OPS) | server.updates.OPS | {"team_panel","panel_session"}
+    assert server.PANEL == set(occam.OPS) | server.updates.OPS | {"team_panel","panel_session","activity_panel"}
     def update(op, **args):
         return server.invoke(dict(name="update_"+op, arguments=args))
     with patch.object(server.updates,"release") as github, patch.object(server.updates,"install") as install:
@@ -296,6 +310,13 @@ with tempfile.TemporaryDirectory() as tmp:
             ("run","full",{}),("shell","full",{}),("start","full",{})):
             cli.check_access(SimpleNamespace(action=action,**opts))
             check.assert_called_with("access_check",dict(scope=scope,operation=action))
+        cli.check_access(SimpleNamespace(action="write", path="outputs/trial/report/notes.md"))
+        for ext in ("html", "txt", "json", "pdf"):
+            try:
+                cli.check_access(SimpleNamespace(action="write", path="outputs/trial/report/notes."+ext))
+            except ValueError:
+                continue
+            raise AssertionError("Expected Markdown-only reports")
         try:
             cli.check_access(SimpleNamespace(action="write",path="outputs/trial/report/conclusion.md"))
         except ValueError:
@@ -307,6 +328,14 @@ with tempfile.TemporaryDirectory() as tmp:
     assert ("com.google.antigravity/ui" in server.TOOLS["kuromimi"]["_meta"]) == occam.AGY
     assert ("openai/ui" in server.TOOLS["kuromimi"]["_meta"]) != occam.AGY
     assert chats.title("trial","test")=="KuroMimi-trial-test"
+    from core import bindings as _b
+    for _sc, _nm, _ev in (
+        (("example", "/demo", "trial", "test"), "KuroMimi-trial-test", "system"),
+        (("example", "/demo", "@mainline-1", "idea"), "KuroMimi-主线1-idea", "只读"),
+    ):
+        assert _b.valid_marker(_b.instructions(_sc, _nm, _ev), _sc, _nm, _ev)
+        assert _b.valid_marker(_b._instructions_v250(_sc, _nm, _ev), _sc, _nm, _ev)
+        assert not _b.valid_marker(_b._instructions_v250(_sc, _nm, _ev) + "tampered", _sc, _nm, _ev)
     assert "ensure_layout" in chats.thread_context(chats.instructions(("example","/demo","trial","test"),"trial","system"))
     assert organize.pins("example","/demo")=={"experiment":[],"chat":[]}
     assert (home/"conversations"/occam.CLIENT.lower()/"chats.sqlite3").exists()

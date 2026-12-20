@@ -15,6 +15,12 @@ from pathlib import Path
 
 REGISTRY = Path.home() / ".local/share/kuromimi/workspaces.json"
 MODULES = ("fig", "tab", "report")
+KIND_EXTENSIONS = {
+    "fig": {".pdf", ".png", ".svg", ".jpg", ".jpeg", ".eps", ".tif", ".tiff", ".webp"},
+    "tab": {".csv", ".json", ".jsonl"},
+    "report": {".json", ".jsonl", ".md", ".markdown", ".pdf", ".html", ".htm", ".txt", ".docx", ".tex", ".rst", ".ipynb"},
+}
+SYNC_EXTENSIONS = set().union(*KIND_EXTENSIONS.values())
 
 
 def registration():
@@ -60,10 +66,12 @@ def all_experiments():
 
 # Workspace ownership is independent of mainline editions.
 EXPERIMENT_WRITES = frozenset({
-    "explore_conclusion_save", "experiment_prepare", "experiment_confirm",
+    "explore_conclusion_save", "explore_leaf_save", "experiment_prepare", "experiment_confirm",
     "occam_ensure", "occam_apply", "start_experiment", "resume_experiment", "stop_experiment",
 })
-WORKSPACE_WRITES = EXPERIMENT_WRITES | {"access_check", "register_workspace", "unregister_workspace"}
+WORKSPACE_WRITES = EXPERIMENT_WRITES | {
+    "explore_goal_save", "access_check", "register_workspace", "unregister_workspace",
+}
 
 
 WORKSPACE_READS = frozenset({
@@ -124,6 +132,53 @@ def store_access(key,record):
         Path(tmp.name).unlink(missing_ok=True)
 
 
+def activity_receipt(actor, action, name, target="", registry=None):
+    """Queue only metadata on the server after a verified, successful mutation."""
+    import base64, hashlib, json, os, secrets, sys, time
+    from pathlib import Path
+    def digest(text):
+        return base64.urlsafe_b64encode(hashlib.sha256(text.encode()).digest()).decode().rstrip("=")
+    registry = registry or Path.home()/".local/share/kuromimi/workspaces.json"
+    try:
+        if not actor or not registry.is_file():
+            return
+        ws = str(Path.cwd())
+        key = next((k for k,v in json.loads(registry.read_bytes()).items() if v==ws), None)
+        if not key or Path(key).name!=key:
+            return
+        pointer=registry.parent/"access-root"
+        base=Path(pointer.read_text().strip()) if pointer.exists() else registry.parent/"access"
+        if not base.is_absolute() or base.is_relative_to(Path.cwd()):
+            return
+        acl=json.loads((base/(key+".json")).read_bytes())
+        if acl["workspace"]!=ws or acl["id"]!=key:
+            return
+        if actor!=acl["admin"] and acl["members"].get(actor,{}).get("role") not in ("full","experiment"):
+            return
+        folder=base.parent/"activity"/digest("\n".join((key,ws,acl["admin"])))/"inbox"
+        folder.mkdir(parents=True,exist_ok=True,mode=0o700)
+        now=time.time_ns()
+        tag=str(now)+"-"+secrets.token_hex(8)
+        tmp=folder/("."+tag)
+        try:
+            with tmp.open("x") as f:
+                json.dump(dict(actor=digest(actor),action=action,name=name,target=target,at=now//10**9),f)
+            os.replace(tmp,folder/(tag+".json"))
+        finally:
+            tmp.unlink(missing_ok=True)
+    except (OSError, ValueError, KeyError, TypeError):
+        print("KuroMimi: unable to store participation metadata",file=sys.stderr)
+
+
+def member_order(acl):
+    import hashlib
+    slots=acl.setdefault("memberOrder",[])
+    ids={k:base64.urlsafe_b64encode(hashlib.sha256(k.encode()).digest()).decode().rstrip("=")
+         for k in acl["members"]}
+    slots.extend(sorted(set(ids.values())-set(slots)))
+    return {k:slots.index(v)+1 for k,v in ids.items()}
+
+
 def workspace_access(key):
     path=access_file(key)
     if not path.exists():
@@ -155,29 +210,36 @@ def read_history():
     try:
         mode = root.lstat().st_mode
     except FileNotFoundError:
-        return {"versions": [], "devices": [], "revision": "initial"}
+        return {"versions": [], "devices": [], "revision": "initial", "goal": "", "leaves": {}}
     if not stat.S_ISDIR(mode):
         raise ValueError("主线目录异常。")
     file = root / "index.json"
     if file.is_symlink() or not file.is_file():
         raise ValueError("主线索引缺失，请先检查 .explore。")
     data = json.loads(file.read_text(encoding="utf-8"))
-    versions = data["versions"]
-    if not versions or not data["devices"] or not data["revision"]:
+    versions = data.get("versions")
+    if not isinstance(versions, list) or not data.get("devices") or not data.get("revision"):
         raise ValueError("主线索引异常。")
-    reserved=set()
+    goal = data.setdefault("goal", "")
+    leaves = data.setdefault("leaves", {})
+    if not isinstance(goal, str) or "\0" in goal or not isinstance(leaves, dict):
+        raise ValueError("科研树索引元数据异常。")
+    reserved = set()
     for i, v in enumerate(versions, 1):
-        if i<len(versions):
-            names=v["experiments"]
-            if (not isinstance(names,list) or any(not n or Path(n).name!=n or n.startswith(".") for n in names)
+        if i < len(versions):
+            names = v["experiments"]
+            if (not isinstance(names, list) or any(not n or Path(n).name != n or n.startswith(".") for n in names)
                     or any(n.casefold() in reserved for n in names)):
                 raise ValueError("历史实验归属异常。")
             reserved.update(n.casefold() for n in names)
         if v["version"] != i or (root / str(i)).is_symlink():
             raise ValueError("主线版本异常。")
-    outline = root / str(len(versions)) / "mainline.md"
-    if outline.is_symlink() or not outline.is_file():
-        raise ValueError("当前主线缺少有效的 .explore 总纲。")
+        if not isinstance(v.get("summary", ""), str) or not isinstance(v.get("basis", []), list):
+            raise ValueError("主线版本摘要或依据异常。")
+    if versions:
+        outline = root / str(len(versions)) / "mainline.md"
+        if outline.is_symlink() or not outline.is_file():
+            raise ValueError("当前主线缺少有效的 .explore 总纲。")
     return data
 
 
@@ -203,43 +265,43 @@ def inventory(experiment, module, listen, historical=False, *, scope=None):
     outputs = {p.name for p in roots[1].iterdir()}
     if scope is None:
         scope = all_experiments() if historical else experiment_names()
+    allowed_exts = KIND_EXTENSIONS[module] if module else SYNC_EXTENSIONS
     for exp in scope:
         if (experiment and experiment != exp) or exp not in outputs:
             continue
         out = roots[1] / exp
         if not directory(out):
             continue
+        results = units[exp] = {}
         listen(out)
-        for name in MODULES:
-            folder = out / name
-            if (module and module != name) or not directory(folder):
-                continue
-            results = units[folder.relative_to(roots[1]).as_posix()] = {}
-            listen(folder)
-            for parent, dirs, files in os.walk(folder, onerror=lambda e: sys.exit(str(e))):
-                dirs[:] = [
-                    d
-                    for d in dirs
-                    if d.casefold() not in ("raw", "__pycache__") and directory(Path(parent) / d)
+        for parent, dirs, files in os.walk(out, onerror=lambda e: sys.exit(str(e))):
+            dirs[:] = [
+                d
+                for d in dirs
+                if d.casefold() not in ("raw", "__pycache__", "node_modules", "venv")
+                and not d.startswith((".", "~"))
+                and directory(Path(parent) / d)
+            ]
+            for d in dirs:
+                listen(Path(parent) / d)
+            for f in sorted(files):
+                if f.startswith((".", "~")) or f.lower().endswith((".tmp.csv", ".partial.csv", ".tmp", ".partial")):
+                    continue
+                if Path(f).suffix.lower() not in allowed_exts:
+                    continue
+                path = Path(parent) / f
+                try:
+                    st = path.lstat()
+                except FileNotFoundError:
+                    continue
+                if not stat.S_ISREG(st.st_mode):
+                    continue
+                results[path.relative_to(roots[1]).as_posix()] = [
+                    st.st_size,
+                    st.st_mtime_ns,
+                    st.st_ctime_ns,
+                    st.st_ino,
                 ]
-                for d in dirs:
-                    listen(Path(parent) / d)
-                for f in sorted(files):
-                    path = Path(parent) / f
-                    if f.startswith((".", "~")):
-                        continue
-                    try:
-                        st = path.lstat()
-                    except FileNotFoundError:
-                        continue
-                    if not stat.S_ISREG(st.st_mode):
-                        continue
-                    results[path.relative_to(roots[1]).as_posix()] = [
-                        st.st_size,
-                        st.st_mtime_ns,
-                        st.st_ctime_ns,
-                        st.st_ino,
-                    ]
     return units
 
 
@@ -254,7 +316,8 @@ using System.IO;
 using System.Text.RegularExpressions;
 public class KuroMimiEvents {
     static bool Match(string path) {
-        return Regex.IsMatch(path.Replace('\\','/'), @"^[^/.][^/]*(?:/(?:fig|tab|report)(?:/.*)?)?$");
+        string norm = path.Replace('\\','/');
+        return !Regex.IsMatch(norm, @"(^|/)(?:[\.~]|raw(?:/|$)|__pycache__(?:/|$))", RegexOptions.IgnoreCase);
     }
     static void Signal() { Console.WriteLine("event"); }
     static FileSystemWatcher Listen(string folder, bool recursive) {

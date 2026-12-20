@@ -4,10 +4,15 @@ const lineCall=(op,args={})=>call('explore_'+op,{id:state.id,...args});
 const from64=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
 const readDoc=async(n,path)=> (await lineCall('read',{version:String(n),path})).data;
 const decodeDoc=data=>new TextDecoder('utf-8',{fatal:true}).decode(from64(data));
+const docTitles={
+  'mainline.md':'主干',
+  'baseline.md':'实验底座',
+  'evolution.md':'演进变量'
+};
 const docHints={
-  'mainline.md':'研究主题、背景、已有工作、洞见、核心推导与待解问题',
-  'evolution.md':'相对上一版的变化与原因',
-  'baseline.md':'对比基线、模型、数据与算法'
+  'mainline.md':'核心问题、方法与推导',
+  'evolution.md':'相对上一版的变化',
+  'baseline.md':'对比方法、数据集与评测设置'
 };
 function plainPaper(text){
   // Preserve TeX through Markdown parsing and use the bundled KaTeX fonts for layout.
@@ -40,30 +45,174 @@ function paintTheory(chats){
   list.replaceChildren();
   chatRows(list,key,chats.filter(c=>c.experiment===key));
 }
+function assistInput(input,field,scope={}){
+  if(state.id&&!state.shared)globalThis.KuroMimiWorkbench.assistInput(input,{bridge:createHostBridge(),field,...scope})
+}
+function createHostBridge(){
+  return {
+    agy,
+    clientName,
+    getState:()=>state,
+    getPin:()=>pin,
+    call,
+    guard,
+    info,
+    ask,
+    subexperiments:name=>experimentFolders.keys(name),
+    unitFor:path=>experimentFolders.owner(path),
+    showTab:tab=>{
+      if(tab==='Sync')state.filterVersion=0;
+      return show(tab,true,true)
+    },
+    selectExperiment,
+    previewDocument,
+    async previewConclusion(version,experiment,text){
+      if(await openSyncReader(version,experiment))await previewMarkdown(experiment+' · 实验结论','conclusion.md',text)
+    },
+    renderDraft,
+    readDocBase64:readDoc,
+    decodeBase64Utf8:decodeDoc,
+    editLine,
+    editConclusionDialog:(experiment,current)=>editConclusion({id:state.id,experiment},current),
+    createExperimentWithHypothesis:async({experiment,note,hypothesis})=>{
+      const scope={experiment,note};
+      const extra={environment:state.environment,...(hypothesis?{hypothesis}:{})};
+      const result=await chatCommit('new',scope,extra);
+      checks.delete(state);
+      selectExperiment(experiment);
+      await chatResult(result,scope)
+    },
+    createChatFor:async experiment=>{
+      const scope=await chatPrompt(experiment);
+      if(!scope)return;
+      const result=await chatCommit('add',scope,{environment:state.environment});
+      await chatResult(result,scope)
+    },
+    openChat:async chat=>{
+      const scope={experiment:chat.experiment,note:chat.note};
+      const result=await call('chat_open',{...scope,binding:chat.binding,...chatSurface()});
+      await chatResult(result,scope,chat.binding)
+    },
+    renameChat:async chat=>{
+      const scope={experiment:chat.experiment,note:chat.note};
+      const target=await renamePrompt('重命名对话',chat.note,'只修改自定义注释，'+clientName+' 中的对话名称会同步更新。','重命名',noteScope(chat.experiment));
+      if(!target)return;
+      const result=await chatCommit('rename',scope,{binding:chat.binding,target});
+      if(!result.renamed)await chatResult(result,scope,chat.binding)
+    },
+    archiveChat:async chat=>{
+      const scope={experiment:chat.experiment,note:chat.note};
+      if(!await ask('归档「'+chat.note+'」？','可在 '+clientName+' 的已归档对话中恢复。实验文件不受影响。'))return;
+      const result=await chatCommit('archive',scope,{binding:chat.binding});
+      if(!result.archived)await chatResult(result,scope,chat.binding)
+    },
+    deleteChat:async chat=>{
+      const scope={experiment:chat.experiment,note:chat.note};
+      const title=chat.title||chatName(chat.experiment,chat.note);
+      if(!await chatPrompt(chat.experiment,title,''))return;
+      const result=await chatCommit('delete',scope,{binding:chat.binding});
+      if(!result.deleted)await chatResult(result,scope,chat.binding)
+    },
+    citeInTheoryChat:async chat=>{
+      await citeResult({experiment:chat.experiment,note:chat.note},chat.binding)
+    },
+    togglePin:async(experiment,binding)=>{
+      const on=isPinned(binding?'chat':'experiment',binding||experiment);
+      const nextPins=await call('panel_pin',{experiment,...(binding?{binding}:{}),action:on?'unpin':'pin'});
+      state.pins=nextPins;
+      return nextPins
+    },
+    renameExperiment,
+    changeExperimentLifecycle:(action,name)=>changeExperiment(action,name),
+    openArchivesDialog:archivedExperiments,
+    inheritHistoricalExperiment:async(version,name)=>{
+      const target=await renamePrompt('继承实验代码','','只复制「'+name+'」的代码，使用新实验名，不带入结果、会话或对话。','继续');
+      if(!target)return;
+      const latest=await lineCall('state');state.history=latest;
+      updateRole(latest.role);
+      if(!canEditExperiment())throw Error('当前设备仅可阅读和同步。');
+      if(await commitLine('inherit',{version,experiment:name,target},'创建「'+target+'」？','新实验归入当前主线 '+latest.versions.length+'。')){
+        checks.delete(state);
+        selectExperiment(target);
+        await show('Explore')
+      }
+    },
+    openHistoricalResults:oldResults,
+    openLocalFolder:experiment=>call('open_folder',{experiment}),
+    toggleLocalSyncExclusion:async name=>{
+      const restore=Boolean(state.sync?.excluded?.includes(name));
+      const detail=restore?'此实验将重新纳入同步范围，不会立即下载。':
+        '将停止同步此实验。服务器文件和运行中的任务不受影响。';
+      if(!await ask((restore?'恢复':'移除')+'「'+name+'」的'+(restore?'本地同步':'本地副本')+'？',detail,!restore))return;
+      const result=await call(restore?'restore_local_sync':'remove_local_copy',{id:state.id,experiment:name,confirm:name});
+      if(state.sync)state.sync.excluded=result.excluded;
+      info(restore?'已恢复同步范围。可在同步页按需拉取。':
+        (result.trashed?(state.sync?.windows?'已移至回收站，已停止该实验的本地同步。':'已移至废纸篓，已停止该实验的本地同步。'):'已停止该实验的本地同步。'))
+    },
+    recheckLayout,
+    manageAccess,
+    showDevice,
+    visitSubject:subject=>{void participation.visit(subject)},
+    mountParticipantGroup:(el,subject)=>{if(el)el.replaceChildren(participation.group(subject))}
+  }
+}
 async function exploreView(reuse=false){
+  if(!state.id){
+    const expData=await call('list_experiments');
+    updateRole(expData.role);
+    state.experiments=expData.experiments||[];
+    state.pins=expData.pins||{experiment:[],chat:[]};
+    state.running=expData.running||[];
+    const unregData={
+      versions:[],revision:'initial',experiments:state.experiments,archived:[],
+      goal:'',leaves:{},conclusions:{},role:expData.role||'full',allowed:false,isAdmin:false
+    };
+    globalThis.KuroMimiWorkbench.mountExploreWorkbench({
+      container:content,
+      bridge:createHostBridge(),
+      data:unregData,
+      chats:expData.chats||[],
+      pins:state.pins,
+      running:state.running,
+      experiment:state.experiment
+    });
+    return
+  }
   const load=async()=>{
-    const [data,local]=await Promise.all([lineCall('state'),call('chat_list')]);
-    return {data,local}
+    const [data,local]=await Promise.all([lineCall('state',{action:'overview'}),call('chat_list')]);
+    return {data,local,running:data.running||[]}
   };
-  return pageRead('Explore',load,({data,local})=>{
+  return pageRead('Explore',load,({data,local,running})=>{
+    updateRole(data.role);
     state.pins=local.pins;
-    const follow=state.history&&state.line===state.history.versions.length;
     state.history=data;
-    state.line=!follow&&data.versions[state.line-1]?state.line:data.versions.length;
-    return showLine(state.line,'mainline.md',local.chats)
-  },reuse&&nativeFiles)
+    state.versions=data.versions;
+    state.experiments=data.experiments;
+    state.running=running;
+    state.line=data.versions.length;
+    globalThis.KuroMimiWorkbench.mountExploreWorkbench({
+      container:content,
+      bridge:createHostBridge(),
+      data,
+      chats:local.chats||[],
+      pins:local.pins||{experiment:[],chat:[]},
+      running,
+      experiment:state.experiment
+    })
+  },reuse)
 }
 async function showLine(n,path='mainline.md',chats=visibleChats?.chats||[],fallback=false){
   closeReader();
   updateRole(state.history.role);
   const data=state.history,versions=data.versions,head=versions.length,v=versions[n-1];
   const isHead=n===head;
-  const native=nativeFiles&&!fallback;
-  const base64=!native&&n?await readDoc(n,path):'';
   async function documentClick(version,key){
-    if(!native)return showLine(version,key);
-    if(version!==state.line)await showLine(version);
-    if(!await openNative({version:String(version),path:key}))return showLine(version,key,chats,true)
+    await displayDocument(version,key);
+    void participation.visit('v:'+version)
+  }
+  async function displayDocument(version,key){
+    if(version!==state.line)await showLine(version,key);
+    else await previewDocument(version,key)
   }
   state.line=n;
   state.linePath=path;
@@ -84,9 +233,10 @@ async function showLine(n,path='mainline.md',chats=visibleChats?.chats||[],fallb
     tools.append(next)
   }
   if(data.isAdmin&&data.pendingCount)tools.append(btn('待审批 '+data.pendingCount,manageAccess));
+  if(n)tools.append(participation.group('v:'+n));
   tools.append(moreButton('主线设置',entry=>{
     if(head&&isHead&&data.allowed){
-      for(const [file,label] of [['mainline.md','修改总纲'],['baseline.md','修改基线'],['evolution.md','修改变化说明']]){
+      for(const [file,label] of [['mainline.md','修改主干'],['baseline.md','修改实验底座'],['evolution.md','修改演进变量']]){
         if(file==='baseline.md'&&!v.baseline||file==='evolution.md'&&n===1)continue;
         entry(label,'pencil',()=>editLine(file))
       }
@@ -98,7 +248,7 @@ async function showLine(n,path='mainline.md',chats=visibleChats?.chats||[],fallb
 
   for(const item of [...versions].reverse()){
     const k=item.version;
-    const pick=btn('主线 '+k,()=>showLine(k));
+    const pick=btn('主线 '+k,async()=>{await showLine(k);void participation.visit('v:'+k)});
     pick.title=item.title||item.date;
     pick.setAttribute('aria-current',String(k===n));
     if(k===head){
@@ -124,20 +274,15 @@ async function showLine(n,path='mainline.md',chats=visibleChats?.chats||[],fallb
     visibleChats=null;
   }else{
     const tabs=barOf();
-    for(const [key,title] of [['mainline.md','总纲'],['evolution.md','变化'],['baseline.md','基线']]){
+    for(const [key,title] of [['mainline.md','主干'],['evolution.md','演进变量'],['baseline.md','实验底座']]){
       if(key==='evolution.md'&&n===1||key==='baseline.md'&&!v.baseline)continue;
       const b=btn(title,()=>documentClick(n,key));
-      if(!native)b.setAttribute('aria-pressed',String(path===key));
+      b.setAttribute('aria-pressed',String(path===key));
       tabs.append(b)
     }
-    if(v.attachments.length||native&&n>1)tabs.append(moreButton('更多文档',entry=>{
-      if(native&&n>1)entry('对照上版总纲','diff',async()=>{
-        if(!await openNative({version:String(n),path:'mainline.md',action:'compare'})){
-          await showLine(n,'evolution.md',chats,true);
-          await comparePapers(n,content.querySelector('.line-paper'))
-        }
-      });
-      for(const a of v.attachments)entry(a,fileIcon(a),()=>previewDocument(n,'attachments/'+a))
+    if(v.attachments.length||n>1)tabs.append(moreButton('更多文档',entry=>{
+      if(n>1)entry('对照上版主干','diff',()=>previewDocument(n,'mainline.md',true));
+      for(const a of v.attachments)entry(a,fileIcon(a),async()=>{await previewDocument(n,'attachments/'+a);void participation.visit('v:'+n)})
     }));
     tabs.append(node('small',v.date));
     main.append(tabs);
@@ -149,48 +294,20 @@ async function showLine(n,path='mainline.md',chats=visibleChats?.chats||[],fallb
     theory.ontoggle=()=>{if(theory.isConnected)state.theoryOpen=theory.open};
     if(!state.shared){main.append(theory);paintTheory(chats)}
   }
-  if(!base64)return;
-  const body=node('div',null,'preview-body line-paper');
-  if(path==='evolution.md'){
-    const compare=btn('对照上版总纲',async()=>{
-      if(body.querySelector('.previous')){body.querySelector('.previous').remove();compare.textContent='对照上版总纲';return}
-      await comparePapers(n,body);compare.textContent='收起对照'
-    });
-    main.append(barOf(node('small','主线 '+(n-1)+' → '+n),compare));
-    body.classList.add('evolution')
-  }
-  const text=decodeDoc(base64);
-  await previewAssets('md',text);
-  body.append(plainPaper(text));main.append(body)
-}
-async function comparePapers(n,body){
-  const [before,after]=await Promise.all([readDoc(n-1,'mainline.md'),readDoc(n,'mainline.md')]);
-  const area=node('div',null,'previous');
-  for(const [k,raw] of [[n-1,before],[n,after]]){
-    const text=decodeDoc(raw);
-    await previewAssets('md',text);
-    const side=node('section');side.append(node('strong','主线 '+k),plainPaper(text));area.append(side)
-  }
-  body.append(area);
+  if(n)await previewDocument(n,path)
 }
 // Read from the registered host on activation, independently of output sync.
 let refreshingLine=false,lastLineCheck=0;
 async function refreshLine(){
-  const current=state,previous=state.history,epoch=pageEpoch;
-  const idle=()=>current===state&&epoch===pageEpoch&&previous===state.history&&
-    !locked&&!document.hidden&&!owner&&!switcher.open&&document.querySelector('nav [data-page="Explore"].active')&&
+  const idle=()=>!locked&&!document.hidden&&!owner&&!switcher.open&&
+    document.querySelector('nav [data-page="Explore"].active')&&
     !document.querySelector('dialog[open],.exp-actions:popover-open');
-  if(!previous||!idle()||refreshingLine||Date.now()-lastLineCheck<1200)return;
-  refreshingLine=true;lastLineCheck=Date.now();
-  try{
-    const data=await lineCall('state');
-    if(!idle()||(data.revision===previous.revision&&data.draft===previous.draft&&data.role===previous.role&&data.accessRevision===previous.accessRevision))return;
-    const follow=state.line===previous.versions.length;
-    invalidatePages();state.history=data;
-    await showLine(follow?data.versions.length:state.line,follow&&previous.versions.length!==data.versions.length?'mainline.md':state.linePath,
-      visibleChats?.chats||[],state.lineFallback)
-  }catch(e){if(idle())info('主线刷新失败。'+e.message,true)}
-  finally{refreshingLine=false}
+  if(!state.id||!idle()||refreshingLine||Date.now()-lastLineCheck<1500)return;
+  if(typeof globalThis.__kuromimiRefreshWorkbench==='function'){
+    refreshingLine=true;lastLineCheck=Date.now();
+    try{await globalThis.__kuromimiRefreshWorkbench()}
+    finally{refreshingLine=false}
+  }
 }
 window.addEventListener('focus',refreshLine);
 document.addEventListener('visibilitychange',refreshLine);
@@ -224,7 +341,7 @@ async function editLine(path){
   if(!path&&(!draft||draft.ticket!==data.draft))throw Error('草稿已变化，请刷新。');
   path=path||draft.path;
   const original=decodeDoc(await readDoc(version,path)).replace(/\r\n?/g,'\n');
-  const form=node('form',null,'publication revision'),preview=node('div',null,'preview-body');
+  const form=node('form',null,'publication revision'),preview=node('aside',null,'draft-reader');
   const before=node('details'),source=node('div',null,'preview-body');
   before.append(node('summary','查看原文'),source);
   const agent=node('details'),prompt=input('告诉本机 Agent 如何修改'),generate=node('button','生成修改');
@@ -238,8 +355,8 @@ async function editLine(path){
   selectFile.type='button';selectFile.append(fileIcon(path),fileLabel);selectFile.onclick=()=>choose.click();
   const fileRow=node('div',null,'publication-item');fileRow.append(selectFile);
   async function render(value,label){
-    await previewAssets('md',value);
-    preview.replaceChildren(plainPaper(value));
+    await renderDraft(preview,path,value);
+    preview.append(before);
     fileLabel.textContent=label;selectFile.title=label;
     text=value;before.hidden=value===original
   }
@@ -269,7 +386,7 @@ async function editLine(path){
   prompt.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing){e.preventDefault();generate.click()}};
   form.onsubmit=e=>{e.preventDefault();if(!ok.disabled)form.closest('dialog').close('ok')};
   const actions=row(choose,...(draft?[discard]:[]),cancel,ok);actions.classList.add('publication-actions');
-  form.append(node('h3','主线 '+version+' · '+path),picker,fileRow,preview,before,agent,error,actions);
+  form.append(node('h3','主线 '+version+' · '+(docTitles[path]||path)),picker,fileRow,agent,error,actions,preview);
   await previewAssets('md',original);
   source.append(plainPaper(original));
   await render(draft?.content??original,draft?'修改草稿':'导入 Markdown 文件');
@@ -295,6 +412,7 @@ function conclusionRow(name,version=0){
     const current=state;
     const data=await call('conclusion_read',scope);
     if(!box.isConnected||state!==current)return;
+    if(!edit&&data.text)void participation.visit('e:'+name);
     const text=!version&&canEditExperiment()&&(edit||!data.text)?await editConclusion(scope,data):data.text;
     if(text==null||!box.isConnected)return;
     await previewAssets('md',text);
@@ -313,8 +431,8 @@ function conclusionRow(name,version=0){
 async function editConclusion(scope,data){
   const form=node('form',null,'publication revision'),editor=node('textarea');
   editor.setAttribute('aria-label','实验结论');editor.value=data.text;editor.spellcheck=false;
-  editor.placeholder='输入结论，或用 + 导入 Markdown 或文本文件';
-  const count=node('small'),error=node('p',null,'error'),cancel=node('button','取消'),save=node('button','保存到服务器','accent');
+  editor.placeholder='输入实验结论';
+  const count=node('small'),error=node('p',null,'error'),cancel=node('button','取消'),save=node('button','保存','accent');
   count.setAttribute('aria-live','polite');error.setAttribute('role','alert');
   const {picker,choose}=documentImport('导入实验结论','.md,.txt',text=>{
     if(Array.from(text).length>1500)throw Error('文件超过 1500 个字符，未替换当前内容。');
@@ -333,7 +451,8 @@ async function editConclusion(scope,data){
   const actions=row(choose,count,cancel,save);actions.classList.add('publication-actions');
   const title=node('h3',scope.experiment+' · 实验结论');
   form.append(title,picker,editor,error,actions);
-  save.title='保存到服务器的 report/conclusion.md';
+  assistInput(editor,"conclusion",{experiment:scope.experiment});
+  save.title='保存';
   update();
   while(await showForm(form,'实验结论')){
     try{
@@ -371,7 +490,7 @@ async function publicationForm(action){
   const required=slots.filter(name=>head||name==='mainline.md');
   const files=new Map(),reviewed=new Set();
   const form=node('form',null,'publication'),list=node('div',null,'publication-files');
-  const error=node('p',null,'error'),preview=node('div',null,'preview-body');
+  const error=node('p',null,'error'),preview=node('aside',null,'draft-reader');
   const picker=node('input'),ok=node('button','继续','accent'),cancel=node('button','取消');
   picker.type='file';picker.hidden=true;
   error.setAttribute('role','alert');
@@ -395,10 +514,7 @@ async function publicationForm(action){
     list.inert=busy
   }
   async function read(name,item){
-    const text=decodeDoc(item.data);
-    if(await openNative({path:name,content:item.data}))return;
-    await previewAssets('md',text);
-    if(files.get(name)===item)preview.replaceChildren(plainPaper(text))
+    if(files.get(name)===item)await renderDraft(preview,name,decodeDoc(item.data))
   }
   function draw(){
     list.replaceChildren();preview.replaceChildren();
@@ -511,6 +627,8 @@ async function manageAccess(){
   for(const key of keys){
     const b=node('button'),label=data.members[key]?.label;
     b.type='button';b.title=key;
+    const seat=data.memberSlots?.[key];
+    if(seat)b.append(participation.badge(seat));
     b.append(node('span',label?label+' · '+key.slice(-6):'设备 · '+key.slice(-10)),node('small',roleLabels[roleOf(key)]),icon('right'));
     b.onclick=()=>{target=key;form.closest('dialog').close('ok')};
     list.append(b)
@@ -567,7 +685,7 @@ async function inheritExperiment(n,name){
   }
 }
 async function resultPicker(n,name='',cite=false){
-  const {files}=await lineCall('files',{version:String(n)});
+  const {files}=await lineCall('files',{version:String(n),...(cite?{action:'cite'}:{})});
   const form=node('form'),list=node('div',null,'browser-rows');
   const title=cite?'引用实验成果':name;
   const cancel=node('button','取消');cancel.type='button';cancel.onclick=()=>form.closest('dialog').close();
@@ -589,27 +707,35 @@ async function resultPicker(n,name='',cite=false){
 }
 async function oldResults(n,name){
   const path=await resultPicker(n,name);
-  if(path)await previewDocument(n,path)
+  if(path){await previewDocument(n,path);void participation.visit('e:'+name)}
 }
-async function previewDocument(n,path){
-  if(await openNative({version:String(n),path}))return;
-  const bytes=from64(await readDoc(n,path)),ext=extOf(path);
-  await previewAssets(ext);
-  const dlg=node('dialog',null,'line-preview'),body=node('div',null,'preview-body'),tools=barOf();
-  const done=node('button','完成');done.onclick=()=>dlg.close();
-  dlg.append(barOf(fileIcon(path),node('strong',path.split('/').pop(),'reader-name'),done),tools,body);
-  document.querySelector('main').append(dlg);
-  let dispose;
-  dlg.onclose=()=>{dispose?.();dlg.remove()};
-  dlg.showModal();
-  if(ext==='pdf'||Object.hasOwn(imageTypes,ext))dispose=visualPreview(bytes,ext,body,tools);
-  else{
-    try{
-      const text=new TextDecoder('utf-8',{fatal:true}).decode(bytes);
-      if(text.includes('\0'))throw Error();
-      await previewAssets(ext,text);
-      if(ext==='md')body.append(plainPaper(text));else textPreview(text,ext,body,tools)
-    }catch{body.replaceChildren(node('p','此附件已保存，暂不支持在线预览。'))}
+async function openSyncReader(version,experiment){
+  const workspace=state;
+  closePreview();
+  const old=version&&version<state.versions?.length?version:0;
+  state.filterVersion=old;
+  if(old){
+    state.historySelections??={};
+    if(experiment)state.historySelections[old]=experiment
+  }else selectExperiment(experiment??(state.syncTab?.old?'':state.syncTab?.exp||''));
+  await show('Sync',true,true);
+  return workspace===state&&workspaceBody.classList.contains('syncing')
+}
+async function previewDocument(n,path,compare=false){
+  const experiment=path.startsWith('outputs/')?path.split('/')[1]:undefined;
+  if(!await openSyncReader(n,experiment))return;
+  const title=docTitles[path]?'主线 '+n+' · '+docTitles[path]:path.split('/').pop();
+  const item=openPreview(title,{version:String(n),path});
+  try{
+    const bytes=from64(await readDoc(n,path));
+    if(!item.current())return;
+    if(compare&&n>1){
+      const previous=decodeDoc(await readDoc(n-1,'mainline.md'));
+      if(item.current())await previewMarkdown(title+' · 对照','comparison.md',
+        '# '+title+'\n\n'+new TextDecoder().decode(bytes)+'\n\n---\n\n# 上一版主干（主线 '+(n-1)+'）\n\n'+previous);
+    }else await renderPreview(item,bytes)
+  }catch(e){
+    if(item.current())item.body.replaceChildren(node('p',e.message||'暂不支持此格式。','error'))
   }
 }
 async function citeResult(scope,binding){
@@ -619,7 +745,7 @@ async function citeResult(scope,binding){
   const args={...scope,binding,path};
   if(extOf(path)==='pdf'){
     await renderer('pdf');
-    const pdf=await globalThis.pdfjsLib.getDocument({data:from64(await readDoc(n,path)),isEvalSupported:false,enableXfa:false,useWasm:false,useSystemFonts:true}).promise;
+    const pdf=await globalThis.pdfjsLib.getDocument({data:from64((await lineCall('read',{version:String(n),path,action:'cite'})).data),isEvalSupported:false,enableXfa:false,useWasm:false,useSystemFonts:true}).promise;
     const pages=[];
     try{
       if(pdf.numPages>8)throw Error('一次最多引用 8 页，请改选较短的文档。');

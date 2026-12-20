@@ -1,6 +1,11 @@
 "use strict";
 // All actions stay scoped to the experiment row. Notes come directly from the user.
 const chatName=(name,note)=>'KuroMimi-'+name.replace(/^@mainline-/,'主线')+'-'+note;
+function noteScope(name){
+  if(name.startsWith('@mainline-'))return {version:Number(name.split('-')[1])};
+  const edition=(state.history?.versions||state.versions||[]).find(v=>v.experiments?.includes(name));
+  return {experiment:name,version:edition?.version}
+}
 function chatPrompt(existing,remove,which=''){
   const dlg=node('dialog',null,'chat-dialog'),form=node('form');
   const theory=existing?.startsWith('@mainline-');
@@ -20,6 +25,8 @@ function chatPrompt(existing,remove,which=''){
     const fields=node('div',null,'chat-fields');
     if(!existing)fields.append(name);
     fields.append(note);
+    if(!existing)assistInput(name,'name',{extra:()=>({note:note.value})});
+    assistInput(note,'note',existing?noteScope(existing):{extra:()=>({experiment:name.value})});
     form.append(fields);
     if(theory)form.append(node('p','用于梳理思路、数学推导和建立直觉。只能引用已有成果，运行实验请前往实验栏。'))
   }
@@ -34,7 +41,8 @@ function chatPrompt(existing,remove,which=''){
     dlg.onclose=()=>{dlg.remove();done(dlg.returnValue==='ok'?{experiment:name.value.trim(),note:note.value.trim()}:null)}
   })
 }
-const chatSurface=()=>agy&&!AgyHost.canSendMessage?{surface:'global'}:{};
+// Request the silent desktop binding path on both Antigravity surfaces.
+const chatSurface=()=>agy?{surface:'global'}:{};
 async function chatCommit(action,scope,extra){
   const receipt=await call('chat_prepare',{...scope,...extra,action});
   const confirm=chatName(scope.experiment,scope.note);
@@ -61,16 +69,6 @@ async function chatResult(result,scope,binding){
       return
     }
     if(result.serviceCreated===false&&result.binding){
-      if(AgyHost.canSendMessage&&result.initialContext){
-        const resp=await AgyHost.sendMessage(result.initialContext,{newConversation:true});
-        const cid=resp?._meta?.['com.google.antigravity/message']?.conversationId;
-        if(cid){
-          await call('chat_bind',{binding:result.binding,conversationId:cid},false);
-          await refreshChats(true);
-          info('对话已创建，可在 Antigravity 左侧栏打开。');
-          return
-        }
-      }
       const message=result.desktopStatus==='failed'?'创建失败，请重新打开这条对话重试。':
         result.desktopStatus==='creating'?'正在绑定，稍后重新打开即可。':
         '请在 Antigravity 的 Sidecars 中启用「KuroMimi · 全页对话」，再打开这条对话。';
@@ -78,8 +76,16 @@ async function chatResult(result,scope,binding){
       return
     }
     if(result.conversationId){
-      if(binding)await refreshChats(true);
-      info('对话已就绪，可在 Antigravity 左侧栏打开。');
+      if(!binding)await refreshChats(true);
+      const jumped=await AgyHost.openConversation(result.conversationId);
+      if(jumped){
+        info('');
+      }else{
+        const fullTitle=result.title||chatName(scope.experiment,scope.note);
+        await AgyHost.copyText(fullTitle).catch(()=>{});
+        const shortcut=/Mac|iPhone|iPad/i.test(navigator.platform||'')?'⌘K':'Ctrl+K';
+        info('已定位「'+fullTitle+'」（已复制名称，按 '+shortcut+' 粘贴或在左侧栏点击即可进入对话）。');
+      }
     }else if(result.opened===false){
       info('对话已保留，请稍后重新打开。',true);
     }
@@ -92,9 +98,16 @@ async function chatResult(result,scope,binding){
 // Never repaint an unchanged list or replace a different workspace's view.
 let checkingChats=null;
 async function refreshChats(force=false){
+  if(document.querySelector('nav [data-page="Explore"].active')&&typeof globalThis.__kuromimiRefreshWorkbench==='function'){
+    if(!force&&(locked||checkingChats||switcher.open||document.querySelector("dialog[open],.exp-actions:popover-open")||document.hidden))return;
+    const req=globalThis.__kuromimiRefreshWorkbench();
+    checkingChats=req;
+    try{await req}finally{if(checkingChats===req)checkingChats=null}
+    return
+  }
   const view=visibleChats,current=state;
   const active=()=>view&&view===visibleChats&&state===current&&
-    document.querySelector(view.theory?'nav [data-page="Explore"].active':'nav [data-page="Overview"].active')&&!document.hidden;
+    document.querySelector('nav [data-page="Explore"].active')&&!document.hidden;
   if(!active()||(!force&&(locked||checkingChats||switcher.open||document.querySelector(".exp-actions:popover-open"))))return;
   const request=call('chat_list');
   checkingChats=request;
@@ -103,7 +116,7 @@ async function refreshChats(force=false){
     if(!active()||checkingChats!==request||(!force&&locked)||!Array.isArray(chats))return;
     if(JSON.stringify(view.chats)!==JSON.stringify(chats)||JSON.stringify(state.pins)!==JSON.stringify(pins)){
       invalidatePages();state.pins=pins;
-      if(view.theory)paintTheory(chats);else renderOverview(view.list,chats,state.experiment)
+      if(view.theory)paintTheory(chats);else await show('Explore')
     }
   }catch(error){
     if(force)throw error
@@ -121,12 +134,11 @@ async function createChat(existing){
   try{
     result=await chatCommit(existing?'add':'new',scope,{environment:state.environment})
   }catch(error){
-    // If Codex failed after the directory was created the user can retry there.
-    if(!existing?.startsWith('@mainline-'))await overview(scope.experiment);
+    if(!existing?.startsWith('@mainline-'))await show('Explore');
     throw error
   }
   if(!existing)checks.delete(state);
-  if(existing?.startsWith('@mainline-'))await refreshChats(true);else await overview(scope.experiment);
+  if(existing?.startsWith('@mainline-'))await refreshChats(true);else{selectExperiment(scope.experiment);await show('Explore')}
   await chatResult(result,scope)
 }
 // Use one state change for pointer, keyboard and sibling collapse. CSS handles
@@ -166,12 +178,13 @@ function experimentRow(name,chats,expanded){
     if(previous&&previous!==toggle)foldExperiment(previous,false);
     foldExperiment(toggle,on);
     selectExperiment(on?name:'');
-    if(on)refreshChats()
+    if(on){void participation.visit('e:'+name);refreshChats()}
   };
   // Restoring an archive can make identically named chats visible together.
   // Bind actions to the immutable ID. The relative label is display-only.
   if(state.id)detail.append(conclusionRow(name));
   if(!state.shared)chatRows(detail,name,chats);
+  if(state.id)line.append(participation.group('e:'+name));
   add(line,fold);return line
 }
 function chatRows(detail,name,chats){
@@ -196,7 +209,7 @@ function chatRows(detail,name,chats){
     if(isPinned('chat',binding))open.append(icon('pin'));
     const del=moreButton('管理对话 '+label,entry=>{
       entry('重命名','pencil',async()=>{
-        const target=await renamePrompt('重命名对话',note,'只修改自定义注释，'+clientName+' 中的对话名称会同步更新。');
+        const target=await renamePrompt('重命名对话',note,'只修改自定义注释，'+clientName+' 中的对话名称会同步更新。','重命名',noteScope(name));
         if(!target)return;
         const result=await chatCommit('rename',scope,{binding,target});
         if(result.renamed)await refreshChats(true);else await chatResult(result,scope,binding)
