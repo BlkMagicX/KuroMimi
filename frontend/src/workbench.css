@@ -254,6 +254,19 @@ main.exploring #content {display:flex;flex-direction:column}
 
 .km-svg-branch.is-muted:not(.is-highlighted) { stroke-dasharray: none }
 
+/* Focus belongs to the rounded card, not the SVG group's rectangular bounds. */
+.km-tree-svg g[tabindex]:focus { outline: none }
+.km-tree-svg g[tabindex]:focus-visible > rect:first-child { stroke-width: 2.6 }
+.km-tree-svg :is(.km-svg-leaf-node, .km-svg-goal):focus-visible > rect:first-child {
+  stroke: color-mix(in srgb, var(--tone, var(--km-pink)) 45%, var(--ink));
+}
+@media (forced-colors: active) {
+  .km-tree-svg g[tabindex]:focus-visible > rect:first-child { stroke: Highlight }
+}
+.km-tree-svg :is(.km-svg-leaf-node, .km-svg-goal, .km-svg-evo-pill).is-selected > rect:first-child {
+  filter: drop-shadow(0 0 5px color-mix(in srgb, var(--tone, var(--km-pink)) 62%, transparent));
+}
+
 /* SVG Cards */
 .km-svg-goal,
 .km-svg-spine-node,
@@ -268,7 +281,10 @@ main.exploring #content {display:flex;flex-direction:column}
   stroke:color-mix(in srgb,var(--tone,var(--edge)) 82%,var(--edge));
   stroke-width:1.4;
   vector-effect:non-scaling-stroke;
-  transition:stroke 160ms, fill 180ms, stroke-width 180ms;
+  transition:stroke 160ms, fill 180ms, stroke-width 180ms, filter 180ms ease-out;
+}
+@media (prefers-reduced-motion: reduce) {
+  .km-tree-svg .km-node-card { transition: none }
 }
 .km-svg-leaf-node {
   transition:transform 370ms cubic-bezier(.2,.8,.22,1), opacity 230ms;
@@ -769,9 +785,6 @@ main.exploring #content {display:flex;flex-direction:column}
 .km-picker-option button { overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
 @media (prefers-reduced-motion:no-preference) {
   .km-verdict-pill:not(:disabled):active,.km-write:not(:disabled):active {transform:scale(.91)}
-  .km-tree-svg g.is-selected > .km-node-card {
-    transform-box:fill-box; transform-origin:center; animation:km-select 390ms ease-out;
-  }
   .km-verdict-pill:has(.km-effect) {animation:km-land 390ms ease-out}
   .verdict-support .km-effect path { stroke-dasharray:1; animation:km-check 420ms ease-out }
   .verdict-refute .km-effect { animation:km-stop 370ms ease-out }
@@ -780,7 +793,6 @@ main.exploring #content {display:flex;flex-direction:column}
   .verdict-pruned .km-effect { animation:km-snip 390ms ease-out }
   .km-picker-list details[open] .km-picker-option { animation:km-open 180ms ease-out }
 }
-@keyframes km-select { 0% { transform:scale(.965) } 46% { transform:scale(1.025); stroke-width:3 } }
 @keyframes km-land { 35% {transform:scale(1.095)} }
 @keyframes km-check { from {stroke-dashoffset:1} }
 @keyframes km-stop { 30% {transform:translateX(-2px)} 65% {transform:translateX(2px)} }

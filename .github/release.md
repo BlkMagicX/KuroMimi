@@ -1,9 +1,7 @@
-KuroMimi 2.6.5 makes it easier to follow the mainline and see which experiments informed each step.
+KuroMimi 2.6.6 fixes the blue rectangular outline that appeared when selecting a node in Explore.
 
-- Pruned experiments appear on the left in edition 1. All other experiments appear on the right. The two sides swap with each new edition.
-- Pink outlines and lines trace the mainline. A soft glow marks the current edition. Pink branches show which conclusions you included in shared context.
-- Select an evolution step to highlight only the experiments it cited. Select it again to return to the full tree.
-- Green marks a supporting result. Changing whether a conclusion is shared keeps its place in the tree.
+- Selected experiments now glow softly along their rounded edges in the color of their verdict.
+- Keyboard focus follows the same rounded edges. The current mainline keeps its pink glow as you navigate.
 
 The Go sync service deployed for 2.6.2 is unchanged.
 

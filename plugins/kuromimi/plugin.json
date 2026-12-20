@@ -1,6 +1,6 @@
 {
   "name": "kuromimi",
-  "version": "2.6.5",
+  "version": "2.6.6",
   "description": "Remote research workspaces, experiment sessions and published results over SSH.",
   "extensions": {
     "com.openai": {
