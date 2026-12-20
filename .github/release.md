@@ -1,8 +1,9 @@
-KuroMimi 2.6.2 separates what an experiment found from what future conversations should remember.
+KuroMimi 2.6.3 fixes the placement of experiments under exploration in the research tree.
 
-- Label the result, then check **纳入有效** to share it as evidence. Changing the label clears the selection. Editing the conclusion keeps it and refreshes the summary.
-- Experiments under exploration start on the right. Thick pink lines show included evidence. Faint dashed lines show other experiments. Small circles mark the end of each connection.
-- When publishing a mainline, all included experiments from the current edition start selected. Removing a citation keeps that result available as shared evidence.
+- Exploring experiments now start on the right in edition 1, move to the left in edition 2, and return to the right in edition 3. The pattern repeats with each edition.
+- They keep their faint dashed connections. Only evidence you explicitly include enters shared context or appears in the evidence filter.
+
+The Go sync service deployed for 2.6.2 is unchanged.
 
 **Upgrading from 2.6.1** — Frozen editions keep their evidence. Review the current edition and select the conclusions you want to carry forward. Existing labels and conclusions are preserved. Update both clients and the Go sync service together so collaborators see the same selections.
 

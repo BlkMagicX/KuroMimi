@@ -163,8 +163,9 @@ export function computeTreeGeometry(
     const flipped = group.version > 0 && group.version % 2 === 0;
     const heights = { left: 0, right: 0 };
     const items = group.leaves.map(item => {
-      // Undecided experiments start on the right without entering shared context.
-      const side = item.meta.verdict === 'active' || item.meta.included !== flipped ? 'right' : 'left';
+      // Exploring leaves follow the included side without entering shared context.
+      const startsRight = item.meta.verdict === 'active' || item.meta.included;
+      const side = startsRight !== flipped ? 'right' : 'left';
       const pruned = item.meta.verdict === 'pruned';
       const w = pruned ? PRUNED_W : LEAF_W;
       const h = pruned ? 44 : (item.conclusion || item.meta.hypothesis).trim() ? 64 : 48;
