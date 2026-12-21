@@ -1,7 +1,8 @@
 {
   "mcpServers": {
     "kuromimi": {
-      "command": "${PLUGIN_ROOT}/kuromimi-mcp",
+      "command": "./kuromimi-mcp",
+      "cwd": "${PLUGIN_ROOT}",
       "args": [],
       "env": {
         "KUROMIMI_PLUGIN_DATA": "${PLUGIN_DATA}"

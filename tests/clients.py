@@ -11,7 +11,11 @@ agy=(plugin/'mcp_config.json').is_file()
 executable=plugin/'kuromimi-mcp'
 manifest=plugin/('mcp_config.json' if agy else 'mcp.json')
 config=json.loads(manifest.read_bytes())['mcpServers']['kuromimi']
-assert config['command'] in ('${PLUGIN_ROOT}/kuromimi-mcp','${PLUGIN_ROOT}/kuromimi-mcp.exe')
+binary = 'kuromimi-mcp.exe' if (plugin/'kuromimi-mcp.exe').is_file() else 'kuromimi-mcp'
+if agy:
+    assert config['cwd'] == '${PLUGIN_ROOT}' and config['command'] == './' + binary
+else:
+    assert config['command'] == '${PLUGIN_ROOT}/' + binary
 assert not config['args'] and not list(plugin.rglob('*.py'))
 hooks=(plugin/('hooks.json' if agy else 'hooks/hooks.json')).read_text()
 assert 'kuromimi-mcp' in hooks and 'python' not in hooks
@@ -25,7 +29,10 @@ with tempfile.TemporaryDirectory() as temp:
     def run(*args,data=None):
         return subprocess.check_output([executable,*args],input=json.dumps(data).encode() if data else b'',env=env,timeout=15)
     assert 'list_servers' in json.loads(run('--cli','tool','list'))
-    with subprocess.Popen([executable],env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True) as proc:
+    # Exercise the packaged working directory and launcher with the native test binary.
+    cwd = config.get('cwd', '.').replace('${PLUGIN_ROOT}', str(plugin))
+    command = config['command'].replace('${PLUGIN_ROOT}', str(plugin)).removesuffix('.exe')
+    with subprocess.Popen([command],cwd=cwd,env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True) as proc:
         def rpc(method,**params):
             print(json.dumps(dict(jsonrpc='2.0',id=1,method=method,params=params)),file=proc.stdin,flush=True)
             reply=json.loads(proc.stdout.readline())

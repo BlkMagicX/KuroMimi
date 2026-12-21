@@ -81,7 +81,8 @@ def package(target, windows):
                 binary = "kuromimi-mcp.exe" if windows else "kuromimi-mcp"
                 if not (p.parent / binary).is_file():
                     raise FileNotFoundError(binary)
-                server.update(command="${PLUGIN_ROOT}/" + binary, args=[])
+                # AGY expands PLUGIN_ROOT in cwd only. Preserve each host's launcher.
+                server["command"] = server["command"].removesuffix(".exe") + (".exe" if windows else "")
                 content = json.dumps(data, indent=2)
             if windows and p.name=="hooks.json":
                 content = content.decode().replace("kuromimi-mcp", "kuromimi-mcp.exe").replace("kuromimi-mcp.exe.exe","kuromimi-mcp.exe")

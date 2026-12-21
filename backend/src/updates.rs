@@ -127,10 +127,16 @@ fn install(h: &Host, v: &str, digest: &str) -> Result<()> {
     } else {
         "kuromimi-mcp"
     };
+    let server = &config["mcpServers"]["kuromimi"];
+    let launcher = if h.agy {
+        server["cwd"] == "${PLUGIN_ROOT}" && server["command"] == format!("./{bin}")
+    } else {
+        server["command"] == format!("${{PLUGIN_ROOT}}/{bin}")
+    };
     if manifest["name"] != "kuromimi"
         || manifest["version"] != v
         || !plug.join(bin).is_file()
-        || config["mcpServers"]["kuromimi"]["command"] != format!("${{PLUGIN_ROOT}}/{bin}")
+        || !launcher
     {
         return Err("更新包不适用于当前客户端。".into());
     }
