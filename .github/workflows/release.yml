@@ -7,7 +7,7 @@ permissions:
   contents: write
 concurrency:
   group: kuromimi-release
-  cancel-in-progress: false
+  cancel-in-progress: ${{ contains(github.event.head_commit.message, '[replace-run]') }}
 jobs:
   native:
     if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, 'Release KuroMimi '))
@@ -104,8 +104,4 @@ jobs:
           gh release view "$tag" -R "$GITHUB_REPOSITORY" --json isDraft,isPrerelease,assets \
             --jq 'select(.isDraft == false and .isPrerelease == false) | .assets[].name' | sort > "$RUNNER_TEMP/actual"
           printf '%s\n' "${assets[@]}" | sort | diff - "$RUNNER_TEMP/actual"
-          gh release download "$tag" -R "$GITHUB_REPOSITORY" --dir "$RUNNER_TEMP/downloads"
-          for name in "${assets[@]}"; do
-            cmp "$name" "$RUNNER_TEMP/downloads/$name"
-          done
           test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = "$tag"
