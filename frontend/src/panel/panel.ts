@@ -223,15 +223,22 @@ function notify(method, params = {}) {
   parent.postMessage({ jsonrpc: '2.0', method, params }, '*');
 }
 export async function openHostFile(file: { path: string; uri?: string }) {
-  const failed = '宿主未能打开文件，请同步后在本地查看。';
-  if (!file.path) throw Error(failed);
+  if (!file.path) throw Error('未找到预览文件。');
   if (agy) {
-    if (AgyHost.isSidecar && !AgyHost.nativeFiles) throw Error('请从 Antigravity 对话侧栏打开原生文件预览。');
-    if (!(await AgyHost.openFileView(file.uri || file.path))) throw Error(failed);
-  } else {
-    const response = await rpc('openai/files/open', { path: file.path }, 8000);
-    if (response === false || response?.isError || response?.success === false) throw Error(failed);
+    let timer;
+    try {
+      return await Promise.race([
+        AgyHost.openFileView(file.uri || file.path),
+        new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(false), 3000); }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
   }
+  const response = await rpc('openai/files/open', { path: file.path }, 8000);
+  if (response === false || response?.isError || response?.success === false)
+    throw Error('宿主未能打开文件，请同步后在本地查看。');
+  return true;
 }
 function rpc(method, params, timeout = 90000) {
   return new Promise<any>((resolve, reject) => {

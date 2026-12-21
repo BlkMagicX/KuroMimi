@@ -1,13 +1,26 @@
 const { chromium } = require('playwright'),
   assert = require('assert');
 const { execFileSync } = require('node:child_process');
-const { mkdtempSync, rmSync } = require('node:fs');
+const { mkdtempSync, rmSync, cpSync, copyFileSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
-function panel() {
+function panel(sidecar = false) {
   const root = mkdtempSync(join(tmpdir(), 'km-panel-'));
   try {
     const exe = join(__dirname, '../backend/target/debug/kuromimi-mcp');
+    const plugin = join(__dirname, '../plugins/kuromimi');
+    if (sidecar) {
+      cpSync(join(plugin, 'ui'), join(root, 'ui'), {recursive:true});
+      cpSync(join(plugin, "assets"), join(root, "assets"), {recursive:true});
+      cpSync(join(__dirname, '../adapters/agy/plugins/kuromimi'), root, {recursive:true});
+      const binary = join(root, 'kuromimi-mcp');
+      copyFileSync(exe, binary);
+      const input = JSON.stringify({jsonrpc:'2.0', id:1, method:'sidecar/html', params:{module:'Sync'}}) + '\n';
+      const response = execFileSync(binary, ['--sidecar'], {
+        input, env: {...process.env, KUROMIMI_HOME: join(root,'home')}, encoding:'utf8', maxBuffer: 16 << 20,
+      });
+      const reply = JSON.parse(response); if (reply.error) throw Error(reply.error.message); return reply.result;
+    }
     const input = JSON.stringify({
       jsonrpc: '2.0', id: 1, method: 'resources/read',
       params: { uri: 'ui://kuromimi/workspace-' + require('./package.json').version + '.html' },
@@ -34,7 +47,7 @@ function panel() {
     page.on('console', (e) => {
       if (e.type() === 'error') console.log(e.text().slice(0, 100));
     });
-    const host = () => {
+    const host = (sidecar = false) => {
       window.calls = [];
 
       const send = (v) => parent.postMessage({ jsonrpc: '2.0', ...v }, '*');
@@ -70,19 +83,7 @@ function panel() {
         chats: [],
         archived: [],
       };
-      window.addEventListener('message', (e) => {
-        const { method, id, params } = e.data;
-        if (method === 'ui/initialize') {
-          send({ id, result: {} });
-          send({ method: 'ui/notifications/tool-result', params: { structuredContent: profile } });
-          return;
-        }
-        if (method === 'openai/files/open') {
-          calls.push('opened:' + params.path);
-          send({ id, result: { success: true } });
-          return;
-        }
-        if (method !== 'tools/call') return;
+      const tool = (params) => {
         const { name, arguments: args } = params;
         calls.push(name);
         const result =
@@ -98,14 +99,42 @@ function panel() {
               ...data.sync,
               listing: 'token',
               versionCount: 1,
-              files: args.experiment ? [{ path: args.experiment + '/figure.png', size: 68 }, { path: args.experiment + '/chart.HTML', size: 120 }] : [],
+              files: args.experiment ? [
+                { path: args.experiment + '/figure.png', size: 68 },
+                { path: args.experiment + '/chart.HTML', size: 120 },
+                { path: args.experiment + '/conclusion.md', size: 8 },
+              ] : [],
+            },
+            published_read: {
+              data: btoa('# Result'), size: 8,
             },
             native_preview: { path: '/cache/' + args.path },
             activity_panel: { items: {}, members: {} },
             explore_read: { data: btoa('doc') },
             monitor_frame: { devices: [], processes: [] },
           }[name] || {};
-        send({ id, result: { structuredContent: result } });
+        return { structuredContent: result };
+      };
+      if (sidecar) {
+        window.sidecar = {ui:{}, fetch: async (_, options) => ({
+          ok: true, json: async () => tool(JSON.parse(options.body)),
+        })};
+        return;
+      }
+      window.addEventListener('message', (e) => {
+        const { method, id, params } = e.data;
+        if (method === 'ui/initialize') {
+          send({ id, result: {} });
+          send({ method: 'ui/notifications/tool-result', params: { structuredContent: profile } });
+          return;
+        }
+        if (method === 'openai/files/open') {
+          calls.push('opened:' + params.path);
+          send({ id, result: { success: true } });
+          return;
+        }
+        if (method !== 'tools/call') return;
+        send({ id, result: tool(params) });
       });
     };
     await page.setContent('<script>(' + host + ')()</script>' + panel());
@@ -138,14 +167,40 @@ function panel() {
     await page.locator('.sync-tree .browser-item[title$="/chart.HTML"]').last().click();
     await page.waitForFunction(() => calls.some((v) => v.startsWith('opened:/cache/') && v.endsWith('/chart.HTML')));
     assert(!await page.evaluate(() => calls.includes('published_read')));
-    const agy = await b.newPage();
-    await agy.evaluate(() => {window.sidecar = {conversationId: 'test', ui:{toggleAuxPane: (p) => window.preview = p}};});
-    await agy.addScriptTag({path: join(__dirname,'../adapters/agy/plugins/kuromimi/ui/host.js')});
-    assert.deepEqual(await agy.evaluate(async () => {
-      await AgyHost.connect();
-      await AgyHost.openFileView('file:///cache/chart.HTML');
-      return window.preview;
-    }), {tabType:'fileView', uri:'file:///cache/chart.HTML'});
+    const agy = await b.newPage({viewport:{width:360,height:840}});
+    agy.setDefaultTimeout(6500);
+    agy.on('pageerror', e => errors.push(e.message));
+    await agy.setContent(panel(true).replace('<script src="/preload.js"></script>', '<script>(' + host + ')(true)</script>'));
+    await agy.locator('.sync-tree .exp-toggle').first().click();
+    const doc = agy.locator('.sync-tree [title$="/conclusion.md"]').last();
+    const dock = agy.locator('#reader-dock');
+    const inline = async () => {
+      await doc.click();
+      await dock.getByText('Result', {exact:true}).waitFor();
+      await dock.locator('[aria-label="关闭预览"]').click();
+      await doc.waitFor();
+    };
+    await inline();
+    assert(!await agy.evaluate(() => calls.includes('native_preview')));
+    await agy.evaluate(() => {sidecar.ui.toggleAuxPane = p => {window.preview = p; return true;};});
+    await doc.click();
+    await agy.waitForFunction(() => window.preview?.uri?.endsWith('/conclusion.md'));
+    assert.equal(await agy.evaluate(() => window.preview.tabType), 'fileView');
+    assert.equal(await dock.isVisible(), false);
+    await agy.evaluate(() => {sidecar.ui.toggleAuxPane = () => {throw Error('no pane');};});
+    await inline();
+    await agy.evaluate(() => {sidecar.ui.toggleAuxPane = () => undefined;});
+    await inline();
+    await agy.evaluate(() => {sidecar.ui.toggleAuxPane = () => new Promise(() => {});});
+    await inline();
+    await agy.evaluate(() => {
+      sidecar.conversationId = 'test';
+      sidecar.ui.toggleAuxPane = p => {window.preview = p;};
+    });
+    await agy.locator('.sync-tree [title$="/figure.png"]').last().click();
+    await agy.waitForFunction(() => window.preview.uri.endsWith('/figure.png'));
+    assert.equal(await agy.evaluate(() => calls.filter(v => v === 'published_read').length), 4);
+    console.log('PASS AGY Sync sidebar native, missing, rejected, unconfirmed and timeout previews, conversation pane');
     assert.deepEqual(errors, []);
     console.log('PASS panel startup, navigation, preview, refresh, zoom and drafts');
   } finally {

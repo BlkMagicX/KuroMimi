@@ -107,9 +107,6 @@ const AgyHost = (() => {
         attributeFilter: ['style', 'class'],
       });
       matchMedia('(prefers-color-scheme: dark)').addEventListener('change', syncSidecarTheme);
-      // Side-pane views belong to a conversation and can open sibling fileView tabs there;
-      // full-page SIDEBAR views have no side-pane host until a conversation opens, so the user must first open a conversation.
-      nativeFileSupported = Boolean(globalThis.sidecar?.conversationId && globalThis.sidecar?.ui?.toggleAuxPane);
       return {
         hostContext: { theme: document.documentElement.dataset.theme || 'light' },
         hostCapabilities: {},
@@ -133,7 +130,6 @@ const AgyHost = (() => {
     connected = true;
     hostCapabilities = app.getHostCapabilities() || {};
     applyTheme(app.getHostContext());
-    nativeFileSupported = Boolean(hostCapabilities.message || hostCapabilities.updateModelContext);
     return {
       hostContext: app.getHostContext(),
       hostCapabilities,
@@ -204,12 +200,14 @@ const AgyHost = (() => {
     const uri = toFileUri(pathOrUri);
     if (!uri.startsWith('file://')) return false;
     if (isSidecar) {
-      if (!globalThis.sidecar?.conversationId || !globalThis.sidecar?.ui?.toggleAuxPane) {
+      if (typeof globalThis.sidecar?.ui?.toggleAuxPane !== 'function') {
         return false;
       }
       try {
         const result = await globalThis.sidecar.ui.toggleAuxPane({ tabType: 'fileView', uri });
-        return result !== false && !result?.isError;
+        // A global sidebar may silently ignore a fire-and-forget pane request.
+        if (result == null && !globalThis.sidecar?.conversationId) return false;
+        return result !== false && !result?.isError && result?.success !== false;
       } catch {
         return false;
       }
@@ -223,8 +221,7 @@ const AgyHost = (() => {
         },
         passthroughSchema,
       );
-      if (result?.isError) return false;
-      return true;
+      return result !== false && !result?.isError && result?.success !== false;
     } catch (err) {
       if (err?.code === -32601) nativeFileSupported = false;
       return false;
@@ -319,7 +316,7 @@ const AgyHost = (() => {
     },
     get nativeFiles() {
       if (isSidecar) {
-        return Boolean(globalThis.sidecar?.conversationId && globalThis.sidecar?.ui?.toggleAuxPane);
+        return typeof globalThis.sidecar?.ui?.toggleAuxPane === 'function';
       }
       return nativeFileSupported;
     },

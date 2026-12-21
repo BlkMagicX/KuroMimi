@@ -96,44 +96,49 @@ def installers():
 
 
 def publish():
-    """Send existing packages to Actions in a disposable child of the source commit."""
-    def git(*args, env=None):
-        return subprocess.check_output(["git", *args], cwd=HERE, env=env).decode().strip()
-
-    if git("status", "--porcelain"):
+    """Publish existing ZIPs from a clean, already pushed main commit."""
+    if not shutil.which("gh"):
+        raise SystemExit("Install GitHub CLI and run gh auth login before publishing.")
+    if subprocess.check_output(["git", "status", "--porcelain"], cwd=HERE):
         raise SystemExit("Commit the release source before publishing.")
-    source = git("rev-parse", "HEAD")
-    ref = f"refs/heads/release-assets/v{VERSION}"
-    remote = git("ls-remote", "origin", "refs/heads/main", f"refs/tags/v{VERSION}", ref)
-    if remote.split() != [source, "refs/heads/main"]:
-        raise SystemExit("Check origin/main, the release tag and any pending upload before publishing.")
-    with tempfile.TemporaryDirectory() as tmp:
-        env = dict(os.environ, GIT_INDEX_FILE=str(Path(tmp) / "index"))
-        git("read-tree", source, env=env)
-        for path in installers():
-            if path.is_symlink() or not path.is_file():
-                raise SystemExit(f"Missing installer: {path}")
-            with zipfile.ZipFile(path) as archive:
-                root = "KuroMimi/plugins/kuromimi/"
-                manifest = json.loads(archive.read(root + "plugin.json"))
-                agy = "-AGY-" in path.name
-                binary = "kuromimi-mcp.exe" if "-Windows-" in path.name else "kuromimi-mcp"
-                config = "mcp_config.json" if agy else "mcp.json"
-                if (manifest["version"] != VERSION or manifest["name"] != "kuromimi"
-                        or root + config not in archive.namelist() or not archive.getinfo(root + binary).file_size):
-                    raise SystemExit(f"Unexpected package: {path}")
-            blob = git("hash-object", "-w", "--no-filters", str(path))
-            git("update-index", "--add", "--cacheinfo", f"100644,{blob},.release-assets/{path.name}", env=env)
-        tree = git("write-tree", env=env)
-        commit = git("commit-tree", tree, "-p", source, "-m", f"Publish prebuilt KuroMimi {VERSION}")
-    git("push", "origin", f"{commit}:{ref}")
-    print(f"Submitted KuroMimi {VERSION} for publication from {source}.")
+    source = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=HERE, text=True).strip()
+    tag = f"v{VERSION}"
+    packages = list(installers())
+    for path in packages:
+        if path.is_symlink() or not path.is_file():
+            raise SystemExit(f"Missing installer: {path}")
+        with zipfile.ZipFile(path) as archive:
+            root = "KuroMimi/plugins/kuromimi/"
+            manifest = json.loads(archive.read(root + "plugin.json"))
+            config = "mcp_config.json" if "-AGY-" in path.name else "mcp.json"
+            binary = "kuromimi-mcp.exe" if "-Windows-" in path.name else "kuromimi-mcp"
+            if (manifest["version"] != VERSION or manifest["name"] != "kuromimi"
+                    or root + config not in archive.namelist() or not archive.getinfo(root + binary).file_size):
+                raise SystemExit(f"Unexpected package: {path}")
+
+    def api(endpoint):
+        return json.loads(subprocess.check_output(
+            ["gh", "api", "repos/{owner}/{repo}/" + endpoint], cwd=HERE))
+
+    if api("git/ref/heads/main")["object"]["sha"] != source:
+        raise SystemExit("Push the release commit to main before publishing.")
+    if any(item["ref"] == f"refs/tags/{tag}" for item in api(f"git/matching-refs/tags/{tag}")):
+        raise SystemExit(f"Tag {tag} already exists. Nothing uploaded.")
+
+    subprocess.run(["gh", "release", "create", tag, *packages, "--target", source,
+                    "--title", f"KuroMimi {VERSION}", "--latest", "--notes-file",
+                    ".github/release.md"], cwd=HERE, check=True)
+    latest = api("releases/latest")
+    uploaded = {a["name"]: a["size"] for a in latest["assets"] if a["state"] == "uploaded"}
+    if (latest["tag_name"] != tag or latest["draft"] or latest["prerelease"]
+            or uploaded != {p.name: p.stat().st_size for p in packages}):
+        raise SystemExit(f"Check the published release and its assets on GitHub for {tag}.")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--publish", action="store_true", help="Publish the four existing ZIPs without building.")
+    mode.add_argument("--publish", action="store_true", help="Upload four existing ZIPs with gh after pushing main. Never builds.")
     mode.add_argument("--build", action="store_true", help="Explicitly rebuild and replace local packages.")
     args = parser.parse_args()
     if args.publish:

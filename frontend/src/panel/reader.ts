@@ -1,6 +1,7 @@
 import {
   views,
   openHostFile,
+  agy,
   icon,
   node,
   state,
@@ -188,6 +189,31 @@ async function publishedBytes(scope, file, current) {
     for (let i = 0; i < block.length; i++) bytes[offset++] = block.charCodeAt(i);
   } while (offset < file.size);
   return bytes;
+}
+
+// Keep the listing and edition from the user's click, including on fallback.
+export async function previewOutput(scope, file, fresh) {
+  if (!agy || AgyHost.nativeFiles) {
+    const preview = await call('native_preview', scope);
+    if (!fresh()) return false;
+    if (await openHostFile(preview)) return true;
+    if (!fresh()) return false;
+  }
+  const item = openPreview(file.path.split('/').pop(), scope);
+  try {
+    if (scope.action === 'diff') {
+      const result = await call('review_diff', {path: file.path});
+      if (item.current()) item.body.replaceChildren(node('pre', result.patch || '文件内容相同。', 'patch'));
+    } else {
+      const bytes = await publishedBytes(scope, file, item.current);
+      if (item.current()) await renderPreview(item, bytes);
+    }
+    return item.current();
+  } catch (error) {
+    if (!item.current()) return false;
+    closePreview();
+    throw error;
+  }
 }
 
 // Explore owns its own reader lifetime, independent of the retained Sync pane.
@@ -793,9 +819,8 @@ async function syncView(reuse = false, deliberate = false) {
     const fresh = () => active() && view.closest('#content') && ticket === opening && exp === scope.experiment;
     closePreview();
     try {
-      let preview;
       try {
-        preview = await call('native_preview', scope);
+        if (!(await previewOutput(scope, file, fresh))) return;
       } catch (error) {
         if (!fresh() || !error.message.includes('文件列表已过期')) throw error;
         const packet = await call('published_files', inventory(scope.experiment));
@@ -803,10 +828,8 @@ async function syncView(reuse = false, deliberate = false) {
         if (packet.id !== scope.id || !packet.files.some((f) => f.path === file.path && f.size === file.size))
           throw error;
         scope.listing = data.listing = packet.listing;
-        preview = await call('native_preview', scope);
+        if (!(await previewOutput(scope, file, fresh))) return;
       }
-      if (!fresh()) return;
-      await openHostFile(preview);
       if (!fresh()) return;
       tree.querySelector('.browser-item[title="' + CSS.escape(file.path) + '"]')?.setAttribute('aria-current', 'true');
       void participation.visit('e:' + scope.experiment);

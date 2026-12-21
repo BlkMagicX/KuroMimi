@@ -1,6 +1,5 @@
 import {
   setVisibleChats,
-  openHostFile,
   visibleChats,
   call,
   state,
@@ -50,6 +49,7 @@ import {
   closePreview,
   workspaceBody,
   openPreview,
+  previewOutput,
   previewMarkdown,
   renderPreview,
   extOf,
@@ -1203,9 +1203,11 @@ async function previewDocument(n, path, compare = false) {
     const owner = state;
     const scope = {id: owner.id, experiment};
     const packet = await call('published_files', {...scope, ...(state.filterVersion ? {version: String(n)} : {})});
-    if (owner !== state || !workspaceBody.classList.contains('syncing')) return;
-    const preview = await call('native_preview', {...scope, listing:packet.listing, path:path.slice(8)});
-    if (owner === state && workspaceBody.classList.contains('syncing')) await openHostFile(preview);
+    const fresh = () => owner === state && workspaceBody.classList.contains('syncing');
+    if (!fresh()) return;
+    const file = packet.files.find((f) => f.path === path.slice('outputs/'.length));
+    if (!file) throw Error('未找到此成果。');
+    await previewOutput({...scope, listing: packet.listing, path: file.path}, file, fresh);
     return;
   }
   const title = docTitles[path] ? '主线 ' + n + ' · ' + docTitles[path] : path.split('/').pop();

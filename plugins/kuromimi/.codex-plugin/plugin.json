@@ -1,6 +1,6 @@
 {
   "name": "kuromimi",
-  "version": "2.7.0",
+  "version": "2.7.1",
   "description": "Remote research workspaces, experiment sessions and published results over SSH.",
   "interface": {
     "displayName": "KuroMimi",
