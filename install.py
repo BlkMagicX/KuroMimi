@@ -88,6 +88,7 @@ def common_files():
         "ui/vendor/xterm/xterm.css",
         "ui/vendor/xterm/LICENSE",
         "ui/vendor/solid/LICENSE",
+        "ui/vendor/render/LICENSE",
     ]:
         yield plug / n
     for n in [

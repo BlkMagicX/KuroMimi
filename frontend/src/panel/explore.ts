@@ -1,3 +1,5 @@
+import { pdfPages } from './render';
+import { renderFile } from './preview';
 import {
   setVisibleChats,
   visibleChats,
@@ -31,13 +33,11 @@ import {
   switcher,
   input,
   row,
-  previewAssets,
   icon,
   overview,
-  renderer,
+  from64,
 } from './panel';
 import {
-  markdown,
   experimentFolders,
   mountInlinePreview,
   renderDraft,
@@ -50,8 +50,6 @@ import {
   workspaceBody,
   openPreview,
   previewOutput,
-  previewMarkdown,
-  renderPreview,
   extOf,
 } from './reader';
 import { chatRows, chatCommit, chatResult, chatPrompt, chatSurface, noteScope, chatName } from './chats';
@@ -61,7 +59,6 @@ import { teamInvites } from './invites';
 
 // Version selection changes only the reader. Execution always follows the head.
 const lineCall = (op, args = {}) => call('explore_' + op, { id: state.id, ...args });
-const from64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
 const readDoc = async (n, path) => (await lineCall('read', { version: String(n), path })).data;
 const decodeDoc = (data) => new TextDecoder('utf-8', { fatal: true }).decode(from64(data));
 const docTitles = {
@@ -74,47 +71,6 @@ const docHints = {
   'evolution.md': '相对上一版的变化',
   'baseline.md': '对比方法、数据集与评测设置',
 };
-function plainPaper(text) {
-  // Preserve TeX through Markdown parsing and use the bundled KaTeX fonts for layout.
-  const math = [];
-  const clean = text.replace(
-    /\x60{3}[\s\S]*?\x60{3}|\x60[^\x60\n]*\x60|\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]|\\\([\s\S]+?\\\)|\$[^\s$](?:[^$\n]*?[^\s$])?\$/g,
-    (s) => {
-      if (s.startsWith('\x60')) return s;
-      return '\ue010' + (math.push(s) - 1) + '\ue011';
-    },
-  );
-  const article = markdown(clean),
-    walker = document.createTreeWalker(article, NodeFilter.SHOW_TEXT);
-  const found = [];
-  while (walker.nextNode()) if (walker.currentNode.textContent.includes('\ue010')) found.push(walker.currentNode);
-  for (const el of found) {
-    const parts = el.data.split(/\ue010(\d+)\ue011/g);
-    el.replaceWith(
-      ...parts.map((s, i) => {
-        if (!(i % 2) || !math[s]) return s;
-        const raw = math[s],
-          block = raw.startsWith('$$') || raw.startsWith('\\['),
-          cut = raw.startsWith('$') && !block ? 1 : 2;
-        const out = node('span', null, block ? 'math-block' : 'math-inline');
-        try {
-          katex.render(raw.slice(cut, -cut), out, {
-            output: 'htmlAndMathml',
-            displayMode: block,
-            trust: false,
-            strict: 'ignore',
-            maxSize: 16,
-            maxExpand: 500,
-          });
-        } catch {
-          out.textContent = raw;
-        }
-        return out;
-      }),
-    );
-  }
-  return article;
-}
 function paintTheory(chats) {
   const list = $('theory-list');
   if (!list) return;
@@ -649,8 +605,7 @@ async function editLine(path?: string) {
     actions,
     preview,
   );
-  await previewAssets('md', original);
-  source.append(plainPaper(original));
+  await renderFile({ body: source }, path, original);
   await render(draft?.content ?? original, draft ? '修改草稿' : '导入 Markdown 文件');
   update();
   while (await showForm(form, '修改当前主线')) {
@@ -691,8 +646,8 @@ function conclusionRow(name, version = 0) {
     const text =
       !version && canEditExperiment() && (edit || !data.text) ? await editConclusion(scope, data) : data.text;
     if (text == null || !box.isConnected) return;
-    await previewAssets('md', text);
-    body.replaceChildren(text ? plainPaper(text) : node('p', '暂无结论。'));
+    if (text) await renderFile({ body }, 'conclusion.md', text);
+    else body.replaceChildren(node('p', '暂无结论。'));
     body.hidden = false;
     toggle.setAttribute('aria-expanded', 'true');
   };
@@ -1186,8 +1141,8 @@ async function oldResults(n, name) {
 }
 async function openSyncReader(version, experiment) {
   const workspace = state;
-  closePreview();
   const old = version && version < state.versions?.length ? version : 0;
+  if ((state.syncTab?.old || 0) !== old) closePreview();
   state.filterVersion = old;
   if (old) {
     state.historySelections ??= {};
@@ -1211,15 +1166,15 @@ async function previewDocument(n, path, compare = false) {
     return;
   }
   const title = docTitles[path] ? '主线 ' + n + ' · ' + docTitles[path] : path.split('/').pop();
-  const item = openPreview(title, { version: String(n), path });
+  const item = openPreview(compare ? title + ' · 对照' : title, { version: String(n), path, action: compare ? 'diff' : '' });
   try {
     const bytes = from64(await readDoc(n, path));
     if (!item.current()) return;
     if (compare && n > 1) {
       const previous = decodeDoc(await readDoc(n - 1, 'mainline.md'));
       if (item.current())
-        await previewMarkdown(
-          title + ' · 对照',
+        await renderFile(
+          item,
           'comparison.md',
           '# ' +
             title +
@@ -1230,38 +1185,10 @@ async function previewDocument(n, path, compare = false) {
             '）\n\n' +
             previous,
         );
-    } else await renderPreview(item, bytes);
+    } else await renderFile(item, path, bytes);
   } catch (e) {
     if (item.current()) item.body.replaceChildren(node('p', e.message || '暂不支持此格式。', 'error'));
   }
-}
-async function pdfPages(data) {
-  await renderer('pdf');
-  const pdf = await globalThis.pdfjsLib.getDocument({
-    data: from64(data),
-    isEvalSupported: false,
-    enableXfa: false,
-    useWasm: false,
-    useSystemFonts: true,
-  }).promise;
-  const pages = [];
-  try {
-    if (pdf.numPages > 8) throw Error('一次最多引用 8 页，请改选较短的文档。');
-    for (let i = 1; i <= pdf.numPages; i++) {
-      const page = await pdf.getPage(i),
-        unit = page.getViewport({ scale: 1 }),
-        canvas = node('canvas');
-      const viewport = page.getViewport({ scale: 1500 / Math.max(unit.width, unit.height) });
-      canvas.width = Math.ceil(viewport.width);
-      canvas.height = Math.ceil(viewport.height);
-      await page.render({ canvas, viewport }).promise;
-      pages.push(canvas.toDataURL('image/png').split(',')[1]);
-      page.cleanup();
-    }
-  } finally {
-    await pdf.destroy();
-  }
-  return pages;
 }
 async function evidencePages(experiment, version) {
   const owner = state,
@@ -1301,9 +1228,7 @@ export {
   refreshLine,
   conclusionRow,
   citeResult,
-  plainPaper,
   readDoc,
-  from64,
   docTitles,
   lineCall,
   showForm,

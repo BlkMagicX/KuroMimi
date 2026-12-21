@@ -35,6 +35,7 @@ export interface PositionedSpine {
 
 export interface PositionedLeaf {
   experiment: string;
+  titleLines: string[];
   version: number;
   side: 'left' | 'right';
   verdict: Verdict;
@@ -152,6 +153,39 @@ export function buildEditionGroups(
   return groups;
 }
 
+// Preserve literal names and grapheme clusters. Reserve the end for run IDs
+// and file extensions when the whole label cannot fit.
+const measure = document.createElement('canvas').getContext('2d')!;
+const segments = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+export function nameLines(name: string, width: number, file = false): string[] {
+  measure.font = (file ? '400 12px ' : '600 14px ') + getComputedStyle(document.documentElement).fontFamily;
+  const fits = (s: string) => measure.measureText(s).width <= width - 2;
+  if (fits(name)) return [name];
+  const parts = Array.from(segments.segment(name), s => s.segment);
+  let first = '';
+  if (!file) {
+    for (const ch of parts) {
+      if (!fits(first + ch)) break;
+      first += ch;
+    }
+    // Prefer a separator over cutting through a word, provided the suffix fits.
+    const split = Math.max(first.lastIndexOf('_'), first.lastIndexOf('-'), first.lastIndexOf(' ')) + 1;
+    if (split && fits(name.slice(split))) return [name.slice(0, split), name.slice(split)];
+    if (fits(name.slice(first.length))) return [first, name.slice(first.length)];
+  }
+  let head = '', tail = '';
+  for (let i = 0; i < parts.length; i++) {
+    const end = !file || i % 2 === 0;
+    const left = end ? head : head + parts[Math.floor(i / 2)];
+    const right = end ? parts[parts.length - 1 - (file ? i / 2 : i)] + tail : tail;
+    if (!fits(left + '…' + right)) break;
+    head = left;
+    tail = right;
+  }
+  const last = head + '…' + tail;
+  return file ? [last] : [first, last];
+}
+
 export function computeTreeGeometry(
   data: ExploreState,
   chats: ChatItem[],
@@ -159,6 +193,7 @@ export function computeTreeGeometry(
   running: string[],
   validOnly: boolean,
   compact = false,
+  expanded = new Set<string>(),
 ): TreeGeometry {
   const groups = buildEditionGroups(data, chats, pins, running, validOnly);
   const SPINE_W = compact ? 154 : 204;
@@ -181,11 +216,14 @@ export function computeTreeGeometry(
       const pruned = item.meta.verdict === 'pruned';
       const side = pruned === prunedOnLeft ? 'left' : 'right';
       const w = pruned ? PRUNED_W : LEAF_W;
-      const h = pruned ? 44 : (item.conclusion || item.meta.hypothesis).trim() ? 64 : 48;
+      const titleLines = nameLines(item.name, w - 24);
+      const h = (pruned ? 46 : 50) + (titleLines.length - 1) * 18;
       const offset = heights[side] ? heights[side] + LEAF_GAP_Y : 0;
-      heights[side] = offset + h;
+      // An open evidence stack owns its full vertical interval, including the side gutters.
+      const slot = expanded.has(item.name) ? Math.max(h, item.meta.evidence.length * 34) : h;
+      heights[side] = offset + slot;
       extent[side] = Math.max(extent[side], SPINE_W / 2 + BRANCH_GAP_X + w);
-      return { item, side, w, h, offset };
+      return { item, side, w, h, titleLines, offset: offset + (slot - h) / 2 };
     });
     return { group, items, heights };
   });
@@ -251,7 +289,8 @@ export function computeTreeGeometry(
           : centerY + (i - last / 2) * step,
       );
 
-      const branches = row.map(({ item, w, h, offset }, i) => ({
+      const branches = row.map(({ item, w, h, offset, titleLines }, i) => ({
+        titleLines,
         experiment: item.name,
         version: g.version,
         side,
@@ -320,6 +359,7 @@ export function contextFlow(
   selected: SelectedNode,
   refs?: Map<string, string>,
   global = false,
+  expanded = new Set<string>(),
 ) {
   const branches = new Set<PositionedLeaf>();
   const arcs: Array<{ source: string; d: string }> = [];
@@ -375,6 +415,13 @@ export function contextFlow(
       first = Math.min(first, leaf.version);
     }
   }
+  // Keep the entire outer edge free for third-level links. Route peer
+  // context through the existing inward branches once this side opens.
+  if (target && peers.length && geo.leaves.some(l =>
+    l.version === last && l.side === target.side && expanded.has(l.experiment) && l.evidence.length)) {
+    for (const peer of peers) branches.add(peer);
+    peers.length = 0;
+  }
   if (target) {
     const sign = target.side === 'right' ? 1 : -1;
     const x = (sign > 0 ? target.x + target.w : target.x) + sign * 4;
@@ -415,27 +462,23 @@ export function contextFlow(
   };
 }
 
-// Pack only open evidence in the outer gutters. Trunk, leaves and viewport never move.
-export function evidenceLayout(geo: TreeGeometry, expanded: Set<string>, paths: Set<string>) {
-  const next = { left: 4, right: 4 };
+// Fan the links out in file order, with separate connection points on the card.
+export function evidenceLayout(geo: TreeGeometry, expanded: Set<string>) {
   return geo.leaves.flatMap((leaf) => {
-    if (!leaf.evidence.length || !(expanded.has(leaf.experiment) || leaf.evidence.some((p) => paths.has(p))))
-      return [];
-    const side = leaf.side,
-      sign = side === 'right' ? 1 : -1;
+    if (!leaf.evidence.length || !expanded.has(leaf.experiment)) return [];
+    const sign = leaf.side === 'right' ? 1 : -1;
     const start = sign > 0 ? leaf.x + leaf.w : leaf.x;
     const x = sign > 0 ? geo.width - 184 : 14;
     const end = sign > 0 ? x : x + 170;
-    const y0 = leaf.y + leaf.h / 2;
-    const top = Math.max(
-      18,
-      next[side],
-      Math.min(y0 - 17 * (leaf.evidence.length - 1), geo.height - 18 - 34 * (leaf.evidence.length - 1)),
-    );
-    next[side] = top + 34 * leaf.evidence.length + 4;
+    const center = leaf.y + leaf.h / 2;
+    const step = Math.min(12, (leaf.h - 18) / Math.max(1, leaf.evidence.length - 1));
     return leaf.evidence.map((path, i) => {
-      const y = top + 34 * i;
-      const d = `M ${start} ${y0} C ${start + sign * 22} ${y0} ${end - sign * 18} ${y} ${end} ${y}`;
+      const offset = i - (leaf.evidence.length - 1) / 2;
+      const y = center + 34 * offset;
+      const port = center + step * offset;
+      const bend = (end - start) * 0.46;
+      const d = 'M ' + start + ' ' + port + ' C ' + (start + bend) + ' ' + port +
+        ' ' + (end - bend) + ' ' + y + ' ' + end + ' ' + y;
       return { leaf, path, x, y, d };
     });
   });

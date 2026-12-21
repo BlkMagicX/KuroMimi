@@ -1,9 +1,7 @@
-KuroMimi 0.2.7.3 fixes desktop startup, panel handoff and mainline conversations.
+KuroMimi 0.2.8.0 brings a shared offline reader to Codex and Antigravity.
 
-- Codex now starts the plugin from its installed path.
-- Opening another KuroMimi panel automatically transfers control within the same client. The previous panel stops polling.
-- Antigravity can reopen mainline conversations without treating their read-only label as a Python environment.
+- Open files in tabs and keep separate zoom, page and search positions. Use the toolbar to open a separate tab, window or the host viewer. Hosts that block popups use an in-panel fallback.
+- Read Markdown with inline and display math, static HTML, notebook outputs, images, PDF pages, tables and text changes. Word previews show body text. TIFF previews show the first page. HTML scripts stay disabled.
+- Experiment cards keep literal names and use up to two title lines. Summaries remain in the inspector. Expanded evidence files have separate links. Context dashes keep moving unless reduced motion is enabled.
 
-**Upgrading from 2.7.2 or earlier?** Download the ZIP for your client and platform, extract it, run the installer and restart the desktop app. Older updaters only recognize three-part versions. No sync service restart is required.
-
-Releases now use `A.B.C.D` for public launches, major updates, smaller features and fixes. The previous 2.7.2 corresponds to 0.2.7.2.
+Install the ZIP for your desktop client and platform, then restart the client.

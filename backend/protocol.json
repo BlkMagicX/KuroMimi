@@ -4957,7 +4957,7 @@
     "serverInfo": {
       "name": "kuromimi",
       "title": "KuroMimi",
-      "version": "0.2.7.3"
+      "version": "0.2.8.0"
     },
     "instructions": "Use the kuromimi tool for the desktop panel. Pin server and canonical workspace on subsequent calls. Never use a shell command to change core/mainline.md. Only the user in the KuroMimi panel manages KuroMimi chat titles, notes, creation and deletion. Never alter them via other tools. Only whole top-level experiment deletion, archiving and restoration require the panel. Within active experiments, authorized users may request deletion of subexperiments and files via shell without panel confirmation. Prefer delete_subexperiment for a whole direct child to clean its code, outputs and matching local copies. Never remove a top-level experiment via shell or by emptying it. In bound theory chats use only host literature search, theory_read and math_check. Never edit or run experiments in those chats."
   },
@@ -5041,7 +5041,7 @@
       "serverInfo": {
         "name": "kuromimi",
         "title": "KuroMimi",
-        "version": "0.2.7.3"
+        "version": "0.2.8.0"
       },
       "instructions": "Use the kuromimi tool for the desktop panel. Pin server and canonical workspace on subsequent calls. Never use a shell command to change core/mainline.md. Only the user in the KuroMimi panel manages KuroMimi chat titles, notes, creation and deletion. Never alter them via other tools. Only whole top-level experiment deletion, archiving and restoration require the panel. Within active experiments, authorized users may request deletion of subexperiments and files via shell without panel confirmation. Prefer delete_subexperiment for a whole direct child to clean its code, outputs and matching local copies. Never remove a top-level experiment via shell or by emptying it. In bound theory chats use only host literature search, theory_read and math_check. Never edit or run experiments in those chats."
     },

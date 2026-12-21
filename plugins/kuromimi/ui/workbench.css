@@ -267,7 +267,7 @@ main.exploring #content {display:flex;flex-direction:column}
 }
 @media (prefers-reduced-motion: no-preference) {
   .km-tree-svg .km-peer-flow { transition: d 370ms cubic-bezier(.2,.8,.22,1) }
-  .km-tree-svg .km-flow { animation: km-context-flow 1.65s linear 3 }
+  .km-tree-svg .km-flow { animation: km-context-flow 1.65s linear infinite }
   .km-tree-svg .km-flow.km-reverse { animation-direction: reverse }
 }
 @keyframes km-context-flow { to { stroke-dashoffset: -36 } }
@@ -585,17 +585,15 @@ main.exploring #content {display:flex;flex-direction:column}
 
 .km-list-leaf-title strong {
   font-size: 13px;
+  min-width: 0;
   overflow: hidden;
-  text-overflow: ellipsis;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
 }
-
-.km-list-leaf-sub {
-  font-size: 11.5px;
-  color: var(--dim);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
+.km-leaf-title,.km-file text {white-space:pre}
 
 .km-verdict-tag {
   font-size: 11px;

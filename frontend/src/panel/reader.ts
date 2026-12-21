@@ -1,3 +1,6 @@
+import { barOf, renderFile } from './preview';
+export { closeDetached } from './preview';
+import { extOf, formatOf, toolButton, type RenderTarget } from './render';
 import {
   views,
   openHostFile,
@@ -6,7 +9,7 @@ import {
   node,
   state,
   content,
-  previewAssets,
+  from64,
   call,
   btn,
   add,
@@ -37,14 +40,11 @@ import { mimi } from './status';
 let closeReader = () => {},
   rememberReader = () => {};
 const kinds = { fig: '图', tab: '表', doc: '文档' };
-const extOf = (path) => path.split('.').pop().toLowerCase();
-const imageTypes = { png: 'png', jpg: 'jpeg', jpeg: 'jpeg', webp: 'webp', svg: 'svg+xml' };
 function fileCategory(path) {
   const ext = extOf(path);
   const segs = path.split('/');
   if (
-    Object.hasOwn(imageTypes, ext) ||
-    ['eps', 'tif', 'tiff'].includes(ext) ||
+    formatOf(path).icon === 'photo' ||
     (ext === 'pdf' && segs.slice(1, -1).includes('fig'))
   )
     return 'fig';
@@ -53,35 +53,10 @@ function fileCategory(path) {
 }
 // Shared file glyphs for the Sync list and its reader.
 function fileIcon(path) {
-  const ext = extOf(path);
-  const type =
-    ext === 'pdf'
-      ? 'pdf'
-      : Object.hasOwn(imageTypes, ext) || ['eps', 'tif', 'tiff'].includes(ext)
-        ? 'photo'
-        : ['csv', 'tsv', 'xls', 'xlsx'].includes(ext)
-          ? 'spreadsheet'
-          : ['json', 'jsonl', 'ipynb', 'htm', 'html', 'py', 'js', 'yaml', 'yml'].includes(ext)
-            ? 'code'
-            : ['md', 'markdown', 'txt', 'docx', 'tex', 'rst'].includes(ext)
-              ? 'document'
-              : 'file';
+  const type = formatOf(path).icon;
   const svg = icon(type);
   svg.dataset.fileIcon = type;
   return svg;
-}
-function toolButton(label, key, run) {
-  const b = node('button', null, 'tool-icon');
-  b.append(icon(key));
-  b.title = label;
-  b.setAttribute('aria-label', label);
-  b.onclick = run;
-  return b;
-}
-function barOf(...items) {
-  const bar = node('div', null, 'reader-bar');
-  bar.append(...items);
-  return bar;
 }
 function size(n) {
   return n >= 1073741824
@@ -117,66 +92,118 @@ divider.onkeydown = (e) => {
   e.preventDefault();
   setReaderWidth(Number(divider.getAttribute('aria-valuenow')) + (e.key === 'ArrowLeft' ? 3 : -3));
 };
-interface Preview {
-  workspace?: object;
-  args: Record<string, any>;
-  path?: string;
-  current: () => boolean;
-  head?: HTMLElement;
-  tools?: HTMLElement;
-  body?: HTMLElement;
-  dispose?: () => void;
+interface Preview extends RenderTarget {
+  key: string;
+  path: string;
+  tab: HTMLButtonElement;
+  pane: HTMLElement;
+  head: HTMLElement;
 }
-let reading: Preview = null;
-function closePreview() {
-  reading?.dispose?.();
-  reading = null;
+const readers = new Map<string, Preview>();
+const tabList = node('div', null, 'reader-tabs');
+tabList.setAttribute('role', 'tablist');
+tabList.setAttribute('aria-label', '预览文件');
+let reading: Preview;
+function activate(item: Preview) {
+  reading = item;
+  workspaceBody.classList.remove('browse-files');
+  for (const view of readers.values()) {
+    view.pane.hidden = view !== item;
+    view.tab.setAttribute('aria-selected', String(view === item));
+    view.tab.tabIndex = view === item ? 0 : -1;
+  }
   workspaceBody.querySelector('.sync-tree [aria-current="true"]')?.removeAttribute('aria-current');
-  readerDock.replaceChildren();
-  readerDock.hidden = divider.hidden = true;
-  workspaceBody.classList.remove('reading');
+  if (item) {
+    workspaceBody.querySelector('.sync-tree .browser-item[title="' + CSS.escape(item.path) + '"]')
+      ?.setAttribute('aria-current', 'true');
+    item.tab.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    sizeReader(workspaceBody.classList.contains('reading'));
+  } else {
+    readerDock.replaceChildren();
+    workspaceBody.classList.remove('reading');
+  }
+  readerDock.hidden = divider.hidden = !item;
+}
+function removeTab(item: Preview) {
+  item.dispose?.();
+  readers.delete(item.key);
+  item.tab.remove();
+  item.pane.remove();
+  if (reading === item) activate([...readers.values()].at(-1));
+}
+function closePreview() {
+  for (const item of readers.values()) item.dispose?.();
+  readers.clear();
+  tabList.replaceChildren();
+  activate(null);
+}
+function sizeReader(full: boolean) {
+  workspaceBody.classList.toggle('reading', full);
+  const expand = reading.head.querySelector<HTMLButtonElement>('.reader-expand');
+  expand.setAttribute('aria-pressed', String(full));
+  expand.title = full ? '恢复分栏' : '展开预览';
+  expand.setAttribute('aria-label', expand.title);
+}
+function keyOf(args) {
+  return JSON.stringify([args.version || state.filterVersion || 0, args.path, args.action || '']);
 }
 function openPreview(title, args) {
-  const expanded = workspaceBody.classList.contains('reading');
-  closePreview();
+  const key = keyOf(args);
   const path = args.version ? args.path.replace(/^outputs\//, '') : args.path;
-  const item: Preview = (reading = { workspace: state, args, path, current: () => reading === item });
-  content
-    .querySelector('.sync-tree .browser-item[title="' + CSS.escape(path) + '"]')
-    ?.setAttribute('aria-current', 'true');
   const label = node('strong', title, 'reader-name');
   label.title = args.path;
-  const head = (item.head = barOf(fileIcon(args.path), label));
-  item.tools = barOf();
-  item.body = node('div', null, 'preview-body');
+  const back = toolButton('返回文件列表', 'back', () => {
+    workspaceBody.classList.remove('reading');
+    workspaceBody.classList.add('browse-files');
+  });
+  back.classList.add('reader-back');
+  const head = barOf(back, fileIcon(path), label);
+  const tab = node('button');
+  tab.append(fileIcon(path), node('span', title));
+  tab.title = path;
+  tab.setAttribute('role', 'tab');
+  const pane = node('section', null, 'reader-pane');
+  pane.setAttribute('role', 'tabpanel');
+  pane.setAttribute('aria-label', title);
+  const item: Preview = {
+    key, path, tab, pane, head, tools: barOf(), body: node('div', null, 'preview-body'),
+    current: () => readers.get(key) === item,
+  };
   const expand = toolButton('展开预览', 'expand', () => sizeReader(!workspaceBody.classList.contains('reading')));
-  function sizeReader(full) {
-    workspaceBody.classList.toggle('reading', full);
-    expand.setAttribute('aria-pressed', String(full));
-    expand.title = full ? '恢复分栏' : '展开预览';
-    expand.setAttribute('aria-label', expand.title);
-  }
-  sizeReader(expanded);
-  head.append(expand, toolButton('关闭预览', 'close', closePreview));
-  readerDock.hidden = divider.hidden = false;
-  readerDock.replaceChildren(head, item.tools, item.body);
+  expand.classList.add('reader-expand');
+  head.append(expand, toolButton('关闭预览', 'close', () => removeTab(item)));
+  tab.onclick = () => activate(item);
+  tab.onauxclick = e => { if (e.button === 1) removeTab(item); };
+  tab.onkeydown = e => {
+    const tabs = [...readers.values()];
+    const i = tabs.indexOf(item);
+    const index = { ArrowLeft: i - 1, ArrowRight: i + 1, Home: 0, End: tabs.length - 1 }[e.key];
+    if (e.key === 'Delete') removeTab(item);
+    else if (index !== undefined) activate(tabs[(index + tabs.length) % tabs.length]);
+    else return;
+    e.preventDefault();
+    reading?.tab.focus();
+  };
+  if (readers.has(key)) removeTab(readers.get(key));
+  readers.set(key, item);
+  if (!tabList.parentElement) readerDock.append(tabList);
+  tabList.append(tab);
+  pane.append(head, item.tools, item.body);
+  readerDock.append(pane);
   item.body.append(node('div', null, 'reader-spin'));
+  activate(item);
   return item;
 }
-async function renderPreview(item, bytes) {
-  const { tools, body, current } = item,
-    ext = extOf(item.args.path);
-  const visual = ext === 'pdf' || Object.hasOwn(imageTypes, ext);
-  const text = visual ? '' : new TextDecoder('utf-8', { fatal: true }).decode(bytes);
-  if (text.includes('\0')) throw Error('此文件暂不支持在线预览。');
-  await previewAssets(ext, text);
-  if (!current()) return;
-  body.replaceChildren();
-  if (visual) item.dispose = visualPreview(bytes, ext, body, tools);
-  else if (ext === 'md') body.append(views.explore.plainPaper(text));
-  else textPreview(text, ext, body, tools);
+
+// The host has one chunk buffer. Finish a file before starting another, even
+// when a second tab is opened while the first is still loading.
+let queue = Promise.resolve();
+function publishedBytes(scope, file, current) {
+  const result = queue.then(() => current() ? readChunks(scope, file, current) : undefined);
+  queue = result.then(() => {}, () => {});
+  return result;
 }
-async function publishedBytes(scope, file, current) {
+async function readChunks(scope, file, current) {
   let bytes,
     offset = 0;
   do {
@@ -185,7 +212,7 @@ async function publishedBytes(scope, file, current) {
     if (part.size !== file.size || part.size > 24 * 1024 * 1024) throw Error('文件已更新，请刷新。');
     bytes ??= new Uint8Array(part.size);
     const block = atob(part.data);
-    if (!block.length && offset < part.size) throw Error('预览中断，请重试。');
+    if (offset + block.length > part.size || (!block.length && offset < part.size)) throw Error('预览中断，请重试。');
     for (let i = 0; i < block.length; i++) bytes[offset++] = block.charCodeAt(i);
   } while (offset < file.size);
   return bytes;
@@ -193,26 +220,45 @@ async function publishedBytes(scope, file, current) {
 
 // Keep the listing and edition from the user's click, including on fallback.
 export async function previewOutput(scope, file, fresh) {
-  if (!agy || AgyHost.nativeFiles) {
-    const preview = await call('native_preview', scope);
-    if (!fresh()) return false;
-    if (await openHostFile(preview)) return true;
-    if (!fresh()) return false;
+  if (!fresh()) return false;
+  const existing = readers.get(keyOf(scope));
+  if (existing) {
+    activate(existing);
+    return true;
   }
-  const item = openPreview(file.path.split('/').pop(), scope);
+  const item = openPreview((scope.action === 'diff' ? '对比 · ' : '') + file.path.split('/').pop(), scope);
+  if (!agy || AgyHost.nativeFiles) {
+    const open = toolButton('在宿主中打开', 'external', () => guard(async () => {
+      if (open.disabled) return;
+      open.disabled = true;
+      try {
+        const native = await call('native_preview', scope);
+        if (item.current() && !(await openHostFile(native)))
+          info('宿主未能打开文件，仍可在此预览。', true);
+      } finally {
+        open.disabled = false;
+      }
+    }));
+    item.head.insertBefore(open, item.head.querySelector('.reader-expand'));
+  }
   try {
     if (scope.action === 'diff') {
-      const result = await call('review_diff', {path: file.path});
-      if (item.current()) item.body.replaceChildren(node('pre', result.patch || '文件内容相同。', 'patch'));
+      const result = await call('review_diff', { path: file.path });
+      if (item.current()) await renderFile(item, file.path + '.diff', (result.patch || '文件内容相同。') + (result.limited ? '\n…差异已截断。' : ''));
     } else {
       const bytes = await publishedBytes(scope, file, item.current);
-      if (item.current()) await renderPreview(item, bytes);
+      if (item.current()) await renderFile(item, file.path, bytes);
     }
     return item.current();
   } catch (error) {
     if (!item.current()) return false;
-    closePreview();
-    throw error;
+    if (error.message.includes('文件列表已过期')) {
+      removeTab(item);
+      throw error;
+    }
+    item.body.replaceChildren(node('p', error.message || '预览失败。', 'error'),
+      btn('重试', () => { removeTab(item); return previewOutput(scope, file, fresh); }));
+    return false;
   }
 }
 
@@ -222,15 +268,15 @@ function mountInlinePreview(target, version, path, text) {
     tools = barOf(),
     body = node('div', null, 'preview-body');
   const current = () => state === workspace && body.parentNode === target;
-  const item: Preview = { args: { path }, tools, body, current };
+  const item: RenderTarget = { tools, body, current };
   target.replaceChildren(tools, body);
   async function read() {
     let bytes;
-    if (text !== undefined) bytes = new TextEncoder().encode(text);
+    if (text !== undefined) bytes = text;
     else if (version) {
       const data = await views.explore.readDoc(version, path);
       if (!current()) return;
-      bytes = views.explore.from64(data);
+      bytes = from64(data);
     } else {
       const rel = path.replace(/^outputs\//, ''),
         experiment = rel.split('/')[0];
@@ -241,7 +287,7 @@ function mountInlinePreview(target, version, path, text) {
       if (!file) throw Error('未找到此成果。');
       bytes = await publishedBytes({ ...scope, listing: packet.listing, path: rel }, file, current);
     }
-    if (current()) await renderPreview(item, bytes);
+    if (current()) await renderFile(item, path, bytes);
   }
   function load() {
     body.replaceChildren(node('div', null, 'reader-spin'));
@@ -256,23 +302,11 @@ function mountInlinePreview(target, version, path, text) {
     item.dispose?.();
   };
 }
-function previewMarkdown(title, path, text) {
-  const bytes = new TextEncoder().encode(text);
-  const item = openPreview(title, { path });
-  return renderPreview(item, bytes).catch((e) => {
-    if (item.current()) item.body.replaceChildren(node('p', e.message, 'error'));
-  });
-}
 async function renderDraft(target, path, text) {
   const body = node('div', null, 'preview-body');
   const head = barOf(fileIcon(path), node('strong', views.explore.docTitles[path] || path, 'reader-name'));
   target.replaceChildren(head, body);
-  try {
-    await previewAssets('md', text);
-    body.append(views.explore.plainPaper(text));
-  } catch {
-    body.append(node('pre', text));
-  }
+  await renderFile({ body, current: () => body.parentNode === target }, path, text);
 }
 // Share the experiment disclosure with the chat list. Only index the open experiment.
 async function syncView(reuse = false, deliberate = false) {
@@ -284,7 +318,7 @@ async function syncView(reuse = false, deliberate = false) {
   let exp = (old ? state.historySelections?.[old] : state.experiment) || '';
   const tab = current.syncTab;
   const restore = tab && tab.old === old && tab.exp === exp;
-  if (!restore) closePreview();
+  if (tab && tab.old !== old) closePreview();
   workspaceBody.classList.add('syncing');
   readerDock.hidden = divider.hidden = !reading;
   let kind = restore ? tab.kind : '',
@@ -370,7 +404,9 @@ async function syncView(reuse = false, deliberate = false) {
       if (active()) draw();
     });
   };
-  controls.append(pillGroup, reload);
+  const resume = toolButton('返回已打开的预览', 'newTab', () => activate(reading));
+  resume.classList.add('reader-resume');
+  controls.append(pillGroup, resume, reload);
   if (!old) controls.append(auto);
   actions.append(find, count);
   if (!old) actions.append(diff, reveal, pull);
@@ -401,7 +437,6 @@ async function syncView(reuse = false, deliberate = false) {
       state.historySelections ??= {};
       state.historySelections[old] = name;
     } else selectExperiment(name);
-    closePreview();
     exp = name;
     query = '';
     changedOnly = false;
@@ -810,14 +845,11 @@ async function syncView(reuse = false, deliberate = false) {
       );
     branch.rows.replaceChildren(fragment);
   }
-  let opening = 0;
   async function read(file, showDiff = false) {
     info('');
-    const ticket = ++opening;
     const scope = { id: state.id, experiment: exp, listing: data.listing, path: file.path,
       ...(showDiff ? { action: 'diff' } : {}) };
-    const fresh = () => active() && view.closest('#content') && ticket === opening && exp === scope.experiment;
-    closePreview();
+    const fresh = () => active() && exp === scope.experiment;
     try {
       try {
         if (!(await previewOutput(scope, file, fresh))) return;
@@ -831,7 +863,6 @@ async function syncView(reuse = false, deliberate = false) {
         if (!(await previewOutput(scope, file, fresh))) return;
       }
       if (!fresh()) return;
-      tree.querySelector('.browser-item[title="' + CSS.escape(file.path) + '"]')?.setAttribute('aria-current', 'true');
       void participation.visit('e:' + scope.experiment);
     } catch (error) {
       if (fresh()) throw error;
@@ -847,400 +878,6 @@ async function syncView(reuse = false, deliberate = false) {
       if (active()) info(e.message, true);
     });
   } else await load(reuse);
-}
-
-function visualPreview(bytes, ext, body, tools) {
-  let scale = 1,
-    page = 1,
-    pdf,
-    task,
-    render,
-    disposed = false,
-    serial = 0,
-    text = false,
-    fileReader;
-  const stage = node('div', null, 'preview-visual'),
-    label = node('small'),
-    zoom = node('button', '适宽');
-  const step = (label, glyph, delta) =>
-    toolButton(label, glyph, () => {
-      scale = Math.min(5, Math.max(0.5, scale + delta));
-      paint();
-    });
-  zoom.onclick = () => {
-    scale = 1;
-    paint();
-  };
-  const prev = toolButton('上一页', 'back', () => {
-      page--;
-      paint();
-    }),
-    next = toolButton('下一页', 'right', () => {
-      page++;
-      paint();
-    });
-  if (ext === 'pdf') {
-    prev.disabled = next.disabled = true;
-    tools.append(
-      prev,
-      label,
-      next,
-      toolButton('切换文字视图', 'file', () => {
-        text = !text;
-        paint();
-      }),
-    );
-  }
-  tools.append(step('缩小', 'minus', -0.25), zoom, step('放大', 'plus', 0.25));
-  body.append(stage);
-  const fail = (e) => {
-    if (!disposed && e.name !== 'RenderingCancelledException')
-      stage.replaceChildren(node('p', '无法预览此文件，请使用本地应用打开。', 'error'));
-  };
-  let image;
-  async function paint() {
-    if (disposed) return;
-    zoom.textContent = scale === 1 ? '适宽' : Math.round(scale * 100) + '%';
-    if (image) {
-      image.style.width = scale * 100 + '%';
-      return;
-    }
-    if (!pdf) return;
-    const id = ++serial;
-    render?.cancel();
-    prev.disabled = page === 1;
-    next.disabled = page >= pdf.numPages;
-    label.textContent = page + ' / ' + pdf.numPages;
-    try {
-      const sheet = await pdf.getPage(page);
-      if (disposed || id !== serial) return;
-      if (text) {
-        const layer = await sheet.getTextContent();
-        if (!disposed && id === serial)
-          stage.replaceChildren(
-            node(
-              'pre',
-              layer.items.map((t) => t.str + (t.hasEOL ? '\n' : ' ')).join('') || '此页没有可提取的文字。',
-            ),
-          );
-        return;
-      }
-      const base = sheet.getViewport({ scale: 1 }),
-        w = Math.max(80, stage.clientWidth) * scale;
-      const px = Math.min(
-        (w * Math.min(devicePixelRatio || 1, 2)) / base.width,
-        Math.sqrt(12000000 / (base.width * base.height)),
-        8000 / Math.max(base.width, base.height),
-      );
-      const viewport = sheet.getViewport({ scale: px }),
-        canvas = node('canvas');
-      canvas.width = Math.ceil(viewport.width);
-      canvas.height = Math.ceil(viewport.height);
-      canvas.style.width = w + 'px';
-      render = sheet.render({ canvas, viewport });
-      await render.promise;
-      if (!disposed && id === serial) {
-        stage.replaceChildren(canvas);
-        sheet.cleanup();
-      }
-    } catch (e) {
-      if (id === serial) fail(e);
-    }
-  }
-  let lastWidth = 0;
-  const observer = new ResizeObserver(() => {
-    if (!stage.clientWidth || stage.clientWidth === lastWidth) return;
-    lastWidth = stage.clientWidth;
-    paint();
-  });
-  if (ext === 'pdf') {
-    try {
-      task = globalThis.pdfjsLib.getDocument({
-        data: bytes,
-        isEvalSupported: false,
-        enableXfa: false,
-        useSystemFonts: true,
-        useWasm: false,
-        isOffscreenCanvasSupported: false,
-      });
-      task.promise
-        .then((doc) => {
-          if (!disposed) {
-            pdf = doc;
-            observer.observe(stage);
-          }
-        })
-        .catch(fail);
-    } catch (e) {
-      fail(e);
-    }
-  } else {
-    // Embedded hosts may disallow blob: image URLs. Decode PNG bytes directly.
-    const blob = new Blob([bytes], { type: 'image/' + imageTypes[ext] });
-    function loadImage() {
-      if (disposed) return;
-      fileReader = new FileReader();
-      fileReader.onerror = fail;
-      fileReader.onload = () => {
-        if (disposed) return;
-        image = node('img');
-        image.alt = '图片预览';
-        image.onerror = fail;
-        image.src = fileReader.result;
-        stage.append(image);
-        paint();
-      };
-      fileReader.readAsDataURL(blob);
-    }
-    if (ext === 'png' && typeof createImageBitmap === 'function') {
-      createImageBitmap(blob)
-        .then((bitmap) => {
-          try {
-            if (disposed) return;
-            const canvas = node('canvas');
-            canvas.width = bitmap.width;
-            canvas.height = bitmap.height;
-            canvas.setAttribute('role', 'img');
-            canvas.setAttribute('aria-label', '图片预览');
-            const renderer = canvas.getContext('bitmaprenderer');
-            if (renderer) renderer.transferFromImageBitmap(bitmap);
-            else canvas.getContext('2d').drawImage(bitmap, 0, 0);
-            image = canvas;
-            stage.append(canvas);
-            paint();
-          } finally {
-            bitmap.close();
-          }
-        })
-        .catch(loadImage);
-    } else loadImage();
-  }
-  return () => {
-    disposed = true;
-    observer.disconnect();
-    render?.cancel();
-    task?.destroy().catch(() => {});
-    fileReader?.abort();
-  };
-}
-function csvRows(text) {
-  const rows = [];
-  let row = [],
-    field = '',
-    quoted = false;
-  for (let i = 0; i < text.length; i++) {
-    const c = text[i];
-    if (c === '"' && (quoted || !field)) {
-      if (quoted && text[i + 1] === '"') {
-        field += '"';
-        i++;
-      } else quoted = !quoted;
-    } else if (!quoted && (c === ',' || c === '\n' || c === '\r')) {
-      row.push(field);
-      field = '';
-      if (c !== ',') {
-        rows.push(row);
-        row = [];
-        if (c === '\r' && text[i + 1] === '\n') i++;
-      }
-    } else field += c;
-  }
-  if (row.length || field || text.endsWith('"')) rows.push([...row, field]);
-  return rows;
-}
-function tablePreview(rows, body, tools) {
-  const header = rows.shift() || [],
-    size = 100;
-  let filtered = rows,
-    page = 0,
-    column = -1,
-    direction = 1;
-  const table = node('table'),
-    head = table.createTHead().insertRow(),
-    tbody = table.createTBody();
-  const search = input('搜索表格'),
-    label = node('small'),
-    prev = toolButton('上一页', 'back', () => {
-      page--;
-      draw();
-    }),
-    next = toolButton('下一页', 'right', () => {
-      page++;
-      draw();
-    });
-  function draw() {
-    const start = page * size;
-    label.textContent = filtered.length
-      ? start + 1 + '–' + Math.min(filtered.length, start + size) + ' / ' + filtered.length
-      : '0';
-    prev.disabled = !page;
-    next.disabled = start + size >= filtered.length;
-    tbody.replaceChildren();
-    for (const data of filtered.slice(start, start + size)) {
-      const row = tbody.insertRow();
-      for (const cell of data) row.insertCell().textContent = cell;
-    }
-    body.scrollTop = 0;
-  }
-  function update() {
-    const q = search.value.toLocaleLowerCase();
-    filtered = q ? rows.filter((r) => r.some((c) => c.toLocaleLowerCase().includes(q))) : rows.slice();
-    if (column !== -1) {
-      const collator = new Intl.Collator(undefined, { numeric: true });
-      filtered.sort((a, b) => {
-        const x = a[column] ?? '',
-          y = b[column] ?? '';
-        return (
-          direction * (x && y && Number.isFinite(+x) && Number.isFinite(+y) ? +x - +y : collator.compare(x, y))
-        );
-      });
-    }
-    page = 0;
-    draw();
-  }
-  header.forEach((h, i) => {
-    const th = node('th'),
-      b = node('button', h || '#' + (i + 1));
-    b.title = '点击排序';
-    b.onclick = () => {
-      direction = column === i ? -direction : 1;
-      column = i;
-      for (const cell of head.cells) cell.removeAttribute('aria-sort');
-      th.setAttribute('aria-sort', direction === 1 ? 'ascending' : 'descending');
-      update();
-    };
-    th.append(b);
-    head.append(th);
-  });
-  search.type = 'search';
-  search.oninput = update;
-  tools.append(search, prev, label, next);
-  body.append(table);
-  draw();
-}
-// Render only text and known Markdown nodes. Never evaluate HTML or load remote assets.
-function markdown(text) {
-  const article = node('article');
-  function fill(parent, tokens) {
-    for (const t of tokens || []) {
-      if (t.type === 'space') continue;
-      if (t.type === 'br' || t.type === 'hr') {
-        parent.append(node(t.type));
-        continue;
-      }
-      if (t.type === 'table') {
-        const table = node('table');
-        for (const [i, cells] of [t.header, ...t.rows].entries()) {
-          const tr = table.insertRow();
-          for (const cell of cells) {
-            const td = node(i ? 'td' : 'th');
-            fill(td, cell.tokens);
-            tr.append(td);
-          }
-        }
-        articleTable(parent, table);
-        continue;
-      }
-      if (t.type === 'list') {
-        const list = node(t.ordered ? 'ol' : 'ul');
-        if (t.ordered) (list as HTMLOListElement).start = t.start;
-        for (const item of t.items) {
-          const li = node('li');
-          fill(li, item.tokens);
-          list.append(li);
-        }
-        parent.append(list);
-        continue;
-      }
-      const tag =
-        t.type === 'heading'
-          ? 'h' + t.depth
-          : {
-              paragraph: 'p',
-              strong: 'strong',
-              em: 'em',
-              del: 'del',
-              blockquote: 'blockquote',
-              codespan: 'code',
-              code: 'pre',
-              link: 'span',
-            }[t.type];
-      const el = tag ? node(tag) : parent;
-      if (t.tokens) fill(el, t.tokens);
-      else el.append(document.createTextNode(t.text ?? t.raw ?? ''));
-      if (t.type === 'link') {
-        el.title = t.href;
-        el.className = 'md-link';
-      }
-      if (el !== parent) parent.append(el);
-    }
-  }
-  function articleTable(parent, table) {
-    const wrap = node('div', null, 'md-table');
-    wrap.append(table);
-    parent.append(wrap);
-  }
-  fill(article, marked.lexer(text));
-  return article;
-}
-function textPreview(text, ext, body, tools) {
-  let raw = false;
-  const toggle = node('button', '原文', 'source-toggle');
-  function draw() {
-    body.replaceChildren();
-    tools.replaceChildren();
-    toggle.textContent = raw ? '预览' : '原文';
-    if (['md', 'csv', 'json', 'jsonl'].includes(ext)) tools.append(toggle);
-    if (!raw) {
-      try {
-        if (ext === 'md') {
-          body.append(views.explore.plainPaper(text));
-          return;
-        }
-        if (ext === 'csv') {
-          tablePreview(csvRows(text), body, tools);
-          return;
-        }
-        if (ext === 'json') {
-          body.append(node('pre', JSON.stringify(JSON.parse(text), null, 2)));
-          return;
-        }
-        if (ext === 'jsonl') {
-          const objects = text
-            .split(/\r?\n/)
-            .filter((s) => s.trim())
-            .map((s) => JSON.parse(s));
-          const records = objects.map((obj) =>
-            obj && typeof obj === 'object' && !Array.isArray(obj) ? obj : { value: obj },
-          );
-          const keys = [...new Set<string>(records.flatMap((o) => Object.keys(o)))];
-          if (keys.length <= 150 && keys.length * records.length < 1000000) {
-            tablePreview(
-              [
-                keys,
-                ...records.map((o) =>
-                  keys.map((k) =>
-                    !Object.hasOwn(o, k) ? '' : typeof o[k] === 'string' ? o[k] : JSON.stringify(o[k]),
-                  ),
-                ),
-              ],
-              body,
-              tools,
-            );
-            return;
-          }
-        }
-      } catch {
-        body.append(node('p', '无法解析格式，以下为原文。'));
-      }
-    }
-    body.append(node('pre', text));
-  }
-  toggle.onclick = () => {
-    raw = !raw;
-    draw();
-  };
-  draw();
 }
 
 // One server-assigned code per physical experiment path, shared across views.
@@ -1329,7 +966,6 @@ const experimentFolders = (() => {
 })();
 
 export {
-  markdown,
   experimentFolders,
   mountInlinePreview,
   renderDraft,
@@ -1341,8 +977,6 @@ export {
   closePreview,
   workspaceBody,
   openPreview,
-  previewMarkdown,
-  renderPreview,
   extOf,
   setReaderWidth,
   rememberReader,

@@ -34,6 +34,12 @@ let content = $('content');
 // No workspace files, tool responses or remote URLs can become scripts.
 const bundles = KuroMimiBundles,
   loaded = new Map();
+export function from64(encoded: string) {
+  const data = atob(encoded);
+  const bytes = new Uint8Array(data.length);
+  for (let i = 0; i < data.length; i++) bytes[i] = data.charCodeAt(i);
+  return bytes;
+}
 function renderer(name) {
   if (!loaded.has(name))
     loaded.set(
@@ -41,7 +47,7 @@ function renderer(name) {
       (async () => {
         const parts = await Promise.all(
           bundles[name].map(async ([suffix, encoded]) => {
-            const stream = new Blob([views.explore.from64(encoded)])
+            const stream = new Blob([from64(encoded)])
               .stream()
               .pipeThrough(new DecompressionStream('gzip'));
             return [suffix, await new Response(stream).text()];
@@ -84,10 +90,6 @@ function renderer(name) {
       }),
     );
   return loaded.get(name);
-}
-function previewAssets(ext, text = '') {
-  if (ext === 'pdf') return renderer('pdf');
-  if (ext === 'md' && /[\\$]/.test(text)) return renderer('math');
 }
 let liveMonitor;
 function leaveMonitor() {
@@ -197,6 +199,8 @@ const glyphs = {
   settings: 'M3 7h3m6 0h9M3 17h9m6 0h3M6 7a3 3 0 1 0 6 0 3 3 0 1 0-6 0M12 17a3 3 0 1 0 6 0 3 3 0 1 0-6 0',
   close: 'M6 6l12 12M18 6 6 18',
   plus: 'M12 5v14M5 12h14',
+  newTab: 'M3 6a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v13H3ZM3 9h18M12 12v4m-2-2h4',
+  newWindow: 'M9 8V4h12v12h-4M3 9h12v11H3ZM3 12h12',
   external: 'M6 18 18 6M7 6h11v11',
   check: 'M4 12l5 5L20 6',
   trash:
@@ -264,6 +268,7 @@ if (!agy)
       leaveMonitor();
       views.reader.closeReader();
       views.reader.closePreview();
+      views.reader.closeDetached();
       closeMenu();
       parent.postMessage({ jsonrpc: '2.0', id: m.id, result: {} }, '*');
     }
@@ -844,6 +849,7 @@ function resetTabs() {
   globalThis.KuroMimiWorkbench?.unmountExploreWorkbench?.();
   views.reader.closeReader();
   views.reader.closePreview();
+  views.reader.closeDetached();
   leaveMonitor();
   tabs.reset(content);
   clearRequests();
@@ -1641,6 +1647,7 @@ export function mountPanel(modules: Views) {
       leaveMonitor();
       views.reader.closeReader();
       views.reader.closePreview();
+      views.reader.closeDetached();
       closeMenu();
     });
     let initializedFromResult = false;
@@ -1723,7 +1730,6 @@ export {
   moreButton,
   renamePrompt,
   pinEntry,
-  previewAssets,
   guard,
   fileLabel,
   canEditExperiment,

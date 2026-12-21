@@ -5,6 +5,7 @@ import {
   buildEditionGroups,
   computeTreeGeometry,
   evidenceLayout,
+  nameLines,
   contextFlow,
   type PositionedLeaf,
 } from './treeLayout';
@@ -115,6 +116,22 @@ function treeViewport() {
 export function SpineLeafCanvas(props: SpineLeafCanvasProps) {
   const viewport = treeViewport();
   const focus = useFocus();
+  const expanded = createMemo(() => {
+    const open = new Set(focus.expanded());
+    const refs = focus.refs();
+    if (refs && props.selected.kind !== 'goal') {
+      const limit = props.selected.version;
+      for (const edition of props.data.versions) {
+        if (edition.version > limit) continue;
+        for (const name of edition.version === props.data.versions.length ? props.data.experiments : edition.experiments) {
+          const leaf = props.data.leaves[name];
+          if (leaf?.verdict !== 'pruned' && (edition.version === limit || leaf?.included) &&
+              leaf?.evidence?.some(path => refs.has('f:' + path))) open.add(name);
+        }
+      }
+    }
+    return open;
+  }, new Set<string>(), { equals: (a, b) => a.size === b.size && [...a].every(name => b.has(name)) });
   const layout = createMemo(() =>
     props.viewMode === 'list'
       ? {
@@ -128,6 +145,7 @@ export function SpineLeafCanvas(props: SpineLeafCanvasProps) {
             props.running,
             props.validOnly,
             props.compact,
+            expanded(),
           ),
         },
   );
@@ -197,7 +215,6 @@ export function SpineLeafCanvas(props: SpineLeafCanvasProps) {
                         const isSel = createMemo(
                           () => props.selected.kind === 'leaf' && props.selected.experiment === item.name,
                         );
-                        const sub = fitByPx(item.conclusion || item.meta.hypothesis, 11.5, 240);
                         return (
                           <button
                             type="button"
@@ -213,14 +230,13 @@ export function SpineLeafCanvas(props: SpineLeafCanvasProps) {
                             <span class={`km-verdict-tag verdict-${item.meta.verdict}`}>{vm.short}</span>
                             <div class="km-list-leaf-main">
                               <div class="km-list-leaf-title">
-                                <strong>{item.name}</strong>
+                                <strong title={item.name}>{item.name}</strong>
                                 {item.running && <span class="km-run-dot" title="任务运行中" />}
                                 {item.meta.evidence.length > 0 && (
                                   <span class="km-mini-ev">{item.meta.evidence.length} 证据</span>
                                 )}
                                 {item.chatCount > 0 && <small>{item.chatCount} 对话</small>}
                               </div>
-                              {sub && <span class="km-list-leaf-sub">{sub}</span>}
                             </div>
                           </button>
                         );
@@ -247,7 +263,7 @@ export function SpineLeafCanvas(props: SpineLeafCanvasProps) {
                             <span class="km-verdict-tag verdict-pruned">剪枝</span>
                             <div class="km-list-leaf-main">
                               <div class="km-list-leaf-title">
-                                <strong>{item.name}</strong>
+                                <strong title={item.name}>{item.name}</strong>
                               </div>
                             </div>
                           </button>
@@ -263,7 +279,7 @@ export function SpineLeafCanvas(props: SpineLeafCanvasProps) {
     }
     const geo = layout().geo!;
     const flow = createMemo(() =>
-      contextFlow(geo, props.data, props.selected, focus.refs(), !focus.focused()),
+      contextFlow(geo, props.data, props.selected, focus.refs(), !focus.focused(), expanded()),
     );
     const limit = () => (props.selected.kind === 'goal' ? 0 : props.selected.version);
     const paths = createMemo(
@@ -283,7 +299,7 @@ export function SpineLeafCanvas(props: SpineLeafCanvasProps) {
       new Set<string>(),
       { equals: (a, b) => a.size === b.size && [...a].every((p) => b.has(p)) },
     );
-    const files = createMemo(() => evidenceLayout(geo, focus.expanded(), paths()));
+    const files = createMemo(() => evidenceLayout(geo, expanded()));
     const hiding = new Set<string>();
     function collapse(name: string) {
       if (hiding.has(name)) return;
@@ -392,9 +408,12 @@ export function SpineLeafCanvas(props: SpineLeafCanvasProps) {
               const lit = branches.filter(highlighted);
               const incoming = branches.filter((b) => flow().branches.has(b));
               const focus = flow().target && branches.includes(flow().target!) ? flow().target : undefined;
-              const high = Math.min(center, incoming[0]?.spineY ?? focus?.spineY ?? center);
-              const low = Math.max(center, incoming.at(-1)?.spineY ?? focus?.spineY ?? center);
-              const stemFlow = focus
+              const high = Math.min(center, incoming[0]?.spineY ?? center, focus?.spineY ?? center);
+              const low = Math.max(center, incoming.at(-1)?.spineY ?? center, focus?.spineY ?? center);
+              const stemFlow = focus && incoming.length
+                ? 'M ' + x + ' ' + high + ' V ' + focus.spineY + ' M ' + x + ' ' + low + ' V ' + focus.spineY +
+                  ' M ' + joint + ' ' + center + ' H ' + x
+                : focus
                 ? `M ${joint} ${center} H ${x} V ${focus.spineY}`
                 : incoming.length
                   ? `M ${x} ${high} V ${center} H ${joint} M ${x} ${low} V ${center}`
@@ -616,10 +635,7 @@ export function SpineLeafCanvas(props: SpineLeafCanvasProps) {
               const vm = VERDICT_META[leaf.verdict];
               const pruned = leaf.verdict === 'pruned';
               const tagW = vm.short.length >= 3 ? 46 : 34;
-              const titleText = fitByPx(leaf.experiment, 14, leaf.w - 24);
-              const snippet = pruned ? '' : fitByPx(leaf.conclusion || leaf.hypothesis, 13, leaf.w - 24);
-              // Center the badge, name and optional summary as one block.
-              const top = (leaf.h - (snippet ? 50 : 34)) / 2;
+              const top = (leaf.h - 34 - (leaf.titleLines.length - 1) * 18) / 2;
               const badgeY = top + 8.5;
               const metaText = leaf.evidence.length
                 ? `${leaf.evidence.length} 证据`
@@ -644,6 +660,7 @@ export function SpineLeafCanvas(props: SpineLeafCanvasProps) {
                     })
                   }
                   role="treeitem"
+                  aria-label={leaf.experiment}
                   aria-selected={isSel()}
                   tabindex={0}
                   onKeyDown={(e) => {
@@ -657,6 +674,7 @@ export function SpineLeafCanvas(props: SpineLeafCanvasProps) {
                     }
                   }}
                 >
+                  <title>{leaf.experiment}</title>
                   <rect width={leaf.w} height={leaf.h} rx="12" class="km-node-card" />
                   <rect
                     x="12"
@@ -707,14 +725,11 @@ export function SpineLeafCanvas(props: SpineLeafCanvasProps) {
                       {fitByPx(metaText, 12, leaf.w - tagW - (leaf.running ? 40 : 28))}
                     </text>
                   )}
-                  <text x="12" y={top + 26.5} dominant-baseline="central" class="km-leaf-title">
-                    {titleText}
-                  </text>
-                  {snippet && (
-                    <text x="12" y={top + 43} dominant-baseline="central" class="km-node-sub">
-                      {snippet}
+                  {leaf.titleLines.map((line, i) => (
+                    <text x="12" y={top + 26.5 + i * 18} dominant-baseline="central" class="km-leaf-title">
+                      {line}
                     </text>
-                  )}
+                  ))}
                 </g>
               );
             })}
@@ -763,7 +778,7 @@ export function SpineLeafCanvas(props: SpineLeafCanvasProps) {
                       stroke-width="1.2"
                     />
                     <text x="30" y="14" dominant-baseline="central">
-                      {fitByPx(name, 12, 132)}
+                      {nameLines(name, 132, true)[0]}
                     </text>
                   </g>
                 </g>

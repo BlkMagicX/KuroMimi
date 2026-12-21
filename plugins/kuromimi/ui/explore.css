@@ -16,13 +16,6 @@
 .line-paper.preview-body{max-height:none;overflow:visible;overscroll-behavior:auto}
 .line-paper article>:first-child{margin-top:12px}
 /* Let KaTeX lay out the whole expression. Never put scrollbars on inline math. */
-.preview-body .katex{position:relative;font-size:1.1em;overflow-wrap:normal;word-break:normal}
-.preview-body .katex .cjk_fallback{font-family:var(--font-sans,-apple-system,BlinkMacSystemFont,"PingFang SC","Segoe UI","Microsoft YaHei",sans-serif)}
-.math-block{position:relative;display:block;max-width:100%;overflow-x:auto;scrollbar-width:thin;scrollbar-color:var(--edge) transparent;margin:12px 0}
-.math-block .katex-display{width:max-content;min-width:100%;margin:0;padding:3px 0}
-.math-block .katex-html:has(>.tag){padding-inline:2.6em}
-.math-block .katex-html>.tag{top:50%;transform:translateY(-50%)}
-.math-block .katex-html>.tag>.strut{display:none}
 .lineage button{white-space:nowrap}
 .theory{border-bottom:1px solid var(--rule);padding:2px 0 5px}
 .theory summary{font-size:13px;color:var(--sub);cursor:pointer;line-height:28px}

@@ -88,20 +88,23 @@ nav .project [data-page="Settings"] svg{display:block}
 #reader-divider:is(:hover,:focus-visible,:active):after{background:var(--dim)}
 #reader-dock{display:flex;flex-direction:column;flex:0 0 var(--reader-width,54%);min-width:0;
   overflow:hidden;border:1px solid var(--rule);border-radius:14px;padding:4px 14px 14px;background:var(--control)}
-#reader-dock>.reader-bar:first-child{border-bottom:1px solid var(--rule);padding-bottom:6px;gap:6px;margin-bottom:0}
-#reader-dock>.reader-bar{flex:none;flex-wrap:wrap}
-#reader-dock>.reader-bar .reader-name{flex:1;min-width:0;font-size:13px}
-#reader-dock>.preview-body{flex:1;min-height:0;max-height:none;padding:8px 0}
+.reader-pane>.reader-bar:first-child{border-bottom:1px solid var(--rule);padding-bottom:6px;gap:6px;margin-bottom:0}
+.reader-pane>.reader-bar{flex:none;flex-wrap:wrap}
+.reader-pane>.reader-bar .reader-name{flex:1;min-width:0;font-size:13px}
+.reader-pane>.preview-body{flex:1;min-height:0;max-height:none;padding:8px 0}
 #reader-dock .preview-visual{max-height:100%}
 #workspace-body:not(.syncing) :is(#reader-dock,#reader-divider),
 #workspace-body.syncing.reading :is(#content,#reader-divider){display:none}
 #workspace-body.syncing.reading #reader-dock{flex:1}
 #workspace-body.syncing #reader-dock:empty::before{content:"选择文件预览";margin:auto;color:var(--dim);font-size:13px}
 #content .sync-tree .browser-item[aria-current=true]{background:var(--active)}
+.reader-back,.reader-resume{display:none}
 @media(max-width:640px){
+  .reader-back,#workspace-body.browse-files .reader-resume{display:inline-flex}
+  #workspace-body.browse-files #reader-dock{display:none}
   #workspace-body.syncing #reader-divider,#workspace-body.syncing #reader-dock:empty{display:none}
   #workspace-body.syncing #reader-dock:not(:empty){flex:1}
-  #workspace-body.syncing:has(#reader-dock:not(:empty)) #content,
+  #workspace-body.syncing:not(.browse-files):has(#reader-dock:not(:empty)) #content,
   #reader-dock button:is([aria-label="展开预览"],[aria-label="恢复分栏"]){display:none}
 }
 #confirm{width:min(360px,92vw)}
