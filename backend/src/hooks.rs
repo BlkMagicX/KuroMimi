@@ -1,0 +1,270 @@
+use crate::{host::*, memory};
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use serde_json::{json, Value};
+use std::{
+    collections::{HashMap, HashSet},
+    path::Path,
+};
+
+fn guard(root: &Path, e: &Value) -> Result<Value> {
+    let call = &e["toolCall"];
+    let args = &call["args"];
+    let name = call["name"].as_str().unwrap_or_default();
+    if std::env::var("KUROMIMI_ANALYSIS_ONLY").as_deref() == Ok("1") {
+        let files: Vec<String> =
+            serde_json::from_str(&std::env::var("KUROMIMI_DRAFT_IMAGES").unwrap_or_default())?;
+        let paths = ["AbsolutePath", "Path", "path", "file_path"]
+            .into_iter()
+            .filter_map(|k| args.get(k))
+            .collect::<Vec<_>>();
+        if matches!(name, "view_file" | "read_file" | "view_image") {
+            if let ([path], Some(dir)) = (
+                paths.as_slice(),
+                files.first().and_then(|f| Path::new(f).parent()),
+            ) {
+                let file = dir
+                    .join(path.as_str().ok_or("Invalid path")?)
+                    .canonicalize()?;
+                if file.is_file() && files.iter().any(|f| Path::new(f) == file) {
+                    return Ok(json!({"decision":"allow"}));
+                }
+            }
+        }
+        return Ok(json!({"decision":"deny","reason":"Independent read-only analysis"}));
+    }
+    if let Some(tid) = e["conversationId"].as_str().filter(|s| !s.is_empty()) {
+        if has_db(root) && memory::open(root)?.query_row("SELECT EXISTS(SELECT 1 FROM antigravity_chats WHERE thread=? AND experiment LIKE '@mainline-%')",[tid],|r|r.get::<_,bool>(0))?{
+            let tool=["","mcp_kuromimi_","mcp__kuromimi__","kuromimi."].iter()
+                .any(|prefix| matches!(name.strip_prefix(prefix),Some("theory_read"|"math_check")));
+            let public_url=name=="read_url_content" && ["Url","URL","url"].iter().find_map(|&k|args[k].as_str())
+                .is_some_and(|s|s.starts_with("https://")||s.starts_with("http://"));
+            if tool || public_url || matches!(name,"search_web"|"web_search"|"view_content_chunk"){
+                return Ok(json!({"decision":"allow"}));
+            }
+            return Ok(json!({"decision":"deny","reason":"主线对话仅允许检索文献、查阅资料和数学验算。"}))
+        }
+    }
+    if matches!(
+        name,
+        "write_file" | "edit_file" | "replace_file_content" | "multi_replace_file_content"
+    ) {
+        for key in [
+            "Path",
+            "path",
+            "TargetFile",
+            "target_file",
+            "file_path",
+            "AbsolutePath",
+        ] {
+            let mut parts = vec![];
+            for part in args[key].as_str().unwrap_or("").split(['/', '\\']) {
+                match part {
+                    "" | "." => (),
+                    ".." => {
+                        parts.pop();
+                    }
+                    _ => parts.push(part),
+                }
+            }
+            if parts.contains(&".explore") || parts.ends_with(&["core", "mainline.md"]) {
+                return Ok(json!({"decision":"deny","reason":"请从探索页修改主线。"}));
+            }
+        }
+    }
+    Ok(json!({"decision":"allow"}))
+}
+fn has_db(root: &Path) -> bool {
+    root.join("conversations/chats.sqlite3").exists()
+        || root
+            .join("conversations/antigravity/chats.sqlite3")
+            .exists()
+}
+fn items(v: &Value) -> impl Iterator<Item = &Value> {
+    v.as_array().into_iter().flatten()
+}
+pub fn delivered(
+    db: &Connection,
+    agent: &str,
+    id: &str,
+    local: &str,
+    updates: &[&str],
+    turn: &str,
+) -> Result<()> {
+    let Some((edition, raw)) = db
+        .query_row(
+            &format!("SELECT edition,cursor FROM {agent}_chat_context WHERE binding=?"),
+            [local],
+            |r| Ok((r.get::<_, u64>(0)?, r.get::<_, String>(1)?)),
+        )
+        .optional()?
+    else {
+        return Ok(());
+    };
+    let c: Value = serde_json::from_str(&raw)?;
+    let mut changed = HashSet::new();
+    let mut full = updates.is_empty();
+    for text in updates {
+        let d: Value = serde_json::from_str(text.lines().last().ok_or("Missing update")?)?;
+        if d.get("l0").is_some() {
+            full = true;
+            break;
+        }
+        if d.get("goal").is_some() {
+            changed.insert("goal".to_string());
+        }
+        if d["documents"].as_object().is_some_and(|o| !o.is_empty()) {
+            changed.insert(format!("v:{edition}"));
+        }
+        for m in items(&d["spine"]) {
+            changed.insert(format!("v:{}", m["version"]));
+        }
+        for m in items(&d["changed"]).chain([&d["focus"]]) {
+            if let Some(exp) = m["experiment"].as_str() {
+                changed.insert(format!("e:{exp}"));
+            }
+        }
+    }
+    let mut versions = HashMap::new();
+    let stamp = |v: &Value, k: &str| {
+        v[k].as_str()
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| v["version"].to_string())
+    };
+    if c["goal"].as_str().is_some_and(|s| !s.is_empty()) {
+        versions.insert("goal".to_string(), edition.to_string());
+    }
+    for m in items(&c["spine"]) {
+        if m["version"].as_u64().is_some_and(|n| n <= edition) {
+            versions.insert(format!("v:{}", m["version"]), stamp(m, "date"));
+        }
+    }
+    if edition > 0 {
+        versions.insert(format!("v:{edition}"), crate::remote::wire(&c["documents"]));
+    }
+    if let Some(valid) = c["valid"].as_object() {
+        for (name, m) in valid {
+            if m["version"].as_u64().is_some_and(|n| n <= edition) {
+                versions.insert(format!("e:{name}"), stamp(m, "modified"));
+            }
+        }
+    }
+    if let Some(exp) = c["focus"]["experiment"].as_str() {
+        versions.insert(format!("e:{exp}"), edition.to_string());
+    }
+    let mut stmt=db.prepare("SELECT source FROM reference WHERE id=? AND agent=? AND kind='auto' GROUP BY source HAVING max(rowid) AND status!='withdrawn'")?;
+    let prior = stmt
+        .query_map([id, agent], |r| r.get(0))?
+        .collect::<rusqlite::Result<HashSet<String>>>()?;
+    let record = |key: &str, version: &str, status: &str| {
+        db.execute(
+            "INSERT OR REPLACE INTO reference VALUES(?,?,?,?,?,'auto',?)",
+            [id, agent, turn, key, version, status],
+        )
+    };
+    for key in &prior {
+        if !versions.contains_key(key) {
+            record(key, &edition.to_string(), "withdrawn")?;
+        }
+    }
+    for (key, version) in versions {
+        if full || changed.contains(&key) {
+            record(
+                &key,
+                &version,
+                if prior.contains(&key) {
+                    "updated"
+                } else {
+                    "delivered"
+                },
+            )?;
+        }
+    }
+    Ok(())
+}
+
+fn agy(root: &Path, e: &Value) -> Result<Value> {
+    let event = field(e, "hookEventName")?;
+    if event == "PreToolUse" {
+        return guard(root, e);
+    }
+    if std::env::var("KUROMIMI_ANALYSIS_ONLY").as_deref() == Ok("1") || !has_db(root) {
+        return Ok(json!({}));
+    }
+    let tid = field(e, "conversationId")?;
+    if tid.is_empty()
+        || event == "PreInvocation"
+            && !matches!(
+                e["invocationNum"].to_string().as_str(),
+                "null" | "0" | "\"0\""
+            )
+    {
+        return Ok(json!({}));
+    }
+    if matches!(event, "Stop" | "PreInvocation") && e["transcriptPath"].is_string() {
+        let _ = memory::agy_event(root, e);
+    }
+    if !matches!(event, "SessionStart" | "PreInvocation") {
+        return Ok(json!({}));
+    }
+    let mut db = memory::open(root)?;
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let Some((id,local))=tx.query_row("SELECT c.id,b.local FROM conversation c JOIN binding b USING(id) JOIN antigravity_chats n ON n.binding=b.local WHERE b.agent='antigravity' AND n.thread=? AND c.state NOT IN ('archived','deleted') AND n.state NOT IN ('archived','deleted')",[tid],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))).optional()? else{return Ok(json!({}))};
+    let queued=tx.prepare("SELECT id,kind,payload FROM chat_injections WHERE binding=? AND delivered=0 ORDER BY kind!='init',id")?.query_map([&local],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    let turn = format!("{:032x}", rand::random::<u128>());
+    let init = queued.iter().any(|(_, k, _)| k == "init");
+    let updates = queued
+        .iter()
+        .filter(|(_, k, _)| k == "revision" && !init)
+        .map(|(_, _, p)| p.as_str())
+        .collect::<Vec<_>>();
+    if init || !updates.is_empty() {
+        delivered(&tx, "antigravity", &id, &local, &updates, &turn)?;
+    }
+    let mut steps = vec![];
+    for (key, kind, text) in queued {
+        if kind == "citation"
+            && !text.contains("Image snapshot saved at:")
+            && !text.contains("Rendered PDF pages")
+        {
+            if let Some((_, s)) = text.lines().next().and_then(|s| s.split_once("Source: ")) {
+                if let Ok(path) = serde_json::from_str::<String>(s) {
+                    tx.execute("INSERT OR REPLACE INTO reference VALUES(?,'antigravity',?,?,?,'manual','delivered')",params![id,turn,format!("f:{path}"),key.to_string()])?;
+                }
+            }
+        }
+        if !text.is_empty() {
+            steps.push(json!({"systemMessage":{"systemMessage":text}}));
+        }
+        tx.execute("UPDATE chat_injections SET delivered=1 WHERE id=?", [key])?;
+    }
+    if let Some(history) = memory::pending(&tx, "antigravity", &id, &local)? {
+        steps.push(json!({"systemMessage":{"systemMessage":history}}));
+    }
+    tx.commit()?;
+    Ok(if steps.is_empty() {
+        json!({})
+    } else {
+        json!({"injectSteps":steps})
+    })
+}
+
+pub fn handle(root: Option<&Path>, event: &Value) -> Value {
+    match root
+        .ok_or("Missing root".into())
+        .and_then(|r| agy(r, event))
+    {
+        Ok(v) => v,
+        Err(_)
+            if matches!(
+                event["hookEventName"].as_str(),
+                Some("SessionStart" | "PreInvocation" | "Stop")
+            ) =>
+        {
+            json!({})
+        }
+        Err(_) => {
+            json!({"decision":"deny","reason":"KuroMimi 无法检查工具权限，请检查插件安装和对话索引。"})
+        }
+    }
+}

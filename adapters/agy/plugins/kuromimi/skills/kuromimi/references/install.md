@@ -31,11 +31,11 @@ Use remote `tmux` for persistent runs. The optional native GPU layout needs `nvi
 
 Opening a registered workspace in KuroMimi prepares the local sync root at `~/kuromimi/workspaces/<server>/<workspace-id>/` with shared instructions in `AGENTS.md` and local results in `outputs/`, plus a directory alias under `~/kuromimi/workspaces/.projects/<server>/agy-<workspace-id>`.
 
-Managed chats are tracked in `~/kuromimi/conversations/antigravity/chats.sqlite3`. When Antigravity's `ConversationService` is available, creating/renaming/archiving/deleting a chat in KuroMimi synchronizes directly with Antigravity conversations. Bundled `hooks.json` (`hooks/kuromimi_hook.py`) automatically injects experiment binding context, mainline theory documents, experiment rename updates, and cited evidence on the next turn, and hard-blocks all tool calls in read-only mainline theory conversations (`@mainline-*`) as well as direct edits to `core/mainline.md` and `.explore/`.
+Managed chats are tracked in `~/kuromimi/conversations/chats.sqlite3`. When Antigravity's `ConversationService` is available, creating/renaming/archiving/deleting a chat in KuroMimi synchronizes directly with Antigravity conversations. Bundled `hooks.json` (`kuromimi-mcp --agy-hook`) automatically injects experiment binding context, mainline theory documents, experiment rename updates, and cited evidence on the next turn, and hard-blocks all tool calls in read-only mainline theory conversations (`@mainline-*`) as well as direct edits to `core/mainline.md` and `.explore/`.
 
 ## Full-page conversations
 
-The Antigravity app runs the bundled KuroMimi conversations sidecar locally. In both the global view and the side pane, creating a conversation requests an empty desktop conversation, binds its ID and queues the workspace rules and edition for the first turn. No clipboard step or model prompt is needed. Only confirmed requests from the panel are processed. Existing unbound rows are refreshed when reopened. If the helper is disabled, enable KuroMimi's conversations entry in Sidecars and reopen the pending row. Do not create a second chat.
+The Antigravity app runs the bundled KuroMimi sidecar (`sidecars/conversations`) as a native Sidecar Web UI in both the sidebar full-page view (`SIDECAR_UI_ENTRYPOINT_SIDEBAR`) and the conversation side pane (`SIDECAR_UI_ENTRYPOINT_AUX_PANE`). Creating or selecting a mainline or experiment conversation binds its ID, queues the workspace rules and edition for the first turn, and opens or focuses the conversation directly in Antigravity via `window.sidecar.ui.toggleConversation` (including side-by-side Split View from full-page mode). If the sidecar is disabled, enable KuroMimi under Automations / Sidecars.
 
 ## Verification
 

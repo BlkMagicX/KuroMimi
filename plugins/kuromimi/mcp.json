@@ -2,16 +2,8 @@
   "mcpServers": {
     "kuromimi": {
       "type": "stdio",
-      "command": "python3",
-      "args": [
-        "-B",
-        "-X",
-        "utf8",
-        "-c",
-        "import runpy,sys,os; from pathlib import Path; base=next(p for p in (Path(sys.argv[1]), Path(sys.argv[2]), Path.home()/'kuromimi/clients/codex/plugins/kuromimi') if p.is_absolute() and (p/'server.py').is_file()); sys.path.insert(0,str(base)); runpy.run_path(str(base/'server.py'),run_name='__main__')",
-        "${PLUGIN_ROOT}",
-        "${CLAUDE_PLUGIN_ROOT}"
-      ]
+      "command": "${PLUGIN_ROOT}/kuromimi-mcp",
+      "args": []
     }
   }
 }

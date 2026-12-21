@@ -1,0 +1,446 @@
+// One SSH channel is scoped to a single canonical workspace. No listening socket.
+use base64::{
+    engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+    Engine,
+};
+use serde_json::{json, Value as V};
+use std::{
+    collections::{HashMap, HashSet},
+    fs::{self, File},
+    io::{self, BufRead, Write},
+    os::unix::fs::MetadataExt,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    time::{SystemTime, UNIX_EPOCH},
+};
+use tempfile::NamedTempFile;
+use unicode_casefold::UnicodeCaseFold;
+mod files;
+mod layout;
+mod lifecycle;
+mod monitor;
+mod tree;
+#[path = "../../src/wire.rs"]
+mod wire;
+mod work;
+type R<T> = Result<T, Box<dyn std::error::Error>>;
+fn field<'a>(v: &'a V, k: &str) -> R<&'a str> {
+    v[k].as_str().ok_or_else(|| format!("Missing {k}").into())
+}
+fn get<'a>(v: &'a V, k: &str) -> &'a str {
+    v[k].as_str().unwrap_or("")
+}
+fn list(v: &V) -> impl Iterator<Item = &V> {
+    v.as_array().into_iter().flatten()
+}
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+fn check(ok: bool, reason: &str) -> R<()> {
+    if ok {
+        Ok(())
+    } else {
+        Err(reason.to_owned().into())
+    }
+}
+fn valid(name: &str) -> bool {
+    !name.is_empty() && !name.starts_with('.') && !name.contains(['/', '\\', '\0', '\r', '\n'])
+}
+fn fold(s: &str) -> String {
+    s.case_fold().collect()
+}
+fn safe(path: impl AsRef<Path>) -> R<PathBuf> {
+    let p = path.as_ref();
+    check(
+        !p.is_absolute()
+            && p.components().all(|c| {
+                matches!(
+                    c,
+                    std::path::Component::Normal(_) | std::path::Component::CurDir
+                )
+            })
+            && !p.ancestors().any(|a| a.is_symlink()),
+        "无效的工作区路径。",
+    )?;
+    Ok(p.to_owned())
+}
+fn read(path: impl AsRef<Path>) -> R<V> {
+    check(!path.as_ref().is_symlink(), "Linked metadata")?;
+    let bytes = fs::read(path)?;
+    Ok(serde_json::from_slice(
+        bytes.strip_prefix(&[239, 187, 191]).unwrap_or(&bytes),
+    )?)
+}
+fn write(p: &Path, bytes: &[u8]) -> R<()> {
+    let mut f = NamedTempFile::new_in(p.parent().ok_or("Invalid path")?)?;
+    f.write_all(bytes)?;
+    if p.try_exists()? {
+        f.as_file().set_permissions(p.metadata()?.permissions())?;
+    }
+    f.persist(p)?;
+    Ok(())
+}
+fn names(path: &str) -> R<Vec<String>> {
+    let root = safe(path)?;
+    let mut names = vec![];
+    if root.try_exists()? {
+        for item in fs::read_dir(root)? {
+            let item = item?;
+            let name = item.file_name().into_string().map_err(|_| "Invalid name")?;
+            if valid(&name) && !name.starts_with("__") && item.file_type()?.is_dir() {
+                names.push(name)
+            }
+        }
+    }
+    names.sort();
+    Ok(names)
+}
+fn verify(key: &str, req: &V, signature: &str, domain: &str) -> R<()> {
+    let data = key.strip_prefix("ssh-ed25519 ").ok_or("无效的设备身份。")?;
+    check(
+        data.len() == 68 && STANDARD.decode(data)?.len() == 51,
+        "无效的设备公钥。",
+    )?;
+    check(
+        get(req, "workspace") == std::env::current_dir()?.to_str().ok_or("Invalid path")?
+            && (now()..=now() + 180).contains(&req["expires"].as_u64().unwrap_or(0)),
+        "设备请求已过期或工作区已变化。",
+    )?;
+    let dir = tempfile::tempdir()?;
+    let allowed = dir.path().join("allowed");
+    let sig = dir.path().join("signature");
+    fs::write(&allowed, format!("kuromimi {key}\n"))?;
+    fs::write(&sig, signature)?;
+    let mut c = Command::new("ssh-keygen")
+        .args(["-Y", "verify", "-f"])
+        .arg(allowed)
+        .args(["-I", "kuromimi", "-n", domain, "-s"])
+        .arg(sig)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let sent = c
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(wire::wire(req).as_bytes());
+    let status = c.wait()?;
+    sent?;
+    check(status.success(), "设备签名验证失败。")
+}
+struct Workspace {
+    root: PathBuf,
+    id: String,
+    acl_dir: PathBuf,
+    data: V,
+    actor: String,
+    role: &'static str,
+    head: usize,
+    active: Vec<String>,
+    past: HashMap<String, usize>,
+    archived: Vec<String>,
+}
+impl Workspace {
+    fn load(reg: &Path, actor: &str) -> R<Self> {
+        let root = std::env::current_dir()?;
+        let map = read(reg.join("workspaces.json"))?;
+        let mut ids = map
+            .as_object()
+            .ok_or("Invalid workspace registry")?
+            .iter()
+            .filter(|(_, v)| {
+                v.as_str().is_some_and(|s| {
+                    Path::new(s) == root || fs::canonicalize(s).ok().as_ref() == Some(&root)
+                })
+            });
+        let id = ids.next().ok_or("请先注册工作区。")?.0.clone();
+        check(valid(&id) && ids.next().is_none(), "工作区注册信息不匹配。")?;
+        let pointer = reg.join("access-root");
+        let acl_dir = if pointer.try_exists()? {
+            PathBuf::from(fs::read_to_string(pointer)?.trim())
+        } else {
+            reg.join("access")
+        };
+        check(
+            acl_dir.is_absolute() && !acl_dir.starts_with(&root),
+            "Invalid access root",
+        )?;
+        let acl = read(acl_dir.join(format!("{id}.json")))?;
+        let admin = field(&acl, "admin")?;
+        check(
+            acl["id"] == id
+                && acl["workspace"] == json!(root)
+                && !admin.is_empty()
+                && acl["members"].is_object()
+                && acl["members"].get(admin).is_none(),
+            "工作区管理员记录不匹配。",
+        )?;
+        let mut devices = vec![admin];
+        for (k, v) in acl["members"].as_object().unwrap() {
+            if v["role"] == "full" {
+                devices.push(k)
+            }
+        }
+        let role = if actor.is_empty() {
+            "pending"
+        } else if devices.contains(&actor) {
+            "full"
+        } else {
+            match get(&acl["members"][actor], "role") {
+                "experiment" => "experiment",
+                "read" => "read",
+                _ => "pending",
+            }
+        };
+        let mut data = if safe(".explore")?.try_exists()? {
+            read(".explore/index.json")?
+        } else {
+            json!({"versions":[],"revision":"initial"})
+        };
+        check(!field(&data, "revision")?.is_empty(), "Invalid revision")?;
+        let versions = data["versions"].as_array().ok_or("主线索引异常。")?;
+        let head = versions.len();
+        let mut past = HashMap::new();
+        for (i, v) in versions.iter().enumerate() {
+            let n = i + 1;
+            check(
+                v["version"] == n && !Path::new(&format!(".explore/{n}")).is_symlink(),
+                "主线版本异常。",
+            )?;
+            if n < head {
+                for item in v["experiments"].as_array().ok_or("Missing experiments")? {
+                    let name = item.as_str().ok_or("Invalid experiment")?;
+                    check(
+                        valid(name) && past.insert(fold(name), n).is_none(),
+                        "历史实验归属异常。",
+                    )?;
+                }
+            }
+        }
+        if head > 0 {
+            check(
+                safe(format!(".explore/{head}/mainline.md"))?.is_file(),
+                "当前主线缺少总纲。",
+            )?;
+        }
+        data["devices"] = json!(devices);
+        for k in ["admin", "members", "accessRevision"] {
+            data[k] = acl[k].clone();
+        }
+        if data.get("leaves").is_none() {
+            data["leaves"] = json!({})
+        }
+        if data.get("goal").is_none() {
+            data["goal"] = json!("")
+        }
+        for (n, leaf) in data["leaves"].as_object_mut().ok_or("Invalid leaves")? {
+            check(valid(n) && leaf.is_object(), "实验节点异常。")?;
+            leaf["included"] = json!(
+                tree::label(get(leaf, "verdict"))
+                    && leaf
+                        .get("included")
+                        .map_or_else(|| past.contains_key(&fold(n)), |x| x == true)
+            );
+        }
+        let current = |folder| -> R<Vec<String>> {
+            Ok(names(folder)?
+                .into_iter()
+                .filter(|n| !past.contains_key(&fold(n)))
+                .collect())
+        };
+        let active = current("experiments")?;
+        let archived = current(".archive")?;
+        Ok(Self {
+            root,
+            id,
+            acl_dir,
+            data,
+            actor: actor.into(),
+            role,
+            head,
+            active,
+            past,
+            archived,
+        })
+    }
+    fn authorize(&self, op: &str, a: &V, proof: &V, modify: bool) -> R<()> {
+        check(
+            self.role != "pending" && (!modify || self.role != "read"),
+            "请先联系工作区管理员授权。",
+        )?;
+        if op == "explore_apply" {
+            let p = &a["payload"];
+            check(
+                p["device"] == self.actor
+                    && p["id"] == self.id
+                    && p["accessRevision"] == self.data["accessRevision"]
+                    && p["revision"] == self.data["revision"],
+                "主线或权限已变化。",
+            )?;
+            check(
+                self.role == "full" || p["action"] == "inherit",
+                "主线修改权限不足。",
+            )?;
+            return verify(&self.actor, p, field(a, "signature")?, "kuromimi-explore");
+        }
+        if op == "explore_goal_save" {
+            check(self.role == "full", "主线修改权限不足。")?;
+        }
+        let mut req = proof.clone();
+        let signature = req
+            .as_object_mut()
+            .ok_or("Missing proof")?
+            .remove("signature")
+            .ok_or("Missing signature")?;
+        req["action"] = json!(op);
+        req["arguments"] = a.clone();
+        verify(
+            &self.actor,
+            &req,
+            signature.as_str().ok_or("Missing proof")?,
+            "kuromimi-workspace",
+        )
+    }
+    fn activity(&self, action: &str, name: &str, target: &str) -> R<()> {
+        use sha2::{Digest, Sha256};
+        let digest = |s: &str| URL_SAFE_NO_PAD.encode(Sha256::digest(s.as_bytes()));
+        let tag = digest(&format!(
+            "{}\n{}\n{}",
+            self.id,
+            self.root.display(),
+            field(&self.data, "admin")?
+        ));
+        let inbox = self
+            .acl_dir
+            .parent()
+            .ok_or("No activity directory")?
+            .join("activity")
+            .join(tag)
+            .join("inbox");
+        fs::create_dir_all(&inbox)?;
+        let f = NamedTempFile::new_in(&inbox)?;
+        let path = inbox.join(format!(
+            "{}-{}.json",
+            SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos(),
+            f.path()
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .trim_start_matches('.')
+        ));
+        serde_json::to_writer(
+            f.as_file(),
+            &json!({"actor":digest(&self.actor),"action":action,"name":name,"target":target,"at":now()}),
+        )?;
+        f.persist_noclobber(path)?;
+        Ok(())
+    }
+}
+fn request(v: &V, once: bool) -> R<V> {
+    let op = v[0].as_str().ok_or("Missing action")?;
+    let a = &v[1];
+    let proof = &v[2];
+    let modify = matches!(
+        op,
+        "plot_figure"
+            | "validate_figure"
+            | "create_experiment"
+            | "extend_layout"
+            | "ensure_layout"
+            | "write_file"
+            | "start_experiment"
+            | "stop_experiment"
+            | "resume_experiment"
+            | "run_command"
+            | "register_workspace"
+            | "unregister_workspace"
+            | "occam_apply"
+            | "experiment_confirm"
+            | "explore_apply"
+            | "explore_conclusion_save"
+            | "explore_goal_save"
+            | "explore_leaf_save"
+    );
+    check(!modify || once, "Read-only channel")?;
+    let reg = std::env::home_dir()
+        .ok_or("Missing home")?
+        .join(".local/share/kuromimi");
+    if op == "list_workspaces" && !reg.exists() {
+        return Ok(json!({"workspaces":{}}));
+    }
+    if op == "register_workspace" {
+        fs::create_dir_all(&reg)?;
+    }
+    let registry = File::open(&reg)?;
+    let dir = File::open(".")?;
+    for f in [&registry, &dir] {
+        if modify {
+            f.lock()?
+        } else {
+            f.lock_shared()?
+        }
+    }
+    if matches!(
+        op,
+        "list_workspaces" | "register_workspace" | "unregister_workspace"
+    ) {
+        return work::registry(&reg, op, a, proof);
+    }
+    let actor = if op == "explore_apply" {
+        field(&a["payload"], "device")?
+    } else {
+        get(proof, "device")
+    };
+    let mut w = Workspace::load(&reg, actor)?;
+    if let Some(id) = a.get("id") {
+        check(*id == w.id, "请重新核对工作区。")?;
+    }
+    if let Some(ws) = a.get("workspace") {
+        check(*ws == json!(w.root), "工作区不匹配。")?;
+    }
+    if !matches!(
+        op,
+        "explore_state" | "panel_start" | "workspace_status" | "list_experiments"
+    ) {
+        w.authorize(op, a, proof, modify || op == "experiment_prepare")?;
+    }
+    match op {
+        "occam_scan" | "occam_apply" => w.occam(op, a, &reg),
+        "read_file" | "search_files" | "list_files" => w.files(op, a),
+        "experiment_prepare" | "experiment_confirm" | "archive_list" => w.lifecycle(op, a),
+        "monitor_frame" | "gpu_status" | "dashboard" | "list_sessions" | "terminal_output"
+        | "experiment_status" => w.monitor(op, a),
+        "list_environments" => Ok(json!({"environments":work::environments()})),
+        "stop_experiment" => w.task(op, field(a, "experiment")?, ""),
+        "create_experiment" | "extend_layout" | "ensure_layout" | "write_file"
+        | "start_experiment" | "resume_experiment" | "run_command" => {
+            if op == "run_command" {
+                drop(dir);
+                drop(registry);
+            }
+            w.work(op, a)
+        }
+        "plot_figure" | "validate_figure" => {
+            drop(dir);
+            drop(registry);
+            w.figure(op, a)
+        }
+        _ => w.tree(op, a),
+    }
+}
+fn main() {
+    let once = std::env::args().nth(1).as_deref() == Some("--once");
+    for line in io::stdin().lock().lines().map_while(Result::ok) {
+        let out = serde_json::from_str(&line)
+            .map_err(Into::into)
+            .and_then(|q| request(&q, once))
+            .unwrap_or_else(|e| json!({"error":e.to_string()}));
+        if writeln!(io::stdout(), "{out}").is_err() || once {
+            break;
+        }
+    }
+}

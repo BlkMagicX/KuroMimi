@@ -5,7 +5,7 @@ export interface LeafMeta {
   included: boolean;
   modified?: number;
   summary?: string;
-  hypothesis: string;
+  hypothesis: string; // Persisted experiment purpose.
   evidence: string[];
 }
 
@@ -24,6 +24,7 @@ export interface EditionInfo {
 
 export interface ExploreState {
   versions: EditionInfo[];
+  contextLimits?: Record<number, { spine: number[]; sources: string[]; byFocus: Record<string, string[]> }>;
   revision: string;
   accessRevision?: string;
   experiments: string[];
@@ -42,7 +43,15 @@ export interface ExploreState {
   memberSlots?: Record<string, number>;
 }
 
+export interface ContextReference {
+  source: string;
+  kind: 'manual' | 'auto';
+  version: string;
+  turn: string;
+}
 export interface ChatItem {
+  edition?: number;
+  agents?: Record<string, { current: ContextReference[]; latest: ContextReference[] }>;
   experiment: string;
   note: string;
   binding: string;
@@ -84,9 +93,7 @@ export const VERDICT_META: Record<Verdict, VerdictMeta> = {
 
 export function normalizeLeaf(raw?: Partial<LeafMeta> | null): LeafMeta {
   const verdict: Verdict =
-    raw?.verdict && Object.prototype.hasOwnProperty.call(VERDICT_META, raw.verdict)
-      ? raw.verdict
-      : 'active';
+    raw?.verdict && Object.prototype.hasOwnProperty.call(VERDICT_META, raw.verdict) ? raw.verdict : 'active';
   return {
     verdict,
     included: VERDICT_META[verdict].eligible && raw?.included === true,
@@ -100,28 +107,28 @@ export function normalizeLeaf(raw?: Partial<LeafMeta> | null): LeafMeta {
 export interface HostBridge {
   agy: boolean;
   clientName: string;
+  updateRole?: (role: string) => void;
   getState: () => Record<string, any>;
   getPin: () => { server?: string; workspace?: string };
   call: (name: string, args?: Record<string, any>, scoped?: boolean) => Promise<any>;
   guard: (fn: () => Promise<any>) => Promise<any>;
   info: (text: string, error?: boolean) => void;
   ask: (question: string, detail: string, remove?: boolean) => Promise<boolean>;
-  subexperiments: (name:string) => string[];
-  unitFor: (path:string) => string;
+  subexperiments: (name: string) => string[];
+  unitFor: (path: string) => string;
   showTab: (tab: string) => Promise<any>;
   selectExperiment: (name: string) => void;
-  previewDocument: (version: number, path: string, compare?:boolean) => Promise<void>;
-  previewConclusion: (version:number,experiment:string,text:string) => Promise<void>;
-  renderDraft: (target:HTMLElement,path:string,text:string)=>Promise<void>;
+  mountInlinePreview: (target: HTMLElement, version: number, path: string, text?: string) => () => void;
+  renderDraft: (target: HTMLElement, path: string, text: string) => Promise<void>;
+  evidencePages: (experiment: string, version: string) => Promise<string | undefined>;
   readDocBase64: (version: number, path: string) => Promise<string>;
   decodeBase64Utf8: (b64: string) => string;
   editLine: (path?: string) => Promise<any>;
-  editConclusionDialog: (experiment: string, current: { text: string; revision: string }) => Promise<string | null>;
-  createExperimentWithHypothesis: (req: {
-    experiment: string;
-    note: string;
-    hypothesis?: string;
-  }) => Promise<void>;
+  editConclusionDialog: (
+    experiment: string,
+    current: { text: string; revision: string },
+  ) => Promise<string | null>;
+  createExperimentWithPurpose: (req: { experiment: string; note: string; purpose?: string }) => Promise<void>;
   createChatFor: (experiment: string) => Promise<void>;
   openChat: (chat: ChatItem) => Promise<void>;
   renameChat: (chat: ChatItem) => Promise<void>;
@@ -133,7 +140,6 @@ export interface HostBridge {
   changeExperimentLifecycle: (action: 'archive' | 'delete', name: string) => Promise<void>;
   openArchivesDialog: () => Promise<void>;
   inheritHistoricalExperiment: (version: number, name: string) => Promise<void>;
-  openHistoricalResults: (version: number, name: string) => Promise<void>;
   openLocalFolder: (experiment: string) => Promise<void>;
   toggleLocalSyncExclusion: (experiment: string) => Promise<void>;
   recheckLayout: () => void;

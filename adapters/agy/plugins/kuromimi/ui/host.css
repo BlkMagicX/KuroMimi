@@ -11,6 +11,22 @@
   --ring:var(--color-ring-primary,color-mix(in srgb,var(--ink) 55%,transparent));
   accent-color:var(--color-text-info,var(--ink));
 }
+html[data-kuromimi-host="sidecar"] {
+  --color-background-primary:var(--card,var(--background,light-dark(#fff,#181a1f)));
+  --color-background-secondary:var(--muted,var(--secondary,light-dark(#f0f2f5,#252a31)));
+  --color-background-tertiary:var(--background,light-dark(#f7f7f8,#131519));
+  --color-text-primary:var(--foreground,light-dark(#1b1f24,#e6edf3));
+  --color-text-secondary:var(--secondary-foreground,light-dark(#424a53,#b1bac4));
+  --color-text-tertiary:var(--muted-foreground,light-dark(#656d76,#8b949e));
+  --color-text-danger:var(--error,light-dark(#b42318,#ff928a));
+  --color-border-primary:var(--card-border,var(--border,light-dark(#d8dee4,#30363d)));
+  --color-border-secondary:var(--border,light-dark(#e6ebf1,#262c34));
+  --color-border-tertiary:color-mix(in srgb,var(--color-text-primary) 8%,transparent);
+  --font-sans:var(--font-family,"Google Sans Flex","Google Sans",-apple-system,BlinkMacSystemFont,"PingFang SC","Segoe UI",sans-serif);
+  --font-mono:var(--editor-font-family,"Google Sans Code",ui-monospace,"SFMono-Regular",Menlo,Consolas,monospace);
+  --paper:var(--background,light-dark(#f9f9fb,#14171c));
+  --control:var(--card,var(--background,light-dark(#fff,#1c2128)));
+}
 [data-theme="dark"] {
   --paper:var(--color-background-primary,#14171c);
   --control:var(--color-background-primary,#1c2128);
@@ -20,5 +36,9 @@
   --edge:var(--color-border-primary,#30363d);
   --rule:var(--color-border-secondary,#262c34);
   --active:var(--color-background-secondary,#252c35);
+}
+html[data-kuromimi-host="sidecar"][data-theme="dark"] {
+  --paper:var(--background,#14171c);
+  --control:var(--card,var(--background,#1c2128));
 }
 :focus-visible{outline:1.5px solid var(--ring);outline-offset:1px}

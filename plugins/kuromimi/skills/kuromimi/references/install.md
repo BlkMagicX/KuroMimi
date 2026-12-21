@@ -1,6 +1,6 @@
 # Install KuroMimi
 
-Use Python 3.9+ and an OpenSSH client. For a local Codex marketplace, run `python3 install.py` from the distribution root. On Windows use `py -3 install.py`. The installer copies the package under ~/kuromimi/clients/codex, keeps personal state and credentials in ~/kuromimi and registers the local marketplace if the Codex CLI is available. Refresh the desktop app after installation. Repeating installation upgrades the runtime without resetting the selected project. Use `--runtime-only` for other hosts or a CLI installation. Use `--skills-dir PATH` for a separate skill host. For an MCP host, run `python3 -B -X utf8 /absolute/path/to/kuromimi/clients/codex/plugins/kuromimi/server.py` over stdio with the local user's environment. Use python on Windows. A host without skills can read ~/kuromimi/AGENTS.md.
+Use Python 3.9+ and an OpenSSH client. For a local Codex marketplace, run `python3 install.py` from the distribution root. On Windows use `py -3 install.py`. The installer copies the package under ~/kuromimi/clients/codex, keeps personal state and credentials in ~/kuromimi and registers the local marketplace if the Codex CLI is available. Refresh the desktop app after installation. Repeating installation upgrades the runtime without resetting the selected project. Use `--runtime-only` for other hosts or a CLI installation. Use `--skills-dir PATH` for a separate skill host. For an MCP host, run `/absolute/path/to/kuromimi/clients/codex/plugins/kuromimi/kuromimi-mcp` over stdio with the local user's environment. On Windows use kuromimi-mcp.exe. A host without skills can read ~/kuromimi/AGENTS.md.
 
 ## Join by invitation
 
@@ -37,7 +37,7 @@ Extract the macOS ZIP from the release. Open `Install-macOS.command` in the extr
 
 ## Windows desktop
 
-Extract the complete Windows package and run Install-Windows.cmd as your normal user. Install Python 3.9+, OpenSSH Client, Git, Codex desktop and a current Codex CLI first. Verify that the CLI and desktop share the same local Codex home and account. Managed chats require app-server thread support and a registered codex:// handler. The installer records the local interpreter and CLI paths. For manual installation use `py -3 -B -X utf8 install.py`. Run CLI commands with `py -3 -X utf8 "$HOME/kuromimi/clients/codex/plugins/kuromimi/cli.py"` followed by the same arguments as on macOS.
+Extract the complete Windows package and run Install-Windows.cmd as your normal user. Install Python 3.9+, OpenSSH Client, Git, Codex desktop and a current Codex CLI first. Verify that the CLI and desktop share the same local Codex home and account. Managed chats require app-server thread support and a registered codex:// handler. The installer records the CLI path. For manual installation use `py -3 -B -X utf8 install.py`. Run CLI commands with `& "$HOME/kuromimi/kuromimi.ps1"` followed by the same arguments as on macOS.
 
 File Explorer opens synced folders. Local removal uses Recycle Bin. Automatic sync uses Windows Task Scheduler for the current user only after explicit opt-in. It starts at login, watches server file events, and reconciles on reconnect. A one-time sync requires no scheduled task. Windows desktop and Windows server are independent choices.
 

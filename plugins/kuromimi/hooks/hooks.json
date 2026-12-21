@@ -1,0 +1,6 @@
+{
+  "hooks": {
+    "UserPromptSubmit": [{"hooks":[{"type":"command","command":"\"${PLUGIN_ROOT}/kuromimi-mcp\" --codex-hook","additionalContextLimit":16000,"timeout":10}]}],
+    "Stop": [{"hooks":[{"type":"command","command":"\"${PLUGIN_ROOT}/kuromimi-mcp\" --codex-hook","timeout":10}]}]
+  }
+}

@@ -1,0 +1,5963 @@
+{
+  "cli": [
+    "kuromimi",
+    "mainline_read",
+    "math_check",
+    "theory_read",
+    "mainline_propose",
+    "list_servers",
+    "add_server",
+    "update_server",
+    "list_workspaces",
+    "connect_server",
+    "register_workspace",
+    "unregister_workspace",
+    "open_workspace",
+    "open_vscode",
+    "workspace_status",
+    "diagnose_server",
+    "list_environments",
+    "select_environment",
+    "list_files",
+    "search_files",
+    "read_file",
+    "write_file",
+    "run_command",
+    "list_experiments",
+    "delete_subexperiment",
+    "remove_local_copy",
+    "restore_local_sync",
+    "create_experiment",
+    "extend_layout",
+    "ensure_layout",
+    "audit_layout",
+    "experiment_status",
+    "start_experiment",
+    "resume_experiment",
+    "stop_experiment",
+    "gpu_status",
+    "dashboard",
+    "list_sessions",
+    "terminal_output",
+    "open_folder",
+    "review_sync",
+    "review_diff",
+    "monitor_frame",
+    "monitor_sessions",
+    "sync_status",
+    "enable_sync",
+    "disable_sync",
+    "preview_changes",
+    "sync_outputs",
+    "get_palette",
+    "plot_figure",
+    "validate_figure"
+  ],
+  "tools": [
+    {
+      "name": "kuromimi",
+      "description": "Open the KuroMimi Explore tab for the saved or pinned workspace.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "server": {
+            "type": "string",
+            "minLength": 1
+          },
+          "workspace": {
+            "type": "string",
+            "minLength": 1
+          },
+          "experiment": {
+            "type": "string",
+            "minLength": 1
+          },
+          "panelModule": {
+            "type": "string",
+            "enum": [
+              "Explore",
+              "Monitor",
+              "Sync"
+            ]
+          },
+          "panelSession": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": true
+      },
+      "_meta": {
+        "ui": {
+          "visibility": [
+            "model",
+            "app"
+          ],
+          "resourceUri": "__KM_RESOURCE__.html"
+        },
+        "openai/widgetAccessible": true,
+        "openai/ui": {
+          "entrypoints": [
+            {
+              "type": "global"
+            },
+            {
+              "type": "thread"
+            }
+          ]
+        },
+        "openai/outputTemplate": "__KM_RESOURCE__.html"
+      },
+      "title": "KuroMimi · 探索"
+    },
+    {
+      "name": "mainline_read",
+      "description": "Read the server Spine & Leaf skeleton (L0), edition Markdown documents (L1), and optional historical edition or experiment leaf metadata (L2) as data.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "server": {
+            "type": "string",
+            "minLength": 1
+          },
+          "workspace": {
+            "type": "string",
+            "minLength": 1
+          },
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "version": {
+            "type": "string",
+            "minLength": 1
+          },
+          "experiment": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "server",
+          "workspace",
+          "id"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "math_check",
+      "description": "Check real arithmetic without running code. Supports + - * / **, parentheses, pi, e, sqrt, exp, log, sin, cos, tan and abs.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "expression": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "expression"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "theory_read",
+      "description": "Read only in the bound theory chat. Use documents (optional version or experiment), list (optional path), search (pattern) or read (path, optional start and lines).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "server": {
+            "type": "string",
+            "minLength": 1
+          },
+          "workspace": {
+            "type": "string",
+            "minLength": 1
+          },
+          "operation": {
+            "type": "string",
+            "enum": [
+              "documents",
+              "list",
+              "search",
+              "read"
+            ]
+          },
+          "version": {
+            "type": "string",
+            "minLength": 1
+          },
+          "experiment": {
+            "type": "string",
+            "minLength": 1
+          },
+          "path": {
+            "type": "string",
+            "minLength": 1
+          },
+          "pattern": {
+            "type": "string",
+            "minLength": 1
+          },
+          "start": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "lines": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "required": [
+          "server",
+          "workspace",
+          "operation"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "mainline_propose",
+      "description": "Stage one complete revised mainline.md, baseline.md or evolution.md for local Explore review. Only the user can confirm a server write.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "server": {
+            "type": "string",
+            "minLength": 1
+          },
+          "workspace": {
+            "type": "string",
+            "minLength": 1
+          },
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "revision": {
+            "type": "string",
+            "minLength": 1
+          },
+          "path": {
+            "type": "string",
+            "minLength": 1
+          },
+          "content": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "server",
+          "workspace",
+          "id",
+          "revision",
+          "path",
+          "content"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "list_servers",
+      "description": "Show local server profiles without identities.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "panelModule": {
+            "type": "string",
+            "enum": [
+              "Explore",
+              "Monitor",
+              "Sync"
+            ]
+          },
+          "panelSession": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": true
+      },
+      "_meta": {
+        "ui": {
+          "visibility": [
+            "model",
+            "app"
+          ]
+        },
+        "openai/widgetAccessible": true
+      }
+    },
+    {
+      "name": "add_server",
+      "description": "Save a server profile after explicit user request. Use an existing local identity path, never key contents.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "server": {
+            "type": "string",
+            "minLength": 1
+          },
+          "host": {
+            "type": "string",
+            "minLength": 1
+          },
+          "user": {
+            "type": "string",
+            "minLength": 1
+          },
+          "transport": {
+            "type": "string",
+            "enum": [
+              "linux",
+              "windows-wsl"
+            ]
+          },
+          "port": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535
+          },
+          "distribution": {
+            "type": "string",
+            "minLength": 1
+          },
+          "linux_user": {
+            "type": "string",
+            "minLength": 1
+          },
+          "identity_file": {
+            "type": "string",
+            "minLength": 1
+          },
+          "panelModule": {
+            "type": "string",
+            "enum": [
+              "Explore",
+              "Monitor",
+              "Sync"
+            ]
+          },
+          "panelSession": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          }
+        },
+        "required": [
+          "server",
+          "host",
+          "user",
+          "transport"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "openWorldHint": true
+      },
+      "_meta": {
+        "ui": {
+          "visibility": [
+            "model",
+            "app"
+          ]
+        },
+        "openai/widgetAccessible": true
+      }
+    },
+    {
+      "name": "update_server",
+      "description": "Save a server profile after explicit user request. Use an existing local identity path, never key contents.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "server": {
+            "type": "string",
+            "minLength": 1
+          },
+          "host": {
+            "type": "string",
+            "minLength": 1
+          },
+          "user": {
+            "type": "string",
+            "minLength": 1
+          },
+          "transport": {
+            "type": "string",
+            "enum": [
+              "linux",
+              "windows-wsl"
+            ]
+          },
+          "port": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535
+          },
+          "distribution": {
+            "type": "string",
+            "minLength": 1
+          },
+          "linux_user": {
+            "type": "string",
+            "minLength": 1
+          },
+          "identity_file": {
+            "type": "string",
+            "minLength": 1
+          },
+          "panelModule": {
+            "type": "string",
+            "enum": [
+              "Explore",
+              "Monitor",
+              "Sync"
+            ]
+          },
+          "panelSession": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          }
+        },
+        "required": [
+          "server",
+          "host",
+          "user",
+          "transport"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "openWorldHint": true
+      },
+      "_meta": {
+        "ui": {
+          "visibility": [
+            "model",
+            "app"
+          ]
+        },
+        "openai/widgetAccessible": true
+      }
+    },
+    {
+      "name": "list_workspaces",
+      "description": "List explicitly registered workspace IDs and paths.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "server": {
+            "type": "string",
+            "minLength": 1
+          },
+          "panelModule": {
+            "type": "string",
+            "enum": [
+              "Explore",
+              "Monitor",
+              "Sync"
+            ]
+          },
+          "panelSession": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          }
+        },
+        "required": [
+          "server"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": true
+      },
+      "_meta": {
+        "ui": {
+          "visibility": [
+            "model",
+            "app"
+          ]
+        },
+        "openai/widgetAccessible": true
+      }
+    },
+    {
+      "name": "connect_server",
+      "description": "Verify SSH and show registered roots.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "server": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "server"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "register_workspace",
+      "description": "Register an exact project root only by explicit request. Registration binds this device as sole administrator.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "server": {
+            "type": "string",
+            "minLength": 1
+          },
+          "workspace": {
+            "type": "string",
+            "minLength": 1
+          },
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "panelModule": {
+            "type": "string",
+            "enum": [
+              "Explore",
+              "Monitor",
+              "Sync"
+            ]
+          },
+          "panelSession": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          }
+        },
+        "required": [
+          "server",
+          "workspace",
+          "id"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "openWorldHint": true
+      },
+      "_meta": {
+        "ui": {
+          "visibility": [
+            "model",
+            "app"
+          ]
+        },
+        "openai/widgetAccessible": true
+      }
+    },
+    {
+      "name": "unregister_workspace",
+      "description": "Unregister an exact project root only by explicit request. Registration binds this device as sole administrator.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "server": {
+            "type": "string",
+            "minLength": 1
+          },
+          "workspace": {
+            "type": "string",
+            "minLength": 1
+          },
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "panelModule": {
+            "type": "string",
+            "enum": [
+              "Explore",
+              "Monitor",
+              "Sync"
+            ]
+          },
+          "panelSession": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          }
+        },
+        "required": [
+          "server",
+          "workspace",
+          "id"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "openWorldHint": true
+      },
+      "_meta": {
+        "ui": {
+          "visibility": [
+            "model",
+            "app"
+          ]
+        },
+        "openai/widgetAccessible": true
+      }
+    },
+    {
+      "name": "open_workspace",
+      "description": "Verify and save a Linux directory or Windows drive path. Optionally set the environment. Learn the registered sync endpoint without enabling automatic sync.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "server": {
+            "type": "string",
+            "minLength": 1
+          },
+          "workspace": {
+            "type": "string",
+            "minLength": 1
+          },
+          "environment": {
+            "type": "string",
+            "minLength": 1
+          },
+          "panelModule": {
+            "type": "string",
+            "enum": [
+              "Explore",
+              "Monitor",
+              "Sync"
+            ]
+          },
+          "panelSession": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          }
+        },
+        "required": [
+          "server",
+          "workspace"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "openWorldHint": true
+      },
+      "_meta": {
+        "ui": {
+          "visibility": [
+            "model",
+            "app"
+          ]
+        },
+        "openai/widgetAccessible": true
+      }
+    },
+    {
+      "name": "open_vscode",
+      "description": "Open the pinned workspace via VS Code Remote SSH.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "server": {
+            "type": "string",
+            "minLength": 1
+          },
+          "workspace": {
+            "type": "string",
+            "minLength": 1
+          },
+          "panelModule": {
+            "type": "string",
+            "enum": [
+              "Explore",
+              "Monitor",
+              "Sync"
+            ]
+          },
+          "panelSession": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          }
+        },
+        "required": [
+          "server",
+          "workspace"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "openWorldHint": true
+      },
+      "_meta": {
+        "ui": {
+          "visibility": [
+            "model",
+            "app"
+          ]
+        },
+        "openai/widgetAccessible": true
+      }
+    },
+    {
+      "name": "workspace_status",
+      "description": "Read canonical path, registration, environments and sync state.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "server": {
+            "type": "string",
+            "minLength": 1
+          },
+          "workspace": {
+            "type": "string",
+            "minLength": 1
+          },
+          "panelModule": {
+            "type": "string",
+            "enum": [
+              "Explore",
+              "Monitor",
+              "Sync"
+            ]
+          },
+          "panelSession": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          }
+        },
+        "required": [
+          "server",
+          "workspace"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": true
+      },
+      "_meta": {
+        "ui": {
+          "visibility": [
+            "model",
+            "app"
+          ]
+        },
+        "openai/widgetAccessible": true
+      }
+    },
+    {
+      "name": "diagnose_server",
+      "description": "Verify remote tools, access and system session.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "server": {
+            "type": "string",
+            "minLength": 1
+          },
+          "workspace": {
+            "type": "string",
+            "minLength": 1
+          },
+          "panelModule": {
+            "type": "string",
+            "enum": [
+              "Explore",
+              "Monitor",
+              "Sync"
+            ]
+          },
+          "panelSession": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          }
+        },
+        "required": [
+          "server",
+          "workspace"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": true
+      },
+      "_meta": {
+        "ui": {
+          "visibility": [
+            "model",
+            "app"
+          ]
+        },
+        "openai/widgetAccessible": true
+      }
+    },
+    {
+      "name": "list_environments",
+      "description": "Discover installed Conda interpreters.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "server": {
+            "type": "string",
+            "minLength": 1
+          },
+          "workspace": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "server",
+          "workspace"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "select_environment",
+      "description": "Remember a verified environment for this workspace.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "server": {
+            "type": "string",
+            "minLength": 1
+          },
+          "workspace": {
+            "type": "string",
+            "minLength": 1
+          },
+          "environment": {
+            "type": "string",
+            "minLength": 1
+          },
+          "panelModule": {
+            "type": "string",
+            "enum": [
+              "Explore",
+              "Monitor",
+              "Sync"
+            ]
+          },
+          "panelSession": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          }
+        },
+        "required": [
+          "server",
+          "workspace",
+          "environment"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "openWorldHint": true
+      },
+      "_meta": {
+        "ui": {
+          "visibility": [
+            "model",
+            "app"
+          ]
+        },
+        "openai/widgetAccessible": true
+      }
+    },
+    {
+      "name": "list_files",
+      "description": "List up to 1000 files in a project directory.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "server": {
+            "type": "string",
+            "minLength": 1
+          },
+          "workspace": {
+            "type": "string",
+            "minLength": 1
+          },
+          "path": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "server",
+          "workspace"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "search_files",
+      "description": "Find workspace paths by filename glob.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "server": {
+            "type": "string",
+            "minLength": 1
+          },
+          "workspace": {
+            "type": "string",
+            "minLength": 1
+          },
+          "pattern": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "server",
+          "workspace",
+          "pattern"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "read_file",
+      "description": "Read a range of lines from a remote text file.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "server": {
+            "type": "string",
+            "minLength": 1
+          },
+          "workspace": {
+            "type": "string",
+            "minLength": 1
+          },
+          "path": {
+            "type": "string",
+            "minLength": 1
+          },
+          "start": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "lines": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "required": [
+          "server",
+          "workspace",
+          "path"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "write_file",
+      "description": "Atomically write remote UTF-8 content. Keep mainline documents exclusively in Explore.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "server": {
+            "type": "string",
+            "minLength": 1
+          },
+          "workspace": {
+            "type": "string",
+            "minLength": 1
+          },
+          "path": {
+            "type": "string",
+            "minLength": 1
+          },
+          "content": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "server",
+          "workspace",
+          "path",
+          "content"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "run_command",
+      "description": "Execute an authorized shell command in the pinned directory. Use experiment tools for long jobs.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "server": {
+            "type": "string",
+            "minLength": 1
+          },
+          "workspace": {
+            "type": "string",
+            "minLength": 1
+          },
+          "command": {
+            "type": "string",
+            "minLength": 1
+          },
+          "environment": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "server",
+          "workspace",
+          "command"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "list_experiments",
+      "description": "List direct experiment folders and their local chat bindings.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "server": {
+            "type": "string",
+            "minLength": 1
+          },
+          "workspace": {
+            "type": "string",
+            "minLength": 1
+          },
+          "panelModule": {
+            "type": "string",
+            "enum": [
+              "Explore",
+              "Monitor",
+              "Sync"
+            ]
+          },
+          "panelSession": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          }
+        },
+        "required": [
+          "server",
+          "workspace"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": true
+      },
+      "_meta": {
+        "ui": {
+          "visibility": [
+            "model",
+            "app"
+          ]
+        },
+        "openai/widgetAccessible": true
+      }
+    },
+    {
+      "name": "delete_subexperiment",
+      "description": "On an explicit user request, delete one active subexperiment by exact direct child name of the top-level experiment. Includes matching output trees and local mirrors. Never targets an entire experiment or an individual file.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "server": {
+            "type": "string",
+            "minLength": 1
+          },
+          "workspace": {
+            "type": "string",
+            "minLength": 1
+          },
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "experiment": {
+            "type": "string",
+            "minLength": 1
+          },
+          "target": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "server",
+          "workspace",
+          "id",
+          "experiment",
+          "target"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "remove_local_copy",
+      "description": "Exclude this experiment on this device and trash its local synced folder only.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "server": {
+            "type": "string",
+            "minLength": 1
+          },
+          "workspace": {
+            "type": "string",
+            "minLength": 1
+          },
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "experiment": {
+            "type": "string",
+            "minLength": 1
+          },
+          "confirm": {
+            "type": "string",
+            "minLength": 1
+          },
+          "panelModule": {
+            "type": "string",
+            "enum": [
+              "Explore",
+              "Monitor",
+              "Sync"
+            ]
+          },
+          "panelSession": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          }
+        },
+        "required": [
+          "server",
+          "workspace",
+          "id",
+          "experiment",
+          "confirm"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "openWorldHint": true
+      },
+      "_meta": {
+        "ui": {
+          "visibility": [
+            "app"
+          ]
+        },
+        "openai/widgetAccessible": true
+      }
+    },
+    {
+      "name": "restore_local_sync",
+      "description": "Include this experiment in future local pulls without starting a transfer.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "server": {
+            "type": "string",
+            "minLength": 1
+          },
+          "workspace": {
+            "type": "string",
+            "minLength": 1
+          },
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "experiment": {
+            "type": "string",
+            "minLength": 1
+          },
+          "confirm": {
+            "type": "string",
+            "minLength": 1
+          },
+          "panelModule": {
+            "type": "string",
+            "enum": [
+              "Explore",
+              "Monitor",
+              "Sync"
+            ]
+          },
+          "panelSession": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          }
+        },
+        "required": [
+          "server",
+          "workspace",
+          "id",
+          "experiment",
+          "confirm"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "openWorldHint": true
+      },
+      "_meta": {
+        "ui": {
+          "visibility": [
+            "app"
+          ]
+        },
+        "openai/widgetAccessible": true
+      }
+    },
+    {
+      "name": "create_experiment",
+      "description": "Create an experiment and its four output modules.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "server": {
+            "type": "string",
+            "minLength": 1
+          },
+          "workspace": {
+            "type": "string",
+            "minLength": 1
+          },
+          "experiment": {
+            "type": "string",
+            "minLength": 1
+          },
+          "panelModule": {
+            "type": "string",
+            "enum": [
+              "Explore",
+              "Monitor",
+              "Sync"
+            ]
+          },
+          "panelSession": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          }
+        },
+        "required": [
+          "server",
+          "workspace",
+          "experiment"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "openWorldHint": true
+      },
+      "_meta": {
+        "ui": {
+          "visibility": [
+            "model",
+            "app"
+          ]
+        },
+        "openai/widgetAccessible": true
+      }
+    },
+    {
+      "name": "extend_layout",
+      "description": "Extend the Occam layout. Use arguments for options such as --module raw.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "server": {
+            "type": "string",
+            "minLength": 1
+          },
+          "workspace": {
+            "type": "string",
+            "minLength": 1
+          },
+          "area": {
+            "type": "string",
+            "enum": [
+              "method",
+              "model",
+              "features",
+              "data",
+              "configs",
+              "experiment",
+              "output"
+            ]
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "arguments": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "server",
+          "workspace",
+          "area"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "ensure_layout",
+      "description": "Prepare an existing active experiment before a write or run.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "server": {
+            "type": "string",
+            "minLength": 1
+          },
+          "workspace": {
+            "type": "string",
+            "minLength": 1
+          },
+          "experiment": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "server",
+          "workspace",
+          "experiment"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "audit_layout",
+      "description": "List layout issues without changing the project.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "server": {
+            "type": "string",
+            "minLength": 1
+          },
+          "workspace": {
+            "type": "string",
+            "minLength": 1
+          },
+          "panelModule": {
+            "type": "string",
+            "enum": [
+              "Explore",
+              "Monitor",
+              "Sync"
+            ]
+          },
+          "panelSession": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          }
+        },
+        "required": [
+          "server",
+          "workspace"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": true
+      },
+      "_meta": {
+        "ui": {
+          "visibility": [
+            "model",
+            "app"
+          ]
+        },
+        "openai/widgetAccessible": true
+      }
+    },
+    {
+      "name": "experiment_status",
+      "description": "Inspect same-name tmux tasks belonging to experiment folders.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "server": {
+            "type": "string",
+            "minLength": 1
+          },
+          "workspace": {
+            "type": "string",
+            "minLength": 1
+          },
+          "experiment": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "server",
+          "workspace"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "start_experiment",
+      "description": "Start a named tmux task. Supply the actual project command including any checkpoint flags.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "server": {
+            "type": "string",
+            "minLength": 1
+          },
+          "workspace": {
+            "type": "string",
+            "minLength": 1
+          },
+          "experiment": {
+            "type": "string",
+            "minLength": 1
+          },
+          "command": {
+            "type": "string",
+            "minLength": 1
+          },
+          "environment": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "server",
+          "workspace",
+          "experiment",
+          "command"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "resume_experiment",
+      "description": "Resume a named tmux task. Supply the actual project command including any checkpoint flags.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "server": {
+            "type": "string",
+            "minLength": 1
+          },
+          "workspace": {
+            "type": "string",
+            "minLength": 1
+          },
+          "experiment": {
+            "type": "string",
+            "minLength": 1
+          },
+          "command": {
+            "type": "string",
+            "minLength": 1
+          },
+          "environment": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "server",
+          "workspace",
+          "experiment",
+          "command"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "stop_experiment",
+      "description": "Request an interrupt on a named KuroMimi-owned experiment only on user request.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "server": {
+            "type": "string",
+            "minLength": 1
+          },
+          "workspace": {
+            "type": "string",
+            "minLength": 1
+          },
+          "experiment": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "server",
+          "workspace",
+          "experiment"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "gpu_status",
+      "description": "Read host GPU utilization and visible compute processes from a registered workspace.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "server": {
+            "type": "string",
+            "minLength": 1
+          },
+          "workspace": {
+            "type": "string",
+            "minLength": 1
+          },
+          "session": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "server",
+          "workspace"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "dashboard",
+      "description": "Read registered workspace status via SSH. Only terminal_output captures a selected pane.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "server": {
+            "type": "string",
+            "minLength": 1
+          },
+          "workspace": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "server",
+          "workspace"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "list_sessions",
+      "description": "Read registered workspace status via SSH. Only terminal_output captures a selected pane.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "server": {
+            "type": "string",
+            "minLength": 1
+          },
+          "workspace": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "server",
+          "workspace"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "terminal_output",
+      "description": "Read registered workspace status via SSH. Only terminal_output captures a selected pane.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "server": {
+            "type": "string",
+            "minLength": 1
+          },
+          "workspace": {
+            "type": "string",
+            "minLength": 1
+          },
+          "session": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "server",
+          "workspace",
+          "session"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "open_folder",
+      "description": "Reveal the synced root, experiment or module in Finder or Explorer without transferring files.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "server": {
+            "type": "string",
+            "minLength": 1
+          },
+          "workspace": {
+            "type": "string",
+            "minLength": 1
+          },
+          "experiment": {
+            "type": "string",
+            "minLength": 1
+          },
+          "module": {
+            "type": "string",
+            "enum": [
+              "fig",
+              "tab",
+              "report"
+            ]
+          },
+          "panelModule": {
+            "type": "string",
+            "enum": [
+              "Explore",
+              "Monitor",
+              "Sync"
+            ]
+          },
+          "panelSession": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          }
+        },
+        "required": [
+          "server",
+          "workspace"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "openWorldHint": true
+      },
+      "_meta": {
+        "ui": {
+          "visibility": [
+            "model",
+            "app"
+          ]
+        },
+        "openai/widgetAccessible": true
+      }
+    },
+    {
+      "name": "review_sync",
+      "description": "Compare published file metadata with local results without transferring files.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "server": {
+            "type": "string",
+            "minLength": 1
+          },
+          "workspace": {
+            "type": "string",
+            "minLength": 1
+          },
+          "experiment": {
+            "type": "string",
+            "minLength": 1
+          },
+          "module": {
+            "type": "string",
+            "enum": [
+              "fig",
+              "tab",
+              "report"
+            ]
+          },
+          "panelModule": {
+            "type": "string",
+            "enum": [
+              "Explore",
+              "Monitor",
+              "Sync"
+            ]
+          },
+          "panelSession": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          }
+        },
+        "required": [
+          "server",
+          "workspace"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": true
+      },
+      "_meta": {
+        "ui": {
+          "visibility": [
+            "model",
+            "app"
+          ]
+        },
+        "openai/widgetAccessible": true
+      }
+    },
+    {
+      "name": "review_diff",
+      "description": "Compare a pending UTF-8 text file against the local copy with Git, without writing it.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "server": {
+            "type": "string",
+            "minLength": 1
+          },
+          "workspace": {
+            "type": "string",
+            "minLength": 1
+          },
+          "path": {
+            "type": "string",
+            "minLength": 1
+          },
+          "panelModule": {
+            "type": "string",
+            "enum": [
+              "Explore",
+              "Monitor",
+              "Sync"
+            ]
+          },
+          "panelSession": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          }
+        },
+        "required": [
+          "server",
+          "workspace",
+          "path"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": true
+      },
+      "_meta": {
+        "ui": {
+          "visibility": [
+            "model",
+            "app"
+          ]
+        },
+        "openai/widgetAccessible": true
+      }
+    },
+    {
+      "name": "monitor_frame",
+      "description": "Read host GPUs and the exact experiment terminal over read-only SSH.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "server": {
+            "type": "string",
+            "minLength": 1
+          },
+          "workspace": {
+            "type": "string",
+            "minLength": 1
+          },
+          "experiment": {
+            "type": "string",
+            "minLength": 1
+          },
+          "session": {
+            "type": "string",
+            "minLength": 1
+          },
+          "component": {
+            "type": "string",
+            "enum": [
+              "gpu",
+              "terminal"
+            ]
+          },
+          "panelModule": {
+            "type": "string",
+            "enum": [
+              "Explore",
+              "Monitor",
+              "Sync"
+            ]
+          },
+          "panelSession": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          }
+        },
+        "required": [
+          "server",
+          "workspace"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": true
+      },
+      "_meta": {
+        "ui": {
+          "visibility": [
+            "app"
+          ]
+        },
+        "openai/widgetAccessible": true
+      }
+    },
+    {
+      "name": "monitor_sessions",
+      "description": "List scoped tmux sessions and read-only terminal commands. No terminal content.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "server": {
+            "type": "string",
+            "minLength": 1
+          },
+          "workspace": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "server",
+          "workspace"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "sync_status",
+      "description": "List experiment folders, local exclusions and workspace automatic sync status.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "server": {
+            "type": "string",
+            "minLength": 1
+          },
+          "workspace": {
+            "type": "string",
+            "minLength": 1
+          },
+          "panelModule": {
+            "type": "string",
+            "enum": [
+              "Explore",
+              "Monitor",
+              "Sync"
+            ]
+          },
+          "panelSession": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          }
+        },
+        "required": [
+          "server",
+          "workspace"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": true
+      },
+      "_meta": {
+        "ui": {
+          "visibility": [
+            "model",
+            "app"
+          ]
+        },
+        "openai/widgetAccessible": true
+      }
+    },
+    {
+      "name": "enable_sync",
+      "description": "Enable sync. Respect pauses. Only enable automatic sync on user request.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "server": {
+            "type": "string",
+            "minLength": 1
+          },
+          "workspace": {
+            "type": "string",
+            "minLength": 1
+          },
+          "panelModule": {
+            "type": "string",
+            "enum": [
+              "Explore",
+              "Monitor",
+              "Sync"
+            ]
+          },
+          "panelSession": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          }
+        },
+        "required": [
+          "server",
+          "workspace"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "openWorldHint": true
+      },
+      "_meta": {
+        "ui": {
+          "visibility": [
+            "model",
+            "app"
+          ]
+        },
+        "openai/widgetAccessible": true
+      }
+    },
+    {
+      "name": "disable_sync",
+      "description": "Disable sync. Respect pauses. Only enable automatic sync on user request.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "server": {
+            "type": "string",
+            "minLength": 1
+          },
+          "workspace": {
+            "type": "string",
+            "minLength": 1
+          },
+          "panelModule": {
+            "type": "string",
+            "enum": [
+              "Explore",
+              "Monitor",
+              "Sync"
+            ]
+          },
+          "panelSession": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          }
+        },
+        "required": [
+          "server",
+          "workspace"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "openWorldHint": true
+      },
+      "_meta": {
+        "ui": {
+          "visibility": [
+            "model",
+            "app"
+          ]
+        },
+        "openai/widgetAccessible": true
+      }
+    },
+    {
+      "name": "preview_changes",
+      "description": "Preview changes. Respect pauses. Only enable automatic sync on user request.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "server": {
+            "type": "string",
+            "minLength": 1
+          },
+          "workspace": {
+            "type": "string",
+            "minLength": 1
+          },
+          "experiment": {
+            "type": "string",
+            "minLength": 1
+          },
+          "module": {
+            "type": "string",
+            "enum": [
+              "fig",
+              "tab",
+              "report"
+            ]
+          }
+        },
+        "required": [
+          "server",
+          "workspace"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "sync_outputs",
+      "description": "Sync outputs. Respect pauses. Only enable automatic sync on user request.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "server": {
+            "type": "string",
+            "minLength": 1
+          },
+          "workspace": {
+            "type": "string",
+            "minLength": 1
+          },
+          "experiment": {
+            "type": "string",
+            "minLength": 1
+          },
+          "module": {
+            "type": "string",
+            "enum": [
+              "fig",
+              "tab",
+              "report"
+            ]
+          },
+          "panelModule": {
+            "type": "string",
+            "enum": [
+              "Explore",
+              "Monitor",
+              "Sync"
+            ]
+          },
+          "panelSession": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          }
+        },
+        "required": [
+          "server",
+          "workspace"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "openWorldHint": true
+      },
+      "_meta": {
+        "ui": {
+          "visibility": [
+            "model",
+            "app"
+          ]
+        },
+        "openai/widgetAccessible": true
+      }
+    },
+    {
+      "name": "get_palette",
+      "description": "Read the Cube palette including all color ramps.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "plot_figure",
+      "description": "Execute an existing remote plotting script with Cube helpers. Export only PNG at 600 DPI by default. Use PDF only on explicit request.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "server": {
+            "type": "string",
+            "minLength": 1
+          },
+          "workspace": {
+            "type": "string",
+            "minLength": 1
+          },
+          "path": {
+            "type": "string",
+            "minLength": 1
+          },
+          "environment": {
+            "type": "string",
+            "minLength": 1
+          },
+          "arguments": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "server",
+          "workspace",
+          "path"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "validate_figure",
+      "description": "Check an existing vector PDF against the Cube palette.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "server": {
+            "type": "string",
+            "minLength": 1
+          },
+          "workspace": {
+            "type": "string",
+            "minLength": 1
+          },
+          "path": {
+            "type": "string",
+            "minLength": 1
+          },
+          "environment": {
+            "type": "string",
+            "minLength": 1
+          },
+          "arguments": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "server",
+          "workspace",
+          "path"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "layout_prepare",
+      "description": "Review the pinned Occam plan in the panel.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "server": {
+            "type": "string",
+            "minLength": 1
+          },
+          "workspace": {
+            "type": "string",
+            "minLength": 1
+          },
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "action": {
+            "type": "string",
+            "minLength": 1
+          },
+          "panelModule": {
+            "type": "string",
+            "enum": [
+              "Explore",
+              "Monitor",
+              "Sync"
+            ]
+          },
+          "panelSession": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          }
+        },
+        "required": [
+          "server",
+          "workspace",
+          "id"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": true
+      },
+      "_meta": {
+        "ui": {
+          "visibility": [
+            "app"
+          ]
+        },
+        "openai/widgetAccessible": true
+      }
+    },
+    {
+      "name": "layout_history",
+      "description": "Review the pinned Occam plan in the panel.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "server": {
+            "type": "string",
+            "minLength": 1
+          },
+          "workspace": {
+            "type": "string",
+            "minLength": 1
+          },
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "ticket": {
+            "type": "string",
+            "minLength": 1
+          },
+          "panelModule": {
+            "type": "string",
+            "enum": [
+              "Explore",
+              "Monitor",
+              "Sync"
+            ]
+          },
+          "panelSession": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          }
+        },
+        "required": [
+          "server",
+          "workspace",
+          "id",
+          "ticket"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": true
+      },
+      "_meta": {
+        "ui": {
+          "visibility": [
+            "app"
+          ]
+        },
+        "openai/widgetAccessible": true
+      }
+    },
+    {
+      "name": "layout_ignore",
+      "description": "Review the pinned Occam plan in the panel.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "server": {
+            "type": "string",
+            "minLength": 1
+          },
+          "workspace": {
+            "type": "string",
+            "minLength": 1
+          },
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "ticket": {
+            "type": "string",
+            "minLength": 1
+          },
+          "arguments": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "panelModule": {
+            "type": "string",
+            "enum": [
+              "Explore",
+              "Monitor",
+              "Sync"
+            ]
+          },
+          "panelSession": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          }
+        },
+        "required": [
+          "server",
+          "workspace",
+          "id",
+          "ticket",
+          "arguments"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "openWorldHint": true
+      },
+      "_meta": {
+        "ui": {
+          "visibility": [
+            "app"
+          ]
+        },
+        "openai/widgetAccessible": true
+      }
+    },
+    {
+      "name": "layout_confirm",
+      "description": "Review the pinned Occam plan in the panel.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "server": {
+            "type": "string",
+            "minLength": 1
+          },
+          "workspace": {
+            "type": "string",
+            "minLength": 1
+          },
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "ticket": {
+            "type": "string",
+            "minLength": 1
+          },
+          "action": {
+            "type": "string",
+            "minLength": 1
+          },
+          "confirm": {
+            "type": "string",
+            "minLength": 1
+          },
+          "arguments": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "experiment": {
+            "type": "string",
+            "minLength": 1
+          },
+          "panelModule": {
+            "type": "string",
+            "enum": [
+              "Explore",
+              "Monitor",
+              "Sync"
+            ]
+          },
+          "panelSession": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          }
+        },
+        "required": [
+          "server",
+          "workspace",
+          "id",
+          "ticket",
+          "action",
+          "confirm"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "openWorldHint": true
+      },
+      "_meta": {
+        "ui": {
+          "visibility": [
+            "app"
+          ]
+        },
+        "openai/widgetAccessible": true
+      }
+    },
+    {
+      "name": "panel_transfer",
+      "description": "Read the local file transfer indicator.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "server": {
+            "type": "string",
+            "minLength": 1
+          },
+          "workspace": {
+            "type": "string",
+            "minLength": 1
+          },
+          "panelModule": {
+            "type": "string",
+            "enum": [
+              "Explore",
+              "Monitor",
+              "Sync"
+            ]
+          },
+          "panelSession": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          }
+        },
+        "required": [
+          "server",
+          "workspace"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": true
+      },
+      "_meta": {
+        "ui": {
+          "visibility": [
+            "app"
+          ]
+        },
+        "openai/widgetAccessible": true
+      }
+    },
+    {
+      "name": "panel_pin",
+      "description": "Pin or unpin one panel row on this device.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "server": {
+            "type": "string",
+            "minLength": 1
+          },
+          "workspace": {
+            "type": "string",
+            "minLength": 1
+          },
+          "experiment": {
+            "type": "string",
+            "minLength": 1
+          },
+          "action": {
+            "type": "string",
+            "minLength": 1
+          },
+          "binding": {
+            "type": "string",
+            "minLength": 1
+          },
+          "panelModule": {
+            "type": "string",
+            "enum": [
+              "Explore",
+              "Monitor",
+              "Sync"
+            ]
+          },
+          "panelSession": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          }
+        },
+        "required": [
+          "server",
+          "workspace",
+          "experiment",
+          "action"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "openWorldHint": true
+      },
+      "_meta": {
+        "ui": {
+          "visibility": [
+            "app"
+          ]
+        },
+        "openai/widgetAccessible": true
+      }
+    },
+    {
+      "name": "panel_start",
+      "description": "Load one consistent workspace and experiment snapshot.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "server": {
+            "type": "string",
+            "minLength": 1
+          },
+          "workspace": {
+            "type": "string",
+            "minLength": 1
+          },
+          "panelModule": {
+            "type": "string",
+            "enum": [
+              "Explore",
+              "Monitor",
+              "Sync"
+            ]
+          },
+          "panelSession": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          }
+        },
+        "required": [
+          "server",
+          "workspace"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": true
+      },
+      "_meta": {
+        "ui": {
+          "visibility": [
+            "app"
+          ]
+        },
+        "openai/widgetAccessible": true
+      }
+    },
+    {
+      "name": "chat_project",
+      "description": "Initialize the registered workspace's local Codex project.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "server": {
+            "type": "string",
+            "minLength": 1
+          },
+          "workspace": {
+            "type": "string",
+            "minLength": 1
+          },
+          "panelModule": {
+            "type": "string",
+            "enum": [
+              "Explore",
+              "Monitor",
+              "Sync"
+            ]
+          },
+          "panelSession": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          }
+        },
+        "required": [
+          "server",
+          "workspace"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "openWorldHint": true
+      },
+      "_meta": {
+        "ui": {
+          "visibility": [
+            "app"
+          ]
+        },
+        "openai/widgetAccessible": true
+      }
+    },
+    {
+      "name": "chat_list",
+      "description": "List this user’s unified KuroMimi conversations and delivered source references.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "server": {
+            "type": "string",
+            "minLength": 1
+          },
+          "workspace": {
+            "type": "string",
+            "minLength": 1
+          },
+          "panelModule": {
+            "type": "string",
+            "enum": [
+              "Explore",
+              "Monitor",
+              "Sync"
+            ]
+          },
+          "panelSession": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          }
+        },
+        "required": [
+          "server",
+          "workspace"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": true
+      },
+      "_meta": {
+        "ui": {
+          "visibility": [
+            "app"
+          ]
+        },
+        "openai/widgetAccessible": true
+      }
+    },
+    {
+      "name": "chat_prepare",
+      "description": "Prepare one user-selected experiment chat action.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "server": {
+            "type": "string",
+            "minLength": 1
+          },
+          "workspace": {
+            "type": "string",
+            "minLength": 1
+          },
+          "experiment": {
+            "type": "string",
+            "minLength": 1
+          },
+          "note": {
+            "type": "string",
+            "minLength": 1
+          },
+          "action": {
+            "type": "string",
+            "minLength": 1
+          },
+          "environment": {
+            "type": "string",
+            "minLength": 1
+          },
+          "binding": {
+            "type": "string",
+            "minLength": 1
+          },
+          "target": {
+            "type": "string",
+            "minLength": 1
+          },
+          "hypothesis": {
+            "type": "string"
+          },
+          "panelModule": {
+            "type": "string",
+            "enum": [
+              "Explore",
+              "Monitor",
+              "Sync"
+            ]
+          },
+          "panelSession": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          }
+        },
+        "required": [
+          "server",
+          "workspace",
+          "experiment",
+          "note",
+          "action"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": true
+      },
+      "_meta": {
+        "ui": {
+          "visibility": [
+            "app"
+          ]
+        },
+        "openai/widgetAccessible": true
+      }
+    },
+    {
+      "name": "chat_confirm",
+      "description": "Confirm the exact dialog previously displayed.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "server": {
+            "type": "string",
+            "minLength": 1
+          },
+          "workspace": {
+            "type": "string",
+            "minLength": 1
+          },
+          "experiment": {
+            "type": "string",
+            "minLength": 1
+          },
+          "note": {
+            "type": "string",
+            "minLength": 1
+          },
+          "ticket": {
+            "type": "string",
+            "minLength": 1
+          },
+          "confirm": {
+            "type": "string",
+            "minLength": 1
+          },
+          "panelModule": {
+            "type": "string",
+            "enum": [
+              "Explore",
+              "Monitor",
+              "Sync"
+            ]
+          },
+          "panelSession": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          }
+        },
+        "required": [
+          "server",
+          "workspace",
+          "experiment",
+          "note",
+          "ticket",
+          "confirm"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "openWorldHint": true
+      },
+      "_meta": {
+        "ui": {
+          "visibility": [
+            "app"
+          ]
+        },
+        "openai/widgetAccessible": true
+      }
+    },
+    {
+      "name": "chat_open",
+      "description": "Open an existing KuroMimi chat by its local binding.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "server": {
+            "type": "string",
+            "minLength": 1
+          },
+          "workspace": {
+            "type": "string",
+            "minLength": 1
+          },
+          "experiment": {
+            "type": "string",
+            "minLength": 1
+          },
+          "note": {
+            "type": "string",
+            "minLength": 1
+          },
+          "binding": {
+            "type": "string",
+            "minLength": 1
+          },
+          "panelModule": {
+            "type": "string",
+            "enum": [
+              "Explore",
+              "Monitor",
+              "Sync"
+            ]
+          },
+          "panelSession": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          }
+        },
+        "required": [
+          "server",
+          "workspace",
+          "experiment",
+          "note",
+          "binding"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "openWorldHint": true
+      },
+      "_meta": {
+        "ui": {
+          "visibility": [
+            "app"
+          ]
+        },
+        "openai/widgetAccessible": true
+      }
+    },
+    {
+      "name": "chat_cite",
+      "description": "Attach one selected result to a read-only theory thread.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "server": {
+            "type": "string",
+            "minLength": 1
+          },
+          "workspace": {
+            "type": "string",
+            "minLength": 1
+          },
+          "experiment": {
+            "type": "string",
+            "minLength": 1
+          },
+          "note": {
+            "type": "string",
+            "minLength": 1
+          },
+          "binding": {
+            "type": "string",
+            "minLength": 1
+          },
+          "path": {
+            "type": "string",
+            "minLength": 1
+          },
+          "images": {
+            "type": "string",
+            "minLength": 1
+          },
+          "panelModule": {
+            "type": "string",
+            "enum": [
+              "Explore",
+              "Monitor",
+              "Sync"
+            ]
+          },
+          "panelSession": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          }
+        },
+        "required": [
+          "server",
+          "workspace",
+          "experiment",
+          "note",
+          "binding",
+          "path"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "openWorldHint": true
+      },
+      "_meta": {
+        "ui": {
+          "visibility": [
+            "app"
+          ]
+        },
+        "openai/widgetAccessible": true
+      }
+    },
+    {
+      "name": "archive_list",
+      "description": "List archived experiments in one registered workspace.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "server": {
+            "type": "string",
+            "minLength": 1
+          },
+          "workspace": {
+            "type": "string",
+            "minLength": 1
+          },
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "panelModule": {
+            "type": "string",
+            "enum": [
+              "Explore",
+              "Monitor",
+              "Sync"
+            ]
+          },
+          "panelSession": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          }
+        },
+        "required": [
+          "server",
+          "workspace",
+          "id"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": true
+      },
+      "_meta": {
+        "ui": {
+          "visibility": [
+            "app"
+          ]
+        },
+        "openai/widgetAccessible": true
+      }
+    },
+    {
+      "name": "experiment_prepare",
+      "description": "Check a panel-selected experiment before showing confirmation.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "server": {
+            "type": "string",
+            "minLength": 1
+          },
+          "workspace": {
+            "type": "string",
+            "minLength": 1
+          },
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "experiment": {
+            "type": "string",
+            "minLength": 1
+          },
+          "action": {
+            "type": "string",
+            "minLength": 1
+          },
+          "target": {
+            "type": "string",
+            "minLength": 1
+          },
+          "panelModule": {
+            "type": "string",
+            "enum": [
+              "Explore",
+              "Monitor",
+              "Sync"
+            ]
+          },
+          "panelSession": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          }
+        },
+        "required": [
+          "server",
+          "workspace",
+          "id",
+          "experiment",
+          "action"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": true
+      },
+      "_meta": {
+        "ui": {
+          "visibility": [
+            "app"
+          ]
+        },
+        "openai/widgetAccessible": true
+      }
+    },
+    {
+      "name": "experiment_confirm",
+      "description": "Apply one confirmed operation on server files.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "server": {
+            "type": "string",
+            "minLength": 1
+          },
+          "workspace": {
+            "type": "string",
+            "minLength": 1
+          },
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "experiment": {
+            "type": "string",
+            "minLength": 1
+          },
+          "action": {
+            "type": "string",
+            "minLength": 1
+          },
+          "ticket": {
+            "type": "string",
+            "minLength": 1
+          },
+          "confirm": {
+            "type": "string",
+            "minLength": 1
+          },
+          "target": {
+            "type": "string",
+            "minLength": 1
+          },
+          "panelModule": {
+            "type": "string",
+            "enum": [
+              "Explore",
+              "Monitor",
+              "Sync"
+            ]
+          },
+          "panelSession": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          }
+        },
+        "required": [
+          "server",
+          "workspace",
+          "id",
+          "experiment",
+          "action",
+          "ticket",
+          "confirm"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "openWorldHint": true
+      },
+      "_meta": {
+        "ui": {
+          "visibility": [
+            "app"
+          ]
+        },
+        "openai/widgetAccessible": true
+      }
+    },
+    {
+      "name": "explore_state",
+      "description": "Manage the linear research history from the KuroMimi panel.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "server": {
+            "type": "string",
+            "minLength": 1
+          },
+          "workspace": {
+            "type": "string",
+            "minLength": 1
+          },
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "action": {
+            "type": "string",
+            "minLength": 1
+          },
+          "panelModule": {
+            "type": "string",
+            "enum": [
+              "Explore",
+              "Monitor",
+              "Sync"
+            ]
+          },
+          "panelSession": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          }
+        },
+        "required": [
+          "server",
+          "workspace",
+          "id"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": true
+      },
+      "_meta": {
+        "ui": {
+          "visibility": [
+            "app"
+          ]
+        },
+        "openai/widgetAccessible": true
+      }
+    },
+    {
+      "name": "explore_device",
+      "description": "Manage the linear research history from the KuroMimi panel.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "server": {
+            "type": "string",
+            "minLength": 1
+          },
+          "workspace": {
+            "type": "string",
+            "minLength": 1
+          },
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "panelModule": {
+            "type": "string",
+            "enum": [
+              "Explore",
+              "Monitor",
+              "Sync"
+            ]
+          },
+          "panelSession": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          }
+        },
+        "required": [
+          "server",
+          "workspace",
+          "id"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "openWorldHint": true
+      },
+      "_meta": {
+        "ui": {
+          "visibility": [
+            "app"
+          ]
+        },
+        "openai/widgetAccessible": true
+      }
+    },
+    {
+      "name": "explore_draft",
+      "description": "Manage the linear research history from the KuroMimi panel.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "server": {
+            "type": "string",
+            "minLength": 1
+          },
+          "workspace": {
+            "type": "string",
+            "minLength": 1
+          },
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "revision": {
+            "type": "string",
+            "minLength": 1
+          },
+          "panelModule": {
+            "type": "string",
+            "enum": [
+              "Explore",
+              "Monitor",
+              "Sync"
+            ]
+          },
+          "panelSession": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          }
+        },
+        "required": [
+          "server",
+          "workspace",
+          "id",
+          "revision"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": true
+      },
+      "_meta": {
+        "ui": {
+          "visibility": [
+            "app"
+          ]
+        },
+        "openai/widgetAccessible": true
+      }
+    },
+    {
+      "name": "explore_discard",
+      "description": "Manage the linear research history from the KuroMimi panel.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "server": {
+            "type": "string",
+            "minLength": 1
+          },
+          "workspace": {
+            "type": "string",
+            "minLength": 1
+          },
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "revision": {
+            "type": "string",
+            "minLength": 1
+          },
+          "ticket": {
+            "type": "string",
+            "minLength": 1
+          },
+          "panelModule": {
+            "type": "string",
+            "enum": [
+              "Explore",
+              "Monitor",
+              "Sync"
+            ]
+          },
+          "panelSession": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          }
+        },
+        "required": [
+          "server",
+          "workspace",
+          "id",
+          "revision",
+          "ticket"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": true
+      },
+      "_meta": {
+        "ui": {
+          "visibility": [
+            "app"
+          ]
+        },
+        "openai/widgetAccessible": true
+      }
+    },
+    {
+      "name": "explore_suggest",
+      "description": "Manage the linear research history from the KuroMimi panel.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "server": {
+            "type": "string",
+            "minLength": 1
+          },
+          "workspace": {
+            "type": "string",
+            "minLength": 1
+          },
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "revision": {
+            "type": "string",
+            "minLength": 1
+          },
+          "path": {
+            "type": "string",
+            "minLength": 1
+          },
+          "instruction": {
+            "type": "string",
+            "minLength": 1
+          },
+          "content": {
+            "type": "string"
+          },
+          "panelModule": {
+            "type": "string",
+            "enum": [
+              "Explore",
+              "Monitor",
+              "Sync"
+            ]
+          },
+          "panelSession": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          }
+        },
+        "required": [
+          "server",
+          "workspace",
+          "id",
+          "revision",
+          "path",
+          "instruction",
+          "content"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": true
+      },
+      "_meta": {
+        "ui": {
+          "visibility": [
+            "app"
+          ]
+        },
+        "openai/widgetAccessible": true
+      }
+    },
+    {
+      "name": "explore_read",
+      "description": "Manage the linear research history from the KuroMimi panel.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "server": {
+            "type": "string",
+            "minLength": 1
+          },
+          "workspace": {
+            "type": "string",
+            "minLength": 1
+          },
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "version": {
+            "type": "string",
+            "minLength": 1
+          },
+          "path": {
+            "type": "string",
+            "minLength": 1
+          },
+          "action": {
+            "type": "string",
+            "minLength": 1
+          },
+          "panelModule": {
+            "type": "string",
+            "enum": [
+              "Explore",
+              "Monitor",
+              "Sync"
+            ]
+          },
+          "panelSession": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          }
+        },
+        "required": [
+          "server",
+          "workspace",
+          "id",
+          "version",
+          "path"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": true
+      },
+      "_meta": {
+        "ui": {
+          "visibility": [
+            "app"
+          ]
+        },
+        "openai/widgetAccessible": true
+      }
+    },
+    {
+      "name": "explore_files",
+      "description": "Manage the linear research history from the KuroMimi panel.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "server": {
+            "type": "string",
+            "minLength": 1
+          },
+          "workspace": {
+            "type": "string",
+            "minLength": 1
+          },
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "version": {
+            "type": "string",
+            "minLength": 1
+          },
+          "action": {
+            "type": "string",
+            "minLength": 1
+          },
+          "panelModule": {
+            "type": "string",
+            "enum": [
+              "Explore",
+              "Monitor",
+              "Sync"
+            ]
+          },
+          "panelSession": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          }
+        },
+        "required": [
+          "server",
+          "workspace",
+          "id",
+          "version"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": true
+      },
+      "_meta": {
+        "ui": {
+          "visibility": [
+            "app"
+          ]
+        },
+        "openai/widgetAccessible": true
+      }
+    },
+    {
+      "name": "explore_fill",
+      "description": "Manage the linear research history from the KuroMimi panel.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "server": {
+            "type": "string",
+            "minLength": 1
+          },
+          "workspace": {
+            "type": "string",
+            "minLength": 1
+          },
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "path": {
+            "type": "string",
+            "minLength": 1
+          },
+          "content": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string",
+            "minLength": 1
+          },
+          "experiment": {
+            "type": "string",
+            "minLength": 1
+          },
+          "images": {
+            "type": "string",
+            "minLength": 1
+          },
+          "panelModule": {
+            "type": "string",
+            "enum": [
+              "Explore",
+              "Monitor",
+              "Sync"
+            ]
+          },
+          "panelSession": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          }
+        },
+        "required": [
+          "server",
+          "workspace",
+          "id",
+          "path",
+          "content",
+          "version"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": true
+      },
+      "_meta": {
+        "ui": {
+          "visibility": [
+            "app"
+          ]
+        },
+        "openai/widgetAccessible": true
+      }
+    },
+    {
+      "name": "explore_summarize",
+      "description": "Manage the linear research history from the KuroMimi panel.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "server": {
+            "type": "string",
+            "minLength": 1
+          },
+          "workspace": {
+            "type": "string",
+            "minLength": 1
+          },
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "experiment": {
+            "type": "string",
+            "minLength": 1
+          },
+          "version": {
+            "type": "string",
+            "minLength": 1
+          },
+          "panelModule": {
+            "type": "string",
+            "enum": [
+              "Explore",
+              "Monitor",
+              "Sync"
+            ]
+          },
+          "panelSession": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          }
+        },
+        "required": [
+          "server",
+          "workspace",
+          "id"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "openWorldHint": true
+      },
+      "_meta": {
+        "ui": {
+          "visibility": [
+            "app"
+          ]
+        },
+        "openai/widgetAccessible": true
+      }
+    },
+    {
+      "name": "explore_prepare",
+      "description": "Manage the linear research history from the KuroMimi panel.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "server": {
+            "type": "string",
+            "minLength": 1
+          },
+          "workspace": {
+            "type": "string",
+            "minLength": 1
+          },
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "action": {
+            "type": "string",
+            "minLength": 1
+          },
+          "content": {
+            "type": "string"
+          },
+          "panelModule": {
+            "type": "string",
+            "enum": [
+              "Explore",
+              "Monitor",
+              "Sync"
+            ]
+          },
+          "panelSession": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          }
+        },
+        "required": [
+          "server",
+          "workspace",
+          "id",
+          "action",
+          "content"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "openWorldHint": true
+      },
+      "_meta": {
+        "ui": {
+          "visibility": [
+            "app"
+          ]
+        },
+        "openai/widgetAccessible": true
+      }
+    },
+    {
+      "name": "explore_confirm",
+      "description": "Manage the linear research history from the KuroMimi panel.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "server": {
+            "type": "string",
+            "minLength": 1
+          },
+          "workspace": {
+            "type": "string",
+            "minLength": 1
+          },
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "ticket": {
+            "type": "string",
+            "minLength": 1
+          },
+          "confirm": {
+            "type": "string",
+            "minLength": 1
+          },
+          "panelModule": {
+            "type": "string",
+            "enum": [
+              "Explore",
+              "Monitor",
+              "Sync"
+            ]
+          },
+          "panelSession": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          }
+        },
+        "required": [
+          "server",
+          "workspace",
+          "id",
+          "ticket",
+          "confirm"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "openWorldHint": true
+      },
+      "_meta": {
+        "ui": {
+          "visibility": [
+            "app"
+          ]
+        },
+        "openai/widgetAccessible": true
+      }
+    },
+    {
+      "name": "explore_leaf_save",
+      "description": "Manage the linear research history from the KuroMimi panel.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "server": {
+            "type": "string",
+            "minLength": 1
+          },
+          "workspace": {
+            "type": "string",
+            "minLength": 1
+          },
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "experiment": {
+            "type": "string",
+            "minLength": 1
+          },
+          "verdict": {
+            "type": "string",
+            "enum": [
+              "active",
+              "support",
+              "refute",
+              "anomaly",
+              "pruned"
+            ]
+          },
+          "included": {
+            "type": "boolean"
+          },
+          "hypothesis": {
+            "type": "string"
+          },
+          "evidence": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "panelModule": {
+            "type": "string",
+            "enum": [
+              "Explore",
+              "Monitor",
+              "Sync"
+            ]
+          },
+          "panelSession": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          }
+        },
+        "required": [
+          "server",
+          "workspace",
+          "id",
+          "experiment"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "openWorldHint": true
+      },
+      "_meta": {
+        "ui": {
+          "visibility": [
+            "app"
+          ]
+        },
+        "openai/widgetAccessible": true
+      }
+    },
+    {
+      "name": "explore_goal_save",
+      "description": "Manage the linear research history from the KuroMimi panel.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "server": {
+            "type": "string",
+            "minLength": 1
+          },
+          "workspace": {
+            "type": "string",
+            "minLength": 1
+          },
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "goal": {
+            "type": "string"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string",
+            "minLength": 1
+          },
+          "panelModule": {
+            "type": "string",
+            "enum": [
+              "Explore",
+              "Monitor",
+              "Sync"
+            ]
+          },
+          "panelSession": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          }
+        },
+        "required": [
+          "server",
+          "workspace",
+          "id"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "openWorldHint": true
+      },
+      "_meta": {
+        "ui": {
+          "visibility": [
+            "app"
+          ]
+        },
+        "openai/widgetAccessible": true
+      }
+    },
+    {
+      "name": "conclusion_read",
+      "description": "Read the selected experiment's Markdown conclusion.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "server": {
+            "type": "string",
+            "minLength": 1
+          },
+          "workspace": {
+            "type": "string",
+            "minLength": 1
+          },
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "experiment": {
+            "type": "string",
+            "minLength": 1
+          },
+          "version": {
+            "type": "string",
+            "minLength": 1
+          },
+          "panelModule": {
+            "type": "string",
+            "enum": [
+              "Explore",
+              "Monitor",
+              "Sync"
+            ]
+          },
+          "panelSession": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          }
+        },
+        "required": [
+          "server",
+          "workspace",
+          "id",
+          "experiment"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": true
+      },
+      "_meta": {
+        "ui": {
+          "visibility": [
+            "app"
+          ]
+        },
+        "openai/widgetAccessible": true
+      }
+    },
+    {
+      "name": "conclusion_save",
+      "description": "Save a user-entered experiment conclusion.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "server": {
+            "type": "string",
+            "minLength": 1
+          },
+          "workspace": {
+            "type": "string",
+            "minLength": 1
+          },
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "experiment": {
+            "type": "string",
+            "minLength": 1
+          },
+          "revision": {
+            "type": "string",
+            "minLength": 1
+          },
+          "content": {
+            "type": "string"
+          },
+          "panelModule": {
+            "type": "string",
+            "enum": [
+              "Explore",
+              "Monitor",
+              "Sync"
+            ]
+          },
+          "panelSession": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          }
+        },
+        "required": [
+          "server",
+          "workspace",
+          "id",
+          "experiment",
+          "revision",
+          "content"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "openWorldHint": true
+      },
+      "_meta": {
+        "ui": {
+          "visibility": [
+            "app"
+          ]
+        },
+        "openai/widgetAccessible": true
+      }
+    },
+    {
+      "name": "native_preview",
+      "description": "Prepare one selected file for Codex's native viewer.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "server": {
+            "type": "string",
+            "minLength": 1
+          },
+          "workspace": {
+            "type": "string",
+            "minLength": 1
+          },
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "path": {
+            "type": "string",
+            "minLength": 1
+          },
+          "experiment": {
+            "type": "string",
+            "minLength": 1
+          },
+          "listing": {
+            "type": "string",
+            "minLength": 1
+          },
+          "version": {
+            "type": "string",
+            "minLength": 1
+          },
+          "content": {
+            "type": "string"
+          },
+          "action": {
+            "type": "string",
+            "minLength": 1
+          },
+          "panelModule": {
+            "type": "string",
+            "enum": [
+              "Explore",
+              "Monitor",
+              "Sync"
+            ]
+          },
+          "panelSession": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          }
+        },
+        "required": [
+          "server",
+          "workspace",
+          "id",
+          "path"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "openWorldHint": true
+      },
+      "_meta": {
+        "ui": {
+          "visibility": [
+            "app"
+          ]
+        },
+        "openai/widgetAccessible": true
+      }
+    },
+    {
+      "name": "published_files",
+      "description": "List all experiments in one edition and index only the selected experiment.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "server": {
+            "type": "string",
+            "minLength": 1
+          },
+          "workspace": {
+            "type": "string",
+            "minLength": 1
+          },
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "experiment": {
+            "type": "string",
+            "minLength": 1
+          },
+          "version": {
+            "type": "string",
+            "minLength": 1
+          },
+          "panelModule": {
+            "type": "string",
+            "enum": [
+              "Explore",
+              "Monitor",
+              "Sync"
+            ]
+          },
+          "panelSession": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          }
+        },
+        "required": [
+          "server",
+          "workspace",
+          "id"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": true
+      },
+      "_meta": {
+        "ui": {
+          "visibility": [
+            "app"
+          ]
+        },
+        "openai/widgetAccessible": true
+      }
+    },
+    {
+      "name": "published_read",
+      "description": "Read a selected published result without syncing.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "server": {
+            "type": "string",
+            "minLength": 1
+          },
+          "workspace": {
+            "type": "string",
+            "minLength": 1
+          },
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "experiment": {
+            "type": "string",
+            "minLength": 1
+          },
+          "listing": {
+            "type": "string",
+            "minLength": 1
+          },
+          "path": {
+            "type": "string",
+            "minLength": 1
+          },
+          "start": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "panelModule": {
+            "type": "string",
+            "enum": [
+              "Explore",
+              "Monitor",
+              "Sync"
+            ]
+          },
+          "panelSession": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          }
+        },
+        "required": [
+          "server",
+          "workspace",
+          "id",
+          "experiment",
+          "listing",
+          "path"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": true
+      },
+      "_meta": {
+        "ui": {
+          "visibility": [
+            "app"
+          ]
+        },
+        "openai/widgetAccessible": true
+      }
+    },
+    {
+      "name": "update_check",
+      "description": "Check the latest desktop release.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "mode": {
+            "type": "string",
+            "minLength": 1
+          },
+          "panelModule": {
+            "type": "string",
+            "enum": [
+              "Explore",
+              "Monitor",
+              "Sync"
+            ]
+          },
+          "panelSession": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": true
+      },
+      "_meta": {
+        "ui": {
+          "visibility": [
+            "app"
+          ]
+        },
+        "openai/widgetAccessible": true
+      }
+    },
+    {
+      "name": "update_prepare",
+      "description": "Check the exact release before displaying a confirmation.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "version": {
+            "type": "string",
+            "minLength": 1
+          },
+          "panelModule": {
+            "type": "string",
+            "enum": [
+              "Explore",
+              "Monitor",
+              "Sync"
+            ]
+          },
+          "panelSession": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          }
+        },
+        "required": [
+          "version"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": true
+      },
+      "_meta": {
+        "ui": {
+          "visibility": [
+            "app"
+          ]
+        },
+        "openai/widgetAccessible": true
+      }
+    },
+    {
+      "name": "update_confirm",
+      "description": "Install a release after panel confirmation.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "ticket": {
+            "type": "string",
+            "minLength": 1
+          },
+          "confirm": {
+            "type": "string",
+            "minLength": 1
+          },
+          "panelModule": {
+            "type": "string",
+            "enum": [
+              "Explore",
+              "Monitor",
+              "Sync"
+            ]
+          },
+          "panelSession": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          }
+        },
+        "required": [
+          "ticket",
+          "confirm"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "openWorldHint": true
+      },
+      "_meta": {
+        "ui": {
+          "visibility": [
+            "app"
+          ]
+        },
+        "openai/widgetAccessible": true
+      }
+    },
+    {
+      "name": "update_status",
+      "description": "Read the current local installation state.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "panelModule": {
+            "type": "string",
+            "enum": [
+              "Explore",
+              "Monitor",
+              "Sync"
+            ]
+          },
+          "panelSession": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": true
+      },
+      "_meta": {
+        "ui": {
+          "visibility": [
+            "app"
+          ]
+        },
+        "openai/widgetAccessible": true
+      }
+    },
+    {
+      "name": "team_panel",
+      "description": "Manage workspace invitations inside the panel.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "minLength": 1
+          },
+          "server": {
+            "type": "string",
+            "minLength": 1
+          },
+          "workspace": {
+            "type": "string",
+            "minLength": 1
+          },
+          "content": {
+            "type": "string"
+          },
+          "panelModule": {
+            "type": "string",
+            "enum": [
+              "Explore",
+              "Monitor",
+              "Sync"
+            ]
+          },
+          "panelSession": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "openWorldHint": true
+      },
+      "_meta": {
+        "ui": {
+          "visibility": [
+            "app"
+          ]
+        },
+        "openai/widgetAccessible": true
+      }
+    },
+    {
+      "name": "activity_panel",
+      "description": "Read collaboration badges or record an explicit visit.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "server": {
+            "type": "string",
+            "minLength": 1
+          },
+          "workspace": {
+            "type": "string",
+            "minLength": 1
+          },
+          "visit": {
+            "type": "string",
+            "minLength": 1
+          },
+          "panelModule": {
+            "type": "string",
+            "enum": [
+              "Explore",
+              "Monitor",
+              "Sync"
+            ]
+          },
+          "panelSession": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          }
+        },
+        "required": [
+          "server",
+          "workspace"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "openWorldHint": true
+      },
+      "_meta": {
+        "ui": {
+          "visibility": [
+            "app"
+          ]
+        },
+        "openai/widgetAccessible": true
+      }
+    },
+    {
+      "name": "panel_session",
+      "description": "Coordinate the active local panel.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "minLength": 1
+          },
+          "panelSession": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          },
+          "panelModule": {
+            "type": "string",
+            "enum": [
+              "Explore",
+              "Monitor",
+              "Sync"
+            ]
+          }
+        },
+        "required": [
+          "action",
+          "panelSession"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": true
+      },
+      "_meta": {
+        "ui": {
+          "visibility": [
+            "app"
+          ]
+        },
+        "openai/widgetAccessible": true
+      }
+    },
+    {
+      "name": "kuromimi_monitor",
+      "description": "Open the KuroMimi Monitor tab for the saved or pinned workspace.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "server": {
+            "type": "string",
+            "minLength": 1
+          },
+          "workspace": {
+            "type": "string",
+            "minLength": 1
+          },
+          "experiment": {
+            "type": "string",
+            "minLength": 1
+          },
+          "panelModule": {
+            "type": "string",
+            "enum": [
+              "Explore",
+              "Monitor",
+              "Sync"
+            ]
+          },
+          "panelSession": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": true
+      },
+      "_meta": {
+        "ui": {
+          "visibility": [
+            "model",
+            "app"
+          ],
+          "resourceUri": "__KM_RESOURCE__-monitor.html"
+        },
+        "openai/widgetAccessible": true,
+        "openai/ui": {
+          "entrypoints": [
+            {
+              "type": "global"
+            },
+            {
+              "type": "thread"
+            }
+          ]
+        },
+        "openai/outputTemplate": "__KM_RESOURCE__-monitor.html"
+      },
+      "title": "KuroMimi · 监控"
+    },
+    {
+      "name": "kuromimi_sync",
+      "description": "Open the KuroMimi Sync tab for the saved or pinned workspace.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "server": {
+            "type": "string",
+            "minLength": 1
+          },
+          "workspace": {
+            "type": "string",
+            "minLength": 1
+          },
+          "experiment": {
+            "type": "string",
+            "minLength": 1
+          },
+          "panelModule": {
+            "type": "string",
+            "enum": [
+              "Explore",
+              "Monitor",
+              "Sync"
+            ]
+          },
+          "panelSession": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": true
+      },
+      "_meta": {
+        "ui": {
+          "visibility": [
+            "model",
+            "app"
+          ],
+          "resourceUri": "__KM_RESOURCE__-sync.html"
+        },
+        "openai/widgetAccessible": true,
+        "openai/ui": {
+          "entrypoints": [
+            {
+              "type": "global"
+            },
+            {
+              "type": "thread"
+            }
+          ]
+        },
+        "openai/outputTemplate": "__KM_RESOURCE__-sync.html"
+      },
+      "title": "KuroMimi · 同步"
+    }
+  ],
+  "resources": [
+    {
+      "name": "KuroMimi · 探索",
+      "uri": "__KM_RESOURCE__.html",
+      "mimeType": "text/html;profile=mcp-app"
+    },
+    {
+      "name": "KuroMimi · 监控",
+      "uri": "__KM_RESOURCE__-monitor.html",
+      "mimeType": "text/html;profile=mcp-app"
+    },
+    {
+      "name": "KuroMimi · 同步",
+      "uri": "__KM_RESOURCE__-sync.html",
+      "mimeType": "text/html;profile=mcp-app"
+    }
+  ],
+  "initialize": {
+    "protocolVersion": "2025-11-25",
+    "capabilities": {
+      "tools": {},
+      "resources": {}
+    },
+    "serverInfo": {
+      "name": "kuromimi",
+      "title": "KuroMimi",
+      "version": "2.7.0"
+    },
+    "instructions": "Use the kuromimi tool for the desktop panel. Pin server and canonical workspace on subsequent calls. Never use a shell command to change core/mainline.md. Only the user in the KuroMimi panel manages KuroMimi chat titles, notes, creation and deletion. Never alter them via other tools. Only whole top-level experiment deletion, archiving and restoration require the panel. Within active experiments, authorized users may request deletion of subexperiments and files via shell without panel confirmation. Prefer delete_subexperiment for a whole direct child to clean its code, outputs and matching local copies. Never remove a top-level experiment via shell or by emptying it. In bound theory chats use only host literature search, theory_read and math_check. Never edit or run experiments in those chats."
+  },
+  "app": [
+    "activity_panel",
+    "add_server",
+    "archive_list",
+    "audit_layout",
+    "chat_cite",
+    "chat_confirm",
+    "chat_list",
+    "chat_open",
+    "chat_prepare",
+    "chat_project",
+    "conclusion_read",
+    "conclusion_save",
+    "create_experiment",
+    "diagnose_server",
+    "disable_sync",
+    "enable_sync",
+    "experiment_confirm",
+    "experiment_prepare",
+    "explore_confirm",
+    "explore_device",
+    "explore_discard",
+    "explore_draft",
+    "explore_files",
+    "explore_fill",
+    "explore_goal_save",
+    "explore_leaf_save",
+    "explore_prepare",
+    "explore_read",
+    "explore_state",
+    "explore_suggest",
+    "explore_summarize",
+    "kuromimi",
+    "kuromimi_monitor",
+    "kuromimi_sync",
+    "layout_confirm",
+    "layout_history",
+    "layout_ignore",
+    "layout_prepare",
+    "list_experiments",
+    "list_servers",
+    "list_workspaces",
+    "monitor_frame",
+    "native_preview",
+    "open_folder",
+    "open_vscode",
+    "open_workspace",
+    "panel_pin",
+    "panel_session",
+    "panel_start",
+    "panel_transfer",
+    "published_files",
+    "published_read",
+    "register_workspace",
+    "remove_local_copy",
+    "restore_local_sync",
+    "review_diff",
+    "review_sync",
+    "select_environment",
+    "sync_outputs",
+    "sync_status",
+    "team_panel",
+    "unregister_workspace",
+    "update_check",
+    "update_confirm",
+    "update_prepare",
+    "update_server",
+    "update_status",
+    "workspace_status"
+  ],
+  "antigravity": {
+    "initialize": {
+      "protocolVersion": "2025-03-26",
+      "capabilities": {
+        "tools": {},
+        "resources": {}
+      },
+      "serverInfo": {
+        "name": "kuromimi",
+        "title": "KuroMimi",
+        "version": "2.7.0"
+      },
+      "instructions": "Use the kuromimi tool for the desktop panel. Pin server and canonical workspace on subsequent calls. Never use a shell command to change core/mainline.md. Only the user in the KuroMimi panel manages KuroMimi chat titles, notes, creation and deletion. Never alter them via other tools. Only whole top-level experiment deletion, archiving and restoration require the panel. Within active experiments, authorized users may request deletion of subexperiments and files via shell without panel confirmation. Prefer delete_subexperiment for a whole direct child to clean its code, outputs and matching local copies. Never remove a top-level experiment via shell or by emptying it. In bound theory chats use only host literature search, theory_read and math_check. Never edit or run experiments in those chats."
+    },
+    "app": [
+      "activity_panel",
+      "add_server",
+      "app_copy_clipboard",
+      "archive_list",
+      "audit_layout",
+      "chat_bind",
+      "chat_cite",
+      "chat_confirm",
+      "chat_list",
+      "chat_open",
+      "chat_prepare",
+      "chat_project",
+      "conclusion_read",
+      "conclusion_save",
+      "create_experiment",
+      "diagnose_server",
+      "disable_sync",
+      "enable_sync",
+      "experiment_confirm",
+      "experiment_prepare",
+      "explore_confirm",
+      "explore_device",
+      "explore_discard",
+      "explore_draft",
+      "explore_files",
+      "explore_fill",
+      "explore_goal_save",
+      "explore_leaf_save",
+      "explore_prepare",
+      "explore_read",
+      "explore_state",
+      "explore_suggest",
+      "explore_summarize",
+      "kuromimi",
+      "kuromimi_monitor",
+      "kuromimi_sync",
+      "layout_confirm",
+      "layout_history",
+      "layout_ignore",
+      "layout_prepare",
+      "list_experiments",
+      "list_servers",
+      "list_workspaces",
+      "monitor_frame",
+      "native_preview",
+      "open_folder",
+      "open_vscode",
+      "open_workspace",
+      "panel_pin",
+      "panel_session",
+      "panel_start",
+      "panel_transfer",
+      "published_files",
+      "published_read",
+      "register_workspace",
+      "remove_local_copy",
+      "restore_local_sync",
+      "review_diff",
+      "review_sync",
+      "select_environment",
+      "sync_outputs",
+      "sync_status",
+      "team_panel",
+      "unregister_workspace",
+      "update_check",
+      "update_confirm",
+      "update_prepare",
+      "update_server",
+      "update_status",
+      "workspace_status"
+    ],
+    "tools": {
+      "kuromimi": {
+        "_meta": {
+          "ui": {
+            "resourceUri": "__KM_RESOURCE__.html",
+            "visibility": [
+              "model",
+              "app"
+            ]
+          },
+          "com.google.antigravity/ui": {
+            "entrypoints": []
+          }
+        }
+      },
+      "list_servers": {
+        "_meta": {
+          "ui": {
+            "visibility": [
+              "model",
+              "app"
+            ]
+          }
+        }
+      },
+      "add_server": {
+        "_meta": {
+          "ui": {
+            "visibility": [
+              "model",
+              "app"
+            ]
+          }
+        }
+      },
+      "update_server": {
+        "_meta": {
+          "ui": {
+            "visibility": [
+              "model",
+              "app"
+            ]
+          }
+        }
+      },
+      "list_workspaces": {
+        "_meta": {
+          "ui": {
+            "visibility": [
+              "model",
+              "app"
+            ]
+          }
+        }
+      },
+      "register_workspace": {
+        "_meta": {
+          "ui": {
+            "visibility": [
+              "model",
+              "app"
+            ]
+          }
+        }
+      },
+      "unregister_workspace": {
+        "_meta": {
+          "ui": {
+            "visibility": [
+              "model",
+              "app"
+            ]
+          }
+        }
+      },
+      "open_workspace": {
+        "_meta": {
+          "ui": {
+            "visibility": [
+              "model",
+              "app"
+            ]
+          }
+        }
+      },
+      "open_vscode": {
+        "_meta": {
+          "ui": {
+            "visibility": [
+              "model",
+              "app"
+            ]
+          }
+        }
+      },
+      "workspace_status": {
+        "_meta": {
+          "ui": {
+            "visibility": [
+              "model",
+              "app"
+            ]
+          }
+        }
+      },
+      "diagnose_server": {
+        "_meta": {
+          "ui": {
+            "visibility": [
+              "model",
+              "app"
+            ]
+          }
+        }
+      },
+      "select_environment": {
+        "_meta": {
+          "ui": {
+            "visibility": [
+              "model",
+              "app"
+            ]
+          }
+        }
+      },
+      "list_experiments": {
+        "_meta": {
+          "ui": {
+            "visibility": [
+              "model",
+              "app"
+            ]
+          }
+        }
+      },
+      "remove_local_copy": {
+        "_meta": {
+          "ui": {
+            "visibility": [
+              "app"
+            ]
+          }
+        }
+      },
+      "restore_local_sync": {
+        "_meta": {
+          "ui": {
+            "visibility": [
+              "app"
+            ]
+          }
+        }
+      },
+      "create_experiment": {
+        "_meta": {
+          "ui": {
+            "visibility": [
+              "model",
+              "app"
+            ]
+          }
+        }
+      },
+      "audit_layout": {
+        "_meta": {
+          "ui": {
+            "visibility": [
+              "model",
+              "app"
+            ]
+          }
+        }
+      },
+      "open_folder": {
+        "_meta": {
+          "ui": {
+            "visibility": [
+              "model",
+              "app"
+            ]
+          }
+        }
+      },
+      "review_sync": {
+        "_meta": {
+          "ui": {
+            "visibility": [
+              "model",
+              "app"
+            ]
+          }
+        }
+      },
+      "review_diff": {
+        "_meta": {
+          "ui": {
+            "visibility": [
+              "model",
+              "app"
+            ]
+          }
+        }
+      },
+      "monitor_frame": {
+        "_meta": {
+          "ui": {
+            "visibility": [
+              "app"
+            ]
+          }
+        }
+      },
+      "sync_status": {
+        "_meta": {
+          "ui": {
+            "visibility": [
+              "model",
+              "app"
+            ]
+          }
+        }
+      },
+      "enable_sync": {
+        "_meta": {
+          "ui": {
+            "visibility": [
+              "model",
+              "app"
+            ]
+          }
+        }
+      },
+      "disable_sync": {
+        "_meta": {
+          "ui": {
+            "visibility": [
+              "model",
+              "app"
+            ]
+          }
+        }
+      },
+      "sync_outputs": {
+        "_meta": {
+          "ui": {
+            "visibility": [
+              "model",
+              "app"
+            ]
+          }
+        }
+      },
+      "layout_prepare": {
+        "_meta": {
+          "ui": {
+            "visibility": [
+              "app"
+            ]
+          }
+        }
+      },
+      "layout_history": {
+        "_meta": {
+          "ui": {
+            "visibility": [
+              "app"
+            ]
+          }
+        }
+      },
+      "layout_ignore": {
+        "_meta": {
+          "ui": {
+            "visibility": [
+              "app"
+            ]
+          }
+        }
+      },
+      "layout_confirm": {
+        "_meta": {
+          "ui": {
+            "visibility": [
+              "app"
+            ]
+          }
+        }
+      },
+      "panel_transfer": {
+        "_meta": {
+          "ui": {
+            "visibility": [
+              "app"
+            ]
+          }
+        }
+      },
+      "panel_pin": {
+        "_meta": {
+          "ui": {
+            "visibility": [
+              "app"
+            ]
+          }
+        }
+      },
+      "panel_start": {
+        "_meta": {
+          "ui": {
+            "visibility": [
+              "app"
+            ]
+          }
+        }
+      },
+      "chat_project": {
+        "description": "Initialize the registered workspace's local Antigravity project.",
+        "_meta": {
+          "ui": {
+            "visibility": [
+              "app"
+            ]
+          }
+        }
+      },
+      "chat_list": {
+        "_meta": {
+          "ui": {
+            "visibility": [
+              "app"
+            ]
+          }
+        }
+      },
+      "chat_prepare": {
+        "_meta": {
+          "ui": {
+            "visibility": [
+              "app"
+            ]
+          }
+        }
+      },
+      "chat_confirm": {
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "server": {
+              "type": "string",
+              "minLength": 1
+            },
+            "workspace": {
+              "type": "string",
+              "minLength": 1
+            },
+            "experiment": {
+              "type": "string",
+              "minLength": 1
+            },
+            "note": {
+              "type": "string",
+              "minLength": 1
+            },
+            "ticket": {
+              "type": "string",
+              "minLength": 1
+            },
+            "confirm": {
+              "type": "string",
+              "minLength": 1
+            },
+            "surface": {
+              "type": "string",
+              "minLength": 1
+            },
+            "panelModule": {
+              "type": "string",
+              "enum": [
+                "Explore",
+                "Monitor",
+                "Sync"
+              ]
+            },
+            "panelSession": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            }
+          },
+          "required": [
+            "server",
+            "workspace",
+            "experiment",
+            "note",
+            "ticket",
+            "confirm"
+          ],
+          "additionalProperties": false
+        },
+        "_meta": {
+          "ui": {
+            "visibility": [
+              "app"
+            ]
+          }
+        }
+      },
+      "chat_open": {
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "server": {
+              "type": "string",
+              "minLength": 1
+            },
+            "workspace": {
+              "type": "string",
+              "minLength": 1
+            },
+            "experiment": {
+              "type": "string",
+              "minLength": 1
+            },
+            "note": {
+              "type": "string",
+              "minLength": 1
+            },
+            "binding": {
+              "type": "string",
+              "minLength": 1
+            },
+            "surface": {
+              "type": "string",
+              "minLength": 1
+            },
+            "panelModule": {
+              "type": "string",
+              "enum": [
+                "Explore",
+                "Monitor",
+                "Sync"
+              ]
+            },
+            "panelSession": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            }
+          },
+          "required": [
+            "server",
+            "workspace",
+            "experiment",
+            "note",
+            "binding"
+          ],
+          "additionalProperties": false
+        },
+        "_meta": {
+          "ui": {
+            "visibility": [
+              "app"
+            ]
+          }
+        }
+      },
+      "chat_cite": {
+        "_meta": {
+          "ui": {
+            "visibility": [
+              "app"
+            ]
+          }
+        }
+      },
+      "chat_bind": {
+        "name": "chat_bind",
+        "description": "Bind a user-created Antigravity chat.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "binding": {
+              "type": "string",
+              "minLength": 1
+            },
+            "conversationId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "panelModule": {
+              "type": "string",
+              "enum": [
+                "Explore",
+                "Monitor",
+                "Sync"
+              ]
+            },
+            "panelSession": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            }
+          },
+          "required": [
+            "binding",
+            "conversationId"
+          ],
+          "additionalProperties": false
+        },
+        "annotations": {
+          "readOnlyHint": false,
+          "destructiveHint": false,
+          "openWorldHint": true
+        },
+        "_meta": {
+          "ui": {
+            "visibility": [
+              "app"
+            ]
+          }
+        }
+      },
+      "app_copy_clipboard": {
+        "name": "app_copy_clipboard",
+        "description": "Copy panel text.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "text": {
+              "type": "string",
+              "minLength": 1
+            },
+            "panelModule": {
+              "type": "string",
+              "enum": [
+                "Explore",
+                "Monitor",
+                "Sync"
+              ]
+            },
+            "panelSession": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            }
+          },
+          "required": [
+            "text"
+          ],
+          "additionalProperties": false
+        },
+        "annotations": {
+          "readOnlyHint": false,
+          "destructiveHint": false,
+          "openWorldHint": true
+        },
+        "_meta": {
+          "ui": {
+            "visibility": [
+              "app"
+            ]
+          }
+        }
+      },
+      "archive_list": {
+        "_meta": {
+          "ui": {
+            "visibility": [
+              "app"
+            ]
+          }
+        }
+      },
+      "experiment_prepare": {
+        "_meta": {
+          "ui": {
+            "visibility": [
+              "app"
+            ]
+          }
+        }
+      },
+      "experiment_confirm": {
+        "_meta": {
+          "ui": {
+            "visibility": [
+              "app"
+            ]
+          }
+        }
+      },
+      "explore_state": {
+        "_meta": {
+          "ui": {
+            "visibility": [
+              "app"
+            ]
+          }
+        }
+      },
+      "explore_device": {
+        "_meta": {
+          "ui": {
+            "visibility": [
+              "app"
+            ]
+          }
+        }
+      },
+      "explore_draft": {
+        "_meta": {
+          "ui": {
+            "visibility": [
+              "app"
+            ]
+          }
+        }
+      },
+      "explore_discard": {
+        "_meta": {
+          "ui": {
+            "visibility": [
+              "app"
+            ]
+          }
+        }
+      },
+      "explore_suggest": {
+        "_meta": {
+          "ui": {
+            "visibility": [
+              "app"
+            ]
+          }
+        }
+      },
+      "explore_read": {
+        "_meta": {
+          "ui": {
+            "visibility": [
+              "app"
+            ]
+          }
+        }
+      },
+      "explore_files": {
+        "_meta": {
+          "ui": {
+            "visibility": [
+              "app"
+            ]
+          }
+        }
+      },
+      "explore_fill": {
+        "_meta": {
+          "ui": {
+            "visibility": [
+              "app"
+            ]
+          }
+        }
+      },
+      "explore_summarize": {
+        "_meta": {
+          "ui": {
+            "visibility": [
+              "app"
+            ]
+          }
+        }
+      },
+      "explore_prepare": {
+        "_meta": {
+          "ui": {
+            "visibility": [
+              "app"
+            ]
+          }
+        }
+      },
+      "explore_confirm": {
+        "_meta": {
+          "ui": {
+            "visibility": [
+              "app"
+            ]
+          }
+        }
+      },
+      "explore_leaf_save": {
+        "_meta": {
+          "ui": {
+            "visibility": [
+              "app"
+            ]
+          }
+        }
+      },
+      "explore_goal_save": {
+        "_meta": {
+          "ui": {
+            "visibility": [
+              "app"
+            ]
+          }
+        }
+      },
+      "conclusion_read": {
+        "_meta": {
+          "ui": {
+            "visibility": [
+              "app"
+            ]
+          }
+        }
+      },
+      "conclusion_save": {
+        "_meta": {
+          "ui": {
+            "visibility": [
+              "app"
+            ]
+          }
+        }
+      },
+      "native_preview": {
+        "description": "Prepare one selected file for Antigravity's native viewer.",
+        "_meta": {
+          "ui": {
+            "visibility": [
+              "app"
+            ]
+          }
+        }
+      },
+      "published_files": {
+        "_meta": {
+          "ui": {
+            "visibility": [
+              "app"
+            ]
+          }
+        }
+      },
+      "published_read": {
+        "_meta": {
+          "ui": {
+            "visibility": [
+              "app"
+            ]
+          }
+        }
+      },
+      "update_check": {
+        "_meta": {
+          "ui": {
+            "visibility": [
+              "app"
+            ]
+          }
+        }
+      },
+      "update_prepare": {
+        "_meta": {
+          "ui": {
+            "visibility": [
+              "app"
+            ]
+          }
+        }
+      },
+      "update_confirm": {
+        "_meta": {
+          "ui": {
+            "visibility": [
+              "app"
+            ]
+          }
+        }
+      },
+      "update_status": {
+        "_meta": {
+          "ui": {
+            "visibility": [
+              "app"
+            ]
+          }
+        }
+      },
+      "team_panel": {
+        "_meta": {
+          "ui": {
+            "visibility": [
+              "app"
+            ]
+          }
+        }
+      },
+      "activity_panel": {
+        "_meta": {
+          "ui": {
+            "visibility": [
+              "app"
+            ]
+          }
+        }
+      },
+      "panel_session": {
+        "_meta": {
+          "ui": {
+            "visibility": [
+              "app"
+            ]
+          }
+        }
+      },
+      "kuromimi_monitor": {
+        "_meta": {
+          "ui": {
+            "resourceUri": "__KM_RESOURCE__-monitor.html",
+            "visibility": [
+              "model",
+              "app"
+            ]
+          },
+          "com.google.antigravity/ui": {
+            "entrypoints": []
+          }
+        }
+      },
+      "kuromimi_sync": {
+        "_meta": {
+          "ui": {
+            "resourceUri": "__KM_RESOURCE__-sync.html",
+            "visibility": [
+              "model",
+              "app"
+            ]
+          },
+          "com.google.antigravity/ui": {
+            "entrypoints": []
+          }
+        }
+      }
+    }
+  }
+}

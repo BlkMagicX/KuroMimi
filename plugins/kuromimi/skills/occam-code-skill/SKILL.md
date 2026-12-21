@@ -103,7 +103,7 @@ Only the user can confirm a selection in the panel. Only move clearly owned, unr
 
 ## 7. Extend and audit
 
-Use the [layout helper](../../core/layout.py) on the selected host with Python 3.7+ for the standalone script or Python 3.9+ for KuroMimi. With KuroMimi, prefix each command below with `~/kuromimi/kuromimi --server SERVER --workspace ROOT`. Standalone, replace `layout` with `python3 /path/to/layout.py --root .`.
+Prefix each command below with `~/kuromimi/kuromimi --server SERVER --workspace ROOT`.
 
 ```sh
 layout extend experiment comparison

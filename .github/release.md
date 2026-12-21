@@ -1,12 +1,10 @@
-KuroMimi 2.6.6 fixes the blue rectangular outline that appeared when selecting a node in Explore.
+KuroMimi 2.7.0 brings a Rust runtime and a SolidJS research tree to Codex and Antigravity.
 
-- Selected experiments now glow softly along their rounded edges in the color of their verdict.
-- Keyboard focus follows the same rounded edges. The current mainline keeps its pink glow as you navigate.
+- Keep one private conversation history across clients on the same device. The original databases are retained during migration.
+- Select a chat to inspect delivered context. Expand an experiment to trace its evidence.
+- Search literature, check arithmetic and read scoped materials in a mainline chat. Execution stays in experiment chats.
+- Open synchronized results with the host file viewer. HTML and HTM files appear under Documents, including charts in legacy directories. Explore keeps inline evidence previews.
 
-The Go sync service deployed for 2.6.2 is unchanged.
+Choose the ZIP for your desktop client and platform, extract it and run the installer. Reopen the host after installation. In Antigravity, use a conversation pane for native file previews. This release does not restart an existing sync service.
 
-**Upgrading from 2.6.1** — Frozen editions keep their evidence. Review the current edition and select the conclusions you want to carry forward. Existing labels and conclusions are preserved. Update both clients and the Go sync service together so collaborators see the same selections.
-
-Choose the ZIP for Codex or Antigravity on macOS or Windows. Extract the archive, run the included installer, and reopen your desktop app.
-
-The Antigravity desktop integration and Windows installers have not been tested in their native environments.
+Windows and Antigravity desktop behavior still need verification in their native environments.

@@ -30,3 +30,7 @@ __pycache__/
 /config/
 /workspaces/
 node_modules/
+/syncd/target/
+/backend/target/
+/.sandbox/
+/backend/agent/target/

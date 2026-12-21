@@ -1,5 +1,7 @@
+export { navigation } from './navigation';
+import { render } from 'solid-js/web';
 export { assistInput } from './AgentFill';
-import { render } from 'preact';
+
 import { ExploreWorkbench } from './ExploreWorkbench';
 import { ChatItem, ExploreState, HostBridge, PinsState } from './types';
 import './workbench.css';
@@ -14,30 +16,27 @@ export interface MountOptions {
   experiment?: string;
 }
 
-let mountedContainer: HTMLElement | null = null;
+let dispose: (() => void) | undefined;
 
 export function mountExploreWorkbench(opts: MountOptions) {
-  if (mountedContainer && mountedContainer !== opts.container) {
-    render(null, mountedContainer);
-  }
-  mountedContainer = opts.container;
+  unmountExploreWorkbench();
   opts.container.replaceChildren();
-  render(
-    <ExploreWorkbench
-      bridge={opts.bridge}
-      initialData={opts.data}
-      initialChats={opts.chats}
-      initialPins={opts.pins}
-      initialRunning={opts.running}
-      initialExperiment={opts.experiment}
-    />,
+  dispose = render(
+    () => (
+      <ExploreWorkbench
+        bridge={opts.bridge}
+        initialData={opts.data}
+        initialChats={opts.chats}
+        initialPins={opts.pins}
+        initialRunning={opts.running}
+        initialExperiment={opts.experiment}
+      />
+    ),
     opts.container,
   );
 }
 
 export function unmountExploreWorkbench() {
-  if (mountedContainer) {
-    render(null, mountedContainer);
-    mountedContainer = null;
-  }
+  dispose?.();
+  dispose = undefined;
 }

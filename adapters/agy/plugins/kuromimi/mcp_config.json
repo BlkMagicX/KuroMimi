@@ -1,14 +1,8 @@
 {
   "mcpServers": {
     "kuromimi": {
-      "command": "python3",
-      "args": [
-        "-B",
-        "-u",
-        "-X",
-        "utf8",
-        "${PLUGIN_ROOT}/server.py"
-      ],
+      "command": "${PLUGIN_ROOT}/kuromimi-mcp",
+      "args": [],
       "env": {
         "KUROMIMI_PLUGIN_DATA": "${PLUGIN_DATA}"
       }

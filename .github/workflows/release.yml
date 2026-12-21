@@ -9,19 +9,59 @@ concurrency:
   group: kuromimi-release
   cancel-in-progress: false
 jobs:
-  release:
+  native:
     if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, 'Release KuroMimi '))
-    runs-on: ubuntu-latest
-    timeout-minutes: 8
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - run: |
+          rustup target add x86_64-unknown-linux-musl x86_64-apple-darwin aarch64-apple-darwin
+          cd backend
+          cargo build --release --locked --target x86_64-apple-darwin
+          cargo build --release --locked --target aarch64-apple-darwin
+          lipo -create target/*-apple-darwin/release/kuromimi-mcp -output kuromimi-mcp
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-mac
+          path: backend/kuromimi-mcp
+  release:
+    needs: native
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, 'Release KuroMimi '))
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: native-mac
+          path: backend/target
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Build shared UI and Windows runtime
+        run: |
+          npm ci --prefix frontend
+          npm run build --prefix frontend
+          frontend/node_modules/.bin/playwright install chromium --only-shell
+          rustup target add x86_64-unknown-linux-musl x86_64-pc-windows-gnu
+          sudo apt-get update && sudo apt-get install -y gcc-mingw-w64-x86-64
+          cargo build --manifest-path backend/Cargo.toml --locked --release --target x86_64-pc-windows-gnu
+          cp backend/target/x86_64-pc-windows-gnu/release/kuromimi-mcp.exe backend/target/
+          echo "KUROMIMI_NATIVE_DIR=$PWD/backend/target" >> "$GITHUB_ENV"
+          cargo test --locked --manifest-path syncd/Cargo.toml
+          cargo build --locked --manifest-path backend/Cargo.toml
+          cargo test --locked --manifest-path backend/Cargo.toml
+          python3 -B tests/runtime.py backend/target/debug/kuromimi-mcp
+          cargo build --locked --manifest-path syncd/Cargo.toml
+          python3 -B tests/service.py backend/target/debug/kuromimi-mcp
       - name: Check release packages and client adapters
         run: |
           set -euo pipefail
-          python3 -B tests/layout.py
-          python3 -B tests/mainline.py
+          npm test --prefix frontend
           python3 -B release.py
           version=$(python3 -B -c 'import release; print(release.VERSION)')
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
@@ -35,17 +75,16 @@ jobs:
               unzip -q "$HOME/kuromimi/exports/KuroMimi-$client-$platform-$version.zip" -d "$dest"
               (
                 cd "$dest/KuroMimi"
-                if [[ "$client" != AGY || "$version" != 2.5.0 ]]; then
-                  python3 -B "$GITHUB_WORKSPACE/tests/clients.py"
-                  python3 -B "$GITHUB_WORKSPACE/tests/panels.py"
-                else
-                  python3 -B -c 'from pathlib import Path; import ast; [ast.parse(p.read_bytes(),filename=str(p)) for p in Path(".").rglob("*.py")]'
-                fi
+                # Run adapter checks with the CI host's native binary after archive validation.
+                cp "$GITHUB_WORKSPACE/backend/target/debug/kuromimi-mcp" plugins/kuromimi/kuromimi-mcp
+                chmod +x plugins/kuromimi/kuromimi-mcp
+                python3 -B "$GITHUB_WORKSPACE/tests/clients.py"
                 for file in plugins/kuromimi/ui/*.js; do node --check "$file"; done
               )
             done
           done
           if [[ "$version" != 2.5.0 ]]; then
+            python3 -B tests/memory.py "$RUNNER_TEMP/Codex-macOS/KuroMimi" "$RUNNER_TEMP/AGY-macOS/KuroMimi"
             python3 -B tests/shared.py "$RUNNER_TEMP/Codex-macOS/KuroMimi" "$RUNNER_TEMP/AGY-macOS/KuroMimi"
           fi
       - name: Publish and verify the latest release

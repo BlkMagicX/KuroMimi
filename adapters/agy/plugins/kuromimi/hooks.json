@@ -3,14 +3,14 @@
     "SessionStart": [
       {
         "type": "command",
-        "command": "python3 -B -X utf8 ./hooks/kuromimi_hook.py",
+        "command": "./kuromimi-mcp --agy-hook",
         "timeout": 10
       }
     ],
     "PreInvocation": [
       {
         "type": "command",
-        "command": "python3 -B -X utf8 ./hooks/kuromimi_hook.py",
+        "command": "./kuromimi-mcp --agy-hook",
         "timeout": 10
       }
     ],
@@ -20,10 +20,17 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -B -X utf8 ./hooks/kuromimi_hook.py",
+            "command": "./kuromimi-mcp --agy-hook",
             "timeout": 10
           }
         ]
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "./kuromimi-mcp --agy-hook",
+        "timeout": 10
       }
     ]
   }

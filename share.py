@@ -67,15 +67,25 @@ def package(target, windows):
     target.parent.mkdir(exist_ok=True, parents=True)
     with ZipFile(target.with_suffix(".tmp"), "w", ZIP_DEFLATED) as archive:
         for rel in files():
+            if rel.parts[0]=="plugins" and rel.suffix==".py":
+                raise ValueError("Python plugin entry: "+str(rel))
+            if rel.name == ("kuromimi-mcp" if windows else "kuromimi-mcp.exe"):
+                continue
             p = HERE / rel
             if not p.is_file() or p.is_symlink() or HERE not in p.resolve().parents:
                 raise ValueError(str(p))
             content = p.read_bytes()
             if p.name in ("mcp.json","mcp_config.json"):
                 data = json.loads(content)
-                data["mcpServers"]["kuromimi"]["command"] = "python" if windows else "python3"
+                server = data["mcpServers"]["kuromimi"]
+                binary = "kuromimi-mcp.exe" if windows else "kuromimi-mcp"
+                if not (p.parent / binary).is_file():
+                    raise FileNotFoundError(binary)
+                server.update(command="${PLUGIN_ROOT}/" + binary, args=[])
                 content = json.dumps(data, indent=2)
-            add(archive, rel.as_posix(), content, rel.as_posix() in ("kuromimi","plugins/kuromimi/hooks/kuromimi_hook.py","plugins/kuromimi/assets/tmux-layout.sh"))
+            if windows and p.name=="hooks.json":
+                content = content.decode().replace("kuromimi-mcp", "kuromimi-mcp.exe").replace("kuromimi-mcp.exe.exe","kuromimi-mcp.exe")
+            add(archive, rel.as_posix(), content, rel.as_posix() in ("kuromimi","plugins/kuromimi/kuromimi-mcp","plugins/kuromimi/assets/tmux-layout.sh"))
         if windows:
             add(archive, "Install-Windows.cmd", WINDOWS.replace("\n", "\r\n"))
         else:

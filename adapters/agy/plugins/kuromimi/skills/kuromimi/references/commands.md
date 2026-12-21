@@ -1,6 +1,6 @@
 # Commands
 
-The default client runtime is `~/kuromimi`. On macOS or Linux, run `~/kuromimi/kuromimi-agy` or `python3 -X utf8 ~/kuromimi/clients/antigravity/plugins/kuromimi/cli.py`. On Windows, run `py -3 -X utf8 "$HOME/kuromimi/clients/antigravity/plugins/kuromimi/cli.py"` in PowerShell, or use `python` if the launcher is unavailable. In a program, resolve the home directory before passing arguments.
+On macOS run `~/kuromimi/kuromimi-agy`. On Windows use `& "$HOME/kuromimi/kuromimi-agy.ps1"`. Both start the native CLI.
 
 ```sh
 ~/kuromimi/kuromimi-agy start
@@ -20,9 +20,9 @@ Use the current edition menu to edit the outline, baseline or change notes. Impo
 
 Development agents can use `mainline_read` and `mainline_propose`. Pass server, workspace and id to both (and optional `version` or `experiment` to `mainline_read` for on-demand L2 inspection). To propose an edit include revision, path and the full Markdown content. A pending draft is local until the user confirms in Explore. Do not approve drafts programmatically.
 
-Explore unifies the bottom-up Spine & Leaf research tree (`M1 -> ... -> Mn -> Goal`) and top-level experiment leaves (`support`, `refute`, `anomaly`, `active`, `pruned`) in one full-page (`global`) or side-pane (`aux_pane`) workbench. Select a mainline node or leaf to inspect its documents, verdict, separate evidence inclusion status, falsifiable hypothesis, conclusion, key evidence (`📎`) and linked host conversations. Select a historical result for reading, or inherit source with a new name. Only the current version allows experiment execution.
+Explore unifies the bottom-up Spine & Leaf research tree (`M1 -> ... -> Mn -> Goal`) and top-level experiment leaves (`support`, `refute`, `anomaly`, `active`, `pruned`) in one full-page (`global`) or side-pane (`aux_pane`) workbench. Select a mainline node or leaf to inspect its documents, verdict, context inclusion status, purpose, conclusion, key evidence (`📎`) and linked host conversations. Select a historical result for reading, or inherit source with a new name. Only the current version allows experiment execution.
 
-Use the chat menu to cite a published figure, table or report. Citations are explicit snapshots. A PDF citation uses at most eight rendered pages. No turn starts when a user creates a conversation or attaches evidence. KuroMimi's Antigravity `PreToolUse` hook hard-blocks all tool calls in bound mainline theory conversations (`@mainline-*`), while `SessionStart` / `PreInvocation` hooks inject the read-only mainline documents and cited evidence automatically. Do not override these settings.
+Use the chat menu to cite a published figure, table or report. Citations are explicit snapshots. A PDF citation uses at most eight rendered pages. No turn starts when a user creates a conversation or attaches evidence. Mainline chats can search literature, check numerical expressions with math_check and use theory_read with server, workspace and operation (documents, list, search or read). The binding determines the maximum edition. Never use unrestricted project access or execute experiments here.
 
 Publication uses a separate local key under the private runtime directory and signed requests verified with OpenSSH on the remote host. For a second device, copy its publication public key from the Explore menu and approve it from the workspace administrator. Never distribute the private key. These controls govern KuroMimi operations. Independent clients with direct filesystem access require separate operating system permissions.
 
@@ -78,7 +78,7 @@ When launching a task manually from the project root, use the exact experiment n
 
 ## Desktop output sync
 
-Use Python 3.9+ and OpenSSH. Open the registered workspace once to enroll the HTTPS endpoint and its private trust anchor over SSH. The read-only Go service shares a native filesystem index across clients. Each client signs a short-lived challenge with its local publication key. Keep SSH for development, administration and monitoring. Legacy servers without an endpoint still require rsync for macOS.
+Use Python 3.9+ and OpenSSH. Open the registered workspace once to enroll the HTTPS endpoint and its private trust anchor over SSH. The read-only Rust service shares a native filesystem index across clients. Each client signs a short-lived challenge with its local publication key. Keep SSH for development, administration and monitoring. Legacy servers without an endpoint still require rsync for macOS.
 
 The sync target is `~/kuromimi/workspaces/SERVER/REGISTERED_ID/outputs/` or its equivalent in a custom runtime.
 
@@ -96,12 +96,12 @@ Use `sync EXPERIMENT` to pull one unit-cohesive experiment folder (`outputs/<exp
 
 `sync --enable` starts a macOS login job or a Windows user task for the selected registered workspace. The initial connection and reconnects reconcile published results. While connected, server-sent events invalidate affected modules. Coalesce writes, reconcile on reconnect and batch small transfers over reusable HTTPS connections. Never switch a configured workspace to SSH on a sync error. A sleeping or offline client catches up after reconnection. Use `sync --watch` to run in the foreground instead. Use `sync --disable` to stop the login job even offline and preserve local results. Removing registration stops active transfers on the next registration check. Never enable a paused workspace merely because a new chat opens.
 
-Only normal readable artifact files under matching `outputs/<experiment>/` directories are eligible (`conclusion.md`, figures, CSV/JSON/JSONL tables, Markdown/PDF/text/notebook notes and nested `<subexp>/` subdirectories; legacy `fig/tab/report` subdirectories remain naturally compatible). Export PNG at 600 DPI by default and PDF only on explicit request. Write tables as CSV and experiment notes as Markdown (.md) only. Links, hidden files and `raw/` subtrees at any depth are excluded. Report links to raw data, models and source files work on the server only.
+Only normal readable artifact files under matching `outputs/<experiment>/` directories are eligible (`conclusion.md`, figures, CSV/JSON/JSONL tables, HTML (.html and .htm), Markdown/PDF/text/notebook notes and nested `<subexp>/` subdirectories; legacy `fig/tab/report` subdirectories remain naturally compatible). Export PNG at 600 DPI by default and PDF only on explicit request. Write tables as CSV and experiment notes as Markdown (.md) only. Links, hidden files and `raw/` subtrees at any depth are excluded. Report links to raw data, models and source files work on the server only.
 
 
 Allow at most one subexperiment level. A direct child code directory or explicit registration defines a subexperiment. Keep existing first-level codes, including output-only units. Never recycle or renumber them. Deeper paths are ordinary files or folders. A child shares its parent's conversations, tmux session and verdict. Bind its evidence to the parent. Write readable artifacts directly to outputs/<experiment>/ or outputs/<experiment>/<child>/. Keep heavy data under raw/. Read legacy fig/, tab/ and report/ paths in place.
 
-Sync lists all experiments for the chosen edition with deduplicated subexperiment codes (`exp-1-1`), type filter pills (`All / Fig / Tab / Doc`) and one-click `📎` key-evidence toggles synced with the Explore Node Inspector. Selecting an experiment narrows its file list only. Explore and Sync send individual previews to Antigravity's native side-pane file viewer (`com.google.antigravity/toggle-aux-pane`) when available on a conversation surface. Remote previews up to 24 MiB use read-only copies under the private previews directory. Staging another file removes expired previews older than one day. A verified up-to-date local file opens directly. The built-in offline inline reader is used automatically on the global sidebar view or if the host cannot open a file. A preview never enables sync. Historical editions have no download or sync controls.
+Sync lists all experiments for the chosen edition with deduplicated subexperiment codes (`exp-1-1`), type filter pills (`All / Fig / Tab / Doc`) and one-click `📎` key-evidence toggles synced with the Explore Node Inspector. Selecting an experiment narrows its file list only. Sync hands each selected file to the host's native file viewer. Open Antigravity's conversation pane if the global sidebar has no file viewer. Explore keeps its inline evidence reader. A current local file opens directly. Remote previews up to 24 MiB use read-only copies in the private cache. A preview never enables sync. Historical editions have no download or sync controls.
 
 ## Tools
 

@@ -1,0 +1,304 @@
+"""Exercise the native dispatcher with an isolated SSH stdio transport."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+base = Path(__file__).resolve().parents[1]
+binary = Path(sys.argv[1]).resolve()
+with tempfile.TemporaryDirectory() as tmp:
+    root=Path(tmp).resolve()
+    home=root/"local"
+    workspace=root/"project"
+    registry=root/".local/share/kuromimi"
+    for directory in (workspace,registry/"access",home/"private",home/"config"):
+        directory.mkdir(parents=True)
+    acl=dict(id="demo",workspace=str(workspace),admin="test",members={},accessRevision="r")
+    (registry/"access/demo.json").write_text(json.dumps(acl))
+    (home/"config/servers.json").write_text(json.dumps({"alias":{"transport":"linux"}}))
+    (home/"private/ssh_config").touch()
+    ssh=root/"ssh"
+    ssh.write_text("""#!/bin/sh
+echo started >> "$HOME/count"
+if test -f "$HOME/snapshot"; then
+    echo ready
+    while read -r request; do cat "$HOME/snapshot"; echo; done
+    exit
+fi
+for arg do command=$arg; done
+# Execute the same helper built for this test host, never the bundled Linux ELF.
+mode=--read
+case "$command" in *--once) mode=--once;; esac
+if test -f "$HOME/disconnect"; then mode=--once; fi
+command="$(printf '%s\\n' "$command" | sed '$d') && exec \"$TEST_HELPER\" $mode"
+exec /bin/sh -c "$command"
+""")
+    ssh.chmod(0o700)
+    subprocess.run(["cargo","build","--locked","--manifest-path",base/"backend/agent/Cargo.toml"],check=True)
+    env=dict(os.environ,TEST_HELPER=str(base/"backend/agent/target/debug/kuromimi-agent"),HOME=str(root),KUROMIMI_HOME=str(home),PATH=str(root)+os.pathsep+os.environ["PATH"])
+    plugin=base/"plugins/kuromimi"
+    other=root/"second"
+    other.mkdir()
+    (registry/"workspaces.json").write_text(json.dumps({"demo":str(workspace),"second":str(other)}))
+    (registry/"access/second.json").write_text(json.dumps(dict(acl,id="second",workspace=str(other))))
+    # No real desktop, agent, user identity or account participates in these checks.
+    fake=root/"advisor"
+    fake.write_text("""#!/bin/sh
+while test "$#" -gt 0; do
+    if test "$1" = --output-last-message; then
+        cat >/dev/null
+        printf '%s\\n' '{"content": "[\\"0\\"]"}' > "$2"
+        exit 0
+    fi
+    shift
+done
+exit 1
+""")
+    fake.chmod(0o700)
+    proc=subprocess.Popen([binary,"--plugin-dir",plugin],env=env,text=True,
+                          stdin=subprocess.PIPE,stdout=subprocess.PIPE)
+    def send(i,method,params=None):
+        print(json.dumps(dict(id=i,jsonrpc="2.0",method=method,params=params or {})),file=proc.stdin,flush=True)
+    def receive():
+        msg=json.loads(proc.stdout.readline())
+        assert "result" in msg and not msg["result"].get("isError"),msg
+        return msg
+    try:
+        send(1,"initialize")
+        assert receive()["result"]["serverInfo"]["name"]=="kuromimi"
+        send(2,"tools/list")
+        assert receive()["result"]["tools"]
+        args=dict(server="alias",workspace=str(workspace),id="demo",action="overview")
+        for i in range(3,6):
+            send(i,"tools/call",dict(name="explore_state",arguments=args))
+            msg=receive()
+            assert msg["result"]["structuredContent"]["role"]=="pending",msg
+        assert (root/"count").read_text().splitlines()==["started"]
+        send(6,"tools/call",dict(name="explore_state",arguments=args))
+        send(7,"ping")
+        assert {receive()["id"],receive()["id"]}=={6,7}
+        send(8,"tools/call",dict(name="panel_start",arguments=dict(server="alias",workspace=str(workspace))))
+        status=receive()["result"]["structuredContent"]
+        assert status["overview"]["role"]=="pending" and status["overview"]["experiments"]==[]
+        assert (root/"count").read_text().splitlines()==["started","started"]
+        send(9,"tools/call",dict(name="explore_state",arguments=dict(args,workspace=str(other),id="second")))
+        assert receive()["result"]["structuredContent"]["role"]=="pending"
+        assert len((root/"count").read_text().splitlines())==3
+        # Two identical requests sent while the first is waiting on SSH must share one read.
+        for i in range(10,12):
+            send(i,"tools/call",dict(name="explore_state",arguments=args))
+        assert {receive()["id"],receive()["id"]}=={10,11}
+        assert len((root/"count").read_text().splitlines())==4
+        # A reused interpreter must check the current ACL and proof on every read.
+        key=home/"private/publication"
+        subprocess.run(["ssh-keygen","-q","-t","ed25519","-N","","-f",key],check=True,env=env)
+        public=" ".join(key.with_suffix(".pub").read_text().split()[:2])
+        access=registry/"access/demo.json"
+        access.write_text(json.dumps(dict(acl,admin=public)))
+        send(12,"tools/call",dict(name="explore_state",arguments=args))
+        assert receive()["result"]["structuredContent"]["role"]=="full"
+        assert len((root/"count").read_text().splitlines())==4
+        (workspace/"paper.md").write_text("result")
+        read=dict(name="read_file",arguments=dict(server="alias",workspace=str(workspace),path="paper.md"))
+        (root/"disconnect").touch()
+        send(13,"tools/call",read)
+        assert receive()["result"]["structuredContent"]["text"]=="result"
+        (root/"disconnect").unlink()
+        send(14,"tools/call",read)
+        assert receive()["result"]["structuredContent"]["text"]=="result"
+        assert len((root/"count").read_text().splitlines())==6
+        access.write_text(json.dumps(acl))
+        send(15,"tools/call",read)
+        assert json.loads(proc.stdout.readline())["result"]["isError"]
+        assert len((root/"count").read_text().splitlines())==6
+        # Host failures and ID mismatches cannot erase or hide local bindings.
+        import sqlite3
+        launcher=root/"codex"
+        for name in ["open","xdg-open"]:
+            stub=root/name
+            stub.write_text("#!/bin/sh\nexit 0\n")
+            stub.chmod(0o700)
+        launcher.write_text("""#!/usr/bin/env python3
+import sys,json,os
+from pathlib import Path
+root=Path(os.environ["HOME"])
+uid="6ddac85f-6ba5-4606-844c-590d381db073"
+for raw in sys.stdin:
+    q=json.loads(raw)
+    if "id" not in q:continue
+    reply={"id":q["id"],"result":{}}
+    if q["method"]=="thread/start":
+        (root/"cwd").write_text(q["params"]["cwd"])
+        reply["result"]={"thread":{"id":uid,"cwd":q["params"]["cwd"],"projectId":None}}
+    elif q["method"]=="thread/inject_items":
+        with (root/"deliveries").open("a") as f:print(json.dumps(q["params"],ensure_ascii=False),file=f)
+    elif q["method"]=="project/list":
+        reply["result"]={"data":[{"id":"rebuilt","roots":[{"path":(root/"cwd").read_text()}]}]}
+    elif q["method"]=="thread/read":
+        tid=q["params"]["threadId"]
+        assert q["params"]["includeTurns"] is False
+        if tid==uid:
+            cwd=(root/"cwd").read_text()
+            reply["result"]={"thread":{"id":uid,"cwd":cwd,"projectId":"rebuilt","status":{"type":"idle"}}}
+        elif tid=="gone":reply={"id":q["id"],"error":{"code":-32600,"message":"thread not found: gone"}}
+        elif tid=="busy":reply={"id":q["id"],"error":{"code":-32001,"message":"timeout"}}
+        else:reply["result"]={"thread":{"id":tid if tid!="mismatch" else "other","archived":tid!="live"}}
+    print(json.dumps(reply),flush=True)
+""")
+        launcher.chmod(0o700)
+        area=dict(server="alias",workspace=str(workspace))
+        send(16,"tools/call",dict(name="chat_list",arguments=area))
+        assert receive()["result"]["structuredContent"]["chats"]==[]
+        db=sqlite3.connect(home/"conversations/chats.sqlite3")
+        db.execute("CREATE TABLE IF NOT EXISTS codex_chats(server TEXT,workspace TEXT,experiment TEXT,version TEXT,binding TEXT PRIMARY KEY,thread TEXT,environment TEXT,state TEXT)")
+        for tid in ("live","gone","archived","mismatch","busy","deleted"):
+            db.execute("INSERT INTO codex_chats VALUES(?,?,?,?,?,?,?,?)",("alias",str(workspace),"study","note:"+tid,tid,tid,None,"deleted" if tid=="deleted" else "ready"))
+        db.commit()
+        send(17,"tools/call",dict(name="panel_pin",arguments=dict(**area,experiment="study",binding="live",action="pin")))
+        assert receive()["result"]["structuredContent"]["chat"]==["live"]
+        send(18,"tools/call",dict(name="chat_list",arguments=area))
+        view=receive()["result"]["structuredContent"]
+        assert view["pins"]["chat"]==["live"]
+        assert [x["note"] for x in view["chats"]]==["busy","mismatch","archived","gone","live"],view
+        assert all("thread" not in x for x in view["chats"])
+        assert db.execute("SELECT count(*) FROM codex_chats").fetchone()[0]==6
+        db.close()
+        # Compare the exact omitted sources for long, multi-edition trees.
+        # No user profile, live host or actual research files participate.
+        os.environ["KUROMIMI_HOME"]=str(home)
+        snapshot=dict(versions=[],devices=[],members={},admin=None,leaves={},conclusions={},
+                      goal="goal",revision="isolated",archived=[])
+        for number in range(1,11):
+            experiments=[f"e-{number}-{n}" for n in range(8)]
+            snapshot["experiments"]=experiments
+            snapshot["versions"].append(dict(version=number,summary='中文 "abc" '*(400 if number>4 else 5),
+                basis=[f"e-{number-1}-1"],experiments=experiments,archived=[experiments[-1]]))
+            for n,name in enumerate(experiments):
+                snapshot["leaves"][name]=dict(verdict="refute",included=n!=3,hypothesis="目标 🌱"*120)
+                snapshot["conclusions"][name]="# 校验。后续推导"
+        expect=json.loads((base/"tests/context-limits.json").read_bytes())
+        assert expect and expect["10"]["byFocus"]
+        (root/"snapshot").write_text(json.dumps(snapshot))
+        send(19,"tools/call",dict(name="explore_state",arguments=dict(args,id="second",workspace=str(other))))
+        assert receive()["result"]["structuredContent"]["contextLimits"]==expect
+        (root/"snapshot").unlink()
+        # Exercise real signing, one-shot commits and draft isolation in the disposable workspace.
+        import base64
+        access.write_text(json.dumps(dict(acl,admin=public)))
+        account=dict(**area,id="demo")
+        def request(name,fail=False,**extra):
+            send(21,"tools/call",dict(name=name,arguments=dict(**account,**extra)))
+            msg=json.loads(proc.stdout.readline())
+            assert bool(msg["result"].get("isError"))==fail,(name,str(msg)[:210])
+            return msg["result"].get("structuredContent")
+        state=request("explore_state")
+        def prepare(action,body):
+            change=dict(version=1,revision=state["revision"],scope=[state["experiments"],state["archived"]],
+                        files={"mainline.md":base64.b64encode(body.encode()).decode()})
+            return request("explore_prepare",action=action,content=json.dumps(change))
+        publish=prepare("publish","# 初代研究")
+        assert not (workspace/".explore/1/mainline.md").exists()
+        request("explore_confirm",**publish)
+        request("explore_confirm",fail=True,**publish)
+        assert (workspace/".explore/1/mainline.md").read_text()=="# 初代研究"
+        state=request("explore_state")
+        request("mainline_propose",revision=state["revision"],path="mainline.md",content="# 修订\n😀")
+        draft=request("explore_draft",revision=state["revision"])["draft"]
+        assert draft["content"]=="# 修订\n😀"
+        assert (workspace/".explore/1/mainline.md").read_text()=="# 初代研究"
+        edit=prepare("revise",draft["content"])
+        request("explore_confirm",**edit)
+        assert request("mainline_read")["documents"]["mainline.md"]==draft["content"]
+        assert request("explore_state")["draft"] is None
+        print("PASS native read dispatch, binding visibility, context limits, signed publication and revision")
+        for name in ["experiments/study/one","experiments/study/two","outputs/study/one","outputs/study/tab/one","outputs/study/raw/one","experiments/other/one"]:
+            (workspace/name).mkdir(parents=True,exist_ok=True)
+        assert request("conclusion_read",experiment="study")["text"]==""
+        revision=request("conclusion_read",experiment="study")["revision"]
+        request("conclusion_save",experiment="study",content="结果",revision=revision)
+        request("conclusion_save",fail=True,experiment="study",content="覆盖",revision=revision)
+        request("explore_leaf_save",experiment="study",hypothesis="测试目的",verdict="support")
+        request("explore_leaf_save",experiment="study",included=True)
+        assert request("explore_state")["leaves"]["study"]["included"]
+        for folder in ("one","two"):
+            (workspace/"outputs/study"/folder).mkdir(exist_ok=True)
+            (workspace/"outputs/study"/folder/"plot.png").write_bytes(b"test")
+        request("explore_leaf_save",experiment="study",evidence=["one/plot.png","two/plot.png"])
+        request("delete_subexperiment",fail=True,experiment="study",target="one/nested")
+        request("delete_subexperiment",fail=True,experiment="study",target="..")
+        assert (workspace/"experiments/study/one").is_dir()
+        request("delete_subexperiment",experiment="study",target="one")
+        assert request("explore_state")["leaves"]["study"]["evidence"]==["outputs/study/two/plot.png"]
+        assert not (workspace/"experiments/study/one").exists()
+        assert not (workspace/"outputs/study/raw/one").exists()
+        assert (workspace/"experiments/other/one").is_dir()
+        assert (workspace/"experiments/study/two").is_dir()
+        pending=request("experiment_prepare",experiment="other",action="delete")
+        request("experiment_confirm",fail=True,experiment="other",action="delete",ticket=pending["ticket"],confirm="study")
+        request("experiment_confirm",fail=True,experiment="other",action="delete",ticket=pending["ticket"],confirm="other")
+        assert (workspace/"experiments/other/one").exists()
+        for action in ["archive","restore"]:
+            token=request("experiment_prepare",experiment="other",action=action)["ticket"]
+            request("experiment_confirm",experiment="other",action=action,ticket=token,confirm="other")
+        assert (workspace/"experiments/other/one").exists()
+        for name,target in [("other","renamed"),("renamed","other")]:
+            scope=dict(experiment=name,action="rename",target=target)
+            ticket=request("experiment_prepare",**scope)["ticket"]
+            request("experiment_confirm",ticket=ticket,confirm=name,**scope)
+            assert not (workspace/"experiments"/name).exists()
+            assert (workspace/"experiments"/target/"one").is_dir()
+        print("PASS independent inclusion, stale edits, scoped subexperiment removal, archive and restore")
+        import shutil
+        bundle=root/"cli"
+        bundle.mkdir()
+        for rel in ["assets","ui","plugin.json"]:
+            src=plugin/rel
+            if src.is_dir():shutil.copytree(src,bundle/rel)
+            else:shutil.copy2(src,bundle/rel)
+        exe=bundle/"kuromimi-mcp"
+        shutil.copy2(binary,exe)
+        payload=bytes(range(256))*4101
+        (workspace/"samples.bin").write_bytes(payload)
+        assert subprocess.check_output([exe,"--cli","--server","alias","--workspace",workspace,"read","samples.bin","--raw"],env=env,timeout=15)==payload
+        assert len(list((root/".cache/kuromimi").glob("agent-*")))==1
+        def host(name,fail=False,**kwargs):
+            send(27,"tools/call",dict(name=name,arguments=dict(**area,**kwargs)))
+            reply=json.loads(proc.stdout.readline())["result"]
+            assert bool(reply.get("isError"))==fail,(name,str(reply)[:260])
+            return reply.get("structuredContent")
+        scope=dict(experiment="study",note="new")
+        receipt=host("chat_prepare",action="add",environment="system",**scope)
+        opened=host("chat_confirm",**scope,ticket=receipt["ticket"],confirm=receipt["title"])
+        assert opened["opened"]
+        binding=opened["binding"]
+        deliveries=root/"deliveries"
+        assert "测试目的" in deliveries.read_text() and "结果" in deliveries.read_text()
+        host("chat_open",binding=binding,**scope)
+        assert len(deliveries.read_text().splitlines())==1
+        request("explore_leaf_save",experiment="study",hypothesis="修正目标")
+        host("chat_open",binding=binding,**scope)
+        assert len(deliveries.read_text().splitlines())==2 and "修正目标" in deliveries.read_text()
+        request("explore_leaf_save",experiment="study",hypothesis="测试目的")
+        cwd=(root/"cwd").read_text()
+        (root/"cwd").write_text(str(root))
+        host("chat_open",fail=True,binding=binding,**scope)
+        (root/"cwd").write_text(cwd)
+        with sqlite3.connect(home/"conversations/chats.sqlite3") as db:
+            db.execute("UPDATE conversation SET version='note:peer' WHERE id=?",[binding])
+        db.close()
+        assert not host("chat_list")["reconcile"]
+        host("chat_open",binding=binding,experiment="study",note="peer")
+        print("PASS Codex RPC double, null and rebuilt project IDs, context refresh and offline rename")
+        import layout,mainline
+        layout.verify(request,workspace,fake,launcher)
+        def bound(thread,name,arguments,fail):
+            send(25,"tools/call",dict(name=name,arguments=arguments,_meta=dict(threadId=thread)))
+            reply=json.loads(proc.stdout.readline())["result"]
+            assert bool(reply.get("isError"))==fail,(name,str(reply)[:260])
+            return reply.get("structuredContent")
+        mainline.verify(request,home,area,bound,workspace)
+    finally:
+        proc.stdin.close()
+        proc.wait(10)
