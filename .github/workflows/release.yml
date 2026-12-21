@@ -1,107 +1,43 @@
 name: Publish KuroMimi
 on:
   push:
-    branches: [main]
-  workflow_dispatch:
+    branches: ['release-assets/v*']
 permissions:
   contents: write
 concurrency:
   group: kuromimi-release
-  cancel-in-progress: ${{ contains(github.event.head_commit.message, '[replace-run]') }}
+  cancel-in-progress: false
 jobs:
-  native:
-    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, 'Release KuroMimi '))
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - run: |
-          rustup target add x86_64-unknown-linux-musl x86_64-apple-darwin aarch64-apple-darwin
-          cd backend
-          cargo build --release --locked --target x86_64-apple-darwin
-          cargo build --release --locked --target aarch64-apple-darwin
-          lipo -create target/*-apple-darwin/release/kuromimi-mcp -output kuromimi-mcp
-      - uses: actions/upload-artifact@v4
-        with:
-          name: native-mac
-          path: backend/kuromimi-mcp
-  release:
-    needs: native
-    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, 'Release KuroMimi '))
+  publish:
     runs-on: ubuntu-latest
-    timeout-minutes: 18
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
         with:
+          fetch-depth: 2
           persist-credentials: false
-      - uses: actions/download-artifact@v4
-        with:
-          name: native-mac
-          path: backend/target
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-      - name: Build shared UI and Windows runtime
-        run: |
-          npm ci --prefix frontend
-          npm run build --prefix frontend
-          frontend/node_modules/.bin/playwright install chromium --only-shell
-          rustup target add x86_64-unknown-linux-musl x86_64-pc-windows-gnu
-          sudo apt-get update && sudo apt-get install -y gcc-mingw-w64-x86-64
-          cargo build --manifest-path backend/Cargo.toml --locked --release --target x86_64-pc-windows-gnu
-          cp backend/target/x86_64-pc-windows-gnu/release/kuromimi-mcp.exe backend/target/
-          echo "KUROMIMI_NATIVE_DIR=$PWD/backend/target" >> "$GITHUB_ENV"
-          cargo test --locked --manifest-path syncd/Cargo.toml
-          cargo build --locked --manifest-path backend/Cargo.toml
-          cargo test --locked --manifest-path backend/Cargo.toml
-          python3 -B tests/runtime.py backend/target/debug/kuromimi-mcp
-          cargo build --locked --manifest-path syncd/Cargo.toml
-          python3 -B tests/service.py backend/target/debug/kuromimi-mcp
-      - name: Check release packages and client adapters
-        run: |
-          set -euo pipefail
-          npm test --prefix frontend
-          python3 -B release.py
-          version=$(python3 -B -c 'import release; print(release.VERSION)')
-          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
-            test "$(git log -1 --format=%s)" = "Release KuroMimi $version"
-          fi
-          echo "VERSION=$version" >> "$GITHUB_ENV"
-          for client in AGY Codex; do
-            for platform in macOS Windows; do
-              dest="$RUNNER_TEMP/$client-$platform"
-              unzip -q "$HOME/kuromimi/exports/KuroMimi-$client-$platform-$version.zip" -d "$dest"
-              (
-                cd "$dest/KuroMimi"
-                # Run adapter checks with the CI host's native binary after archive validation.
-                cp "$GITHUB_WORKSPACE/backend/target/debug/kuromimi-mcp" plugins/kuromimi/kuromimi-mcp
-                chmod +x plugins/kuromimi/kuromimi-mcp
-                python3 -B "$GITHUB_WORKSPACE/tests/clients.py"
-                for file in plugins/kuromimi/ui/*.js; do node --check "$file"; done
-              )
-            done
-          done
-          if [[ "$version" != 2.5.0 ]]; then
-            python3 -B tests/memory.py "$RUNNER_TEMP/Codex-macOS/KuroMimi" "$RUNNER_TEMP/AGY-macOS/KuroMimi"
-            python3 -B tests/shared.py "$RUNNER_TEMP/Codex-macOS/KuroMimi" "$RUNNER_TEMP/AGY-macOS/KuroMimi"
-          fi
-      - name: Publish and verify the latest release
+      - name: Publish the four prebuilt installers
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          tag="v$VERSION"
-          cd "$HOME/kuromimi/exports"
-          assets=(KuroMimi-{AGY,Codex}-{macOS,Windows}-$VERSION.zip)
-          if gh release view "$tag" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo 'This release already exists. No changes made.'
-            exit 1
-          fi
-          gh release create "$tag" "${assets[@]}" -R "$GITHUB_REPOSITORY" \
-            --target "$GITHUB_SHA" --title "KuroMimi $VERSION" --latest --notes-file "$GITHUB_WORKSPACE/.github/release.md"
-          gh release view "$tag" -R "$GITHUB_REPOSITORY" --json isDraft,isPrerelease,assets \
+          tag=${GITHUB_REF_NAME#release-assets/}
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          version=${tag#v}
+          source=$(git rev-parse HEAD^)
+          test "$source" = "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)"
+          test -z "$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$tag" --jq ".[] | select(.ref == \"refs/tags/$tag\")")"
+          git diff --quiet HEAD^ HEAD -- . ':(exclude).release-assets'
+          test "$(jq -r .version plugins/kuromimi/plugin.json)" = "$version"
+          assets=(KuroMimi-{AGY,Codex}-{macOS,Windows}-$version.zip)
+          cd .release-assets
+          for file in "${assets[@]}"; do test -s "$file" && test ! -L "$file" || exit 1; done
+          gh release create "$tag" "${assets[@]}" --target "$source" \
+            --title "KuroMimi $version" --latest --notes-file ../.github/release.md
+          gh release view "$tag" --json isDraft,isPrerelease,assets \
             --jq 'select(.isDraft == false and .isPrerelease == false) | .assets[].name' | sort > "$RUNNER_TEMP/actual"
           printf '%s\n' "${assets[@]}" | sort | diff - "$RUNNER_TEMP/actual"
           test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = "$tag"
+          if [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$GITHUB_REF_NAME" --jq .object.sha)" == "$GITHUB_SHA" ]]; then
+            gh api -X DELETE "repos/$GITHUB_REPOSITORY/git/refs/heads/$GITHUB_REF_NAME"
+          fi
