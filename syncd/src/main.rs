@@ -348,6 +348,7 @@ fn cert(ip: std::net::IpAddr) -> std::result::Result<(), Box<dyn std::error::Err
     ca.key_usages = vec![KeyUsagePurpose::KeyCertSign];
     let mut leaf = CertificateParams::new(vec![ip.to_string()])?;
     leaf.not_before = ca.not_before;
+    leaf.use_authority_key_identifier_extension = true;
     leaf.not_after = ca.not_after;
     leaf.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
     let signer = KeyPair::generate()?;

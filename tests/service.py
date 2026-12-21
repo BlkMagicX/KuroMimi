@@ -19,6 +19,7 @@ class Probe:
     base="/v1/scope/"
     def __init__(self,root,port,key,device):
         self.context=ssl.create_default_context(cafile=str(root/"ca.pem"))
+        self.context.verify_flags |= ssl.VERIFY_X509_STRICT
         self.port,self.key,self.device=port,key,device
         self.token=None
 
