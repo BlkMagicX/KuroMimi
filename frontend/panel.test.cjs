@@ -23,7 +23,7 @@ function panel(sidecar = false) {
     }
     const input = JSON.stringify({
       jsonrpc: '2.0', id: 1, method: 'resources/read',
-      params: { uri: 'ui://kuromimi/workspace-' + require('./package.json').version + '.html' },
+      params: { uri: 'ui://kuromimi/workspace-' + require('../plugins/kuromimi/plugin.json').version + '.html' },
     }) + '\n';
     const response = execFileSync(exe, ['--plugin-dir', join(__dirname, '../plugins/kuromimi')], {
       input, env: { ...process.env, KUROMIMI_HOME: root },
@@ -86,6 +86,14 @@ function panel(sidecar = false) {
       const tool = (params) => {
         const { name, arguments: args } = params;
         calls.push(name);
+        if (name === 'panel_session' && window.testLease) {
+          const {action, panelSession: id} = args;
+          const key = sidecar ? 'agy' : 'codex';
+          if (action === 'claim') localStorage.setItem(key, id);
+          if (action === 'release' && localStorage.getItem(key) === id) localStorage.removeItem(key);
+          calls.push('lease:' + action);
+          return {structuredContent: {active: localStorage.getItem(key) === id}};
+        }
         const result =
           {
             layout_prepare: { issues: [], history: {} },
@@ -213,6 +221,43 @@ function panel(sidecar = false) {
     await inline();
     assert.deepEqual(await previewCounts(), [4, 4, 4]);
     console.log('PASS AGY Sync single preview: global sidebar, conversation, delayed response and rejection');
+    // Separate instances of the same host must yield even across module entrypoints.
+    const context = await b.newContext();
+    const markup = [panel(), panel(true)];
+    await context.route('https://panel.test/**', route => {
+      const [, client, module] = new URL(route.request().url()).pathname.split('/');
+      const sidecar = client === 'agy';
+      const script = '<script>window.testLease=true;window.openai={requestClose:()=>calls.push("close")};(' +
+        host + ')(' + sidecar + ')</script>';
+      const html = markup[Number(sidecar)].replace(/data-module="\w+"/, 'data-module="' + module + '"');
+      return route.fulfill({contentType:'text/html',body:sidecar ?
+        html.replace('<script src="/preload.js"></script>', script) : script + html});
+    });
+    async function openPanel(path) {
+      const pane = await context.newPage();
+      pane.on('pageerror', e => errors.push(e.message));
+      pane.setDefaultTimeout(6500);
+      await pane.goto('https://panel.test/' + path);
+      await pane.waitForFunction(() => calls.includes('panel_start'));
+      return pane;
+    }
+    const firstPanel = await openPanel('codex/Explore');
+    const otherHost = await openPanel('agy/Explore');
+    const nextPanel = await openPanel('codex/Sync');
+    await firstPanel.waitForFunction(() => calls.includes('close'));
+    assert(await otherHost.locator('main').isVisible());
+    const lastPanel = await openPanel('agy/Monitor');
+    for (const [old, current] of [[firstPanel,nextPanel],[otherHost,lastPanel]]) {
+      await old.locator('main').waitFor({state:'hidden'});
+      assert(await current.locator('main').isVisible());
+      assert(!await old.getByText('在这里接管').count());
+      await old.evaluate(() => window.dispatchEvent(new Event('focus')));
+      await old.locator('main').waitFor({state:'visible'});
+      await current.locator('main').waitFor({state:'hidden'});
+      assert.equal(await old.evaluate(() => calls.filter(c => c === 'panel_start').length), 1);
+    }
+    await context.close();
+    console.log('PASS automatic panel handoff, focus return, cross-module and client isolation');
     assert.deepEqual(errors, []);
     console.log('PASS panel startup, navigation, preview, refresh, zoom and drafts');
   } finally {

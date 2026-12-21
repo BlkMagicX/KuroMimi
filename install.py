@@ -222,6 +222,14 @@ def main():
     else:
         for rel in files():
             copy(HERE / rel, source / rel)
+        if not AGY:
+            # Codex may launch stdio commands literally. Resolve only the installed copy.
+            plugin = source / "plugins/kuromimi"
+            config = plugin / "mcp.json"
+            data = json.loads(config.read_bytes())
+            binary = "kuromimi-mcp.exe" if os.name == "nt" else "kuromimi-mcp"
+            data["mcpServers"]["kuromimi"]["command"] = str(plugin / binary)
+            config.write_text(json.dumps(data, indent=2), encoding="utf-8")
         for item in ("AGENTS.md", "kuromimi", "kuromimi.ps1"):
             dst = root / item
             if AGY:

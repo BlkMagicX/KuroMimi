@@ -19,6 +19,15 @@ HOST = {Path("AGENTS.md"), *(PLUGIN/n for n in (
     "skills/kuromimi/references/commands.md","skills/kuromimi/references/install.md"))}
 
 
+def check_version():
+    parts = VERSION.split(".")
+    if len(parts) != 4 or any(not (p.isascii() and p.isdecimal() and len(p) <= 7 and str(int(p)) == p) for p in parts):
+        raise SystemExit("Use A.B.C.D for launch, major update, small feature and patch.")
+    for manifest in (HERE/PLUGIN/".codex-plugin/plugin.json", OVERLAY/PLUGIN/"plugin.json"):
+        if json.loads(manifest.read_bytes())["version"] != VERSION:
+            raise SystemExit(f"Version mismatch in {manifest}")
+
+
 def compose(stage, agy):
     selected = set(files(agy))
     extras = selected - set(files(False))
@@ -141,6 +150,7 @@ if __name__ == "__main__":
     mode.add_argument("--publish", action="store_true", help="Upload four existing ZIPs with gh after pushing main. Never builds.")
     mode.add_argument("--build", action="store_true", help="Explicitly rebuild and replace local packages.")
     args = parser.parse_args()
+    check_version()
     if args.publish:
         publish()
     elif args.build or not any(p.exists() for p in installers()):

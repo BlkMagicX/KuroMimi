@@ -3,6 +3,7 @@ from pathlib import Path
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -29,9 +30,17 @@ with tempfile.TemporaryDirectory() as temp:
     def run(*args,data=None):
         return subprocess.check_output([executable,*args],input=json.dumps(data).encode() if data else b'',env=env,timeout=15)
     assert 'list_servers' in json.loads(run('--cli','tool','list'))
-    # Exercise the packaged working directory and launcher with the native test binary.
-    cwd = config.get('cwd', '.').replace('${PLUGIN_ROOT}', str(plugin))
-    command = config['command'].replace('${PLUGIN_ROOT}', str(plugin)).removesuffix('.exe')
+    if agy:
+        cwd = config['cwd'].replace('${PLUGIN_ROOT}', str(plugin))
+        command = config['command'].removesuffix('.exe')
+    else:
+        # Codex may start stdio literally. Never perform host substitution in the test.
+        env_install=dict(os.environ,HOME=str(home),USERPROFILE=str(home),CODEX_HOME=str(home/'.codex'))
+        subprocess.run([sys.executable,'-B','install.py','--runtime-only'],env=env_install,check=True)
+        installed=home/'kuromimi/clients/codex/plugins/kuromimi'
+        command=json.loads((installed/'mcp.json').read_bytes())['mcpServers']['kuromimi']['command']
+        assert Path(command)==installed/executable.name
+        cwd=home
     with subprocess.Popen([command],cwd=cwd,env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True) as proc:
         def rpc(method,**params):
             print(json.dumps(dict(jsonrpc='2.0',id=1,method=method,params=params)),file=proc.stdin,flush=True)
@@ -52,10 +61,13 @@ with tempfile.TemporaryDirectory() as temp:
         import panels
         panels.verify(call)
         cache=home/'cache'/('release-antigravity.json' if agy else 'release-codex.json')
-        cache.write_text(json.dumps(dict(checked=int(time.time()),draft=False,prerelease=False,tag_name='v99.1.0',assets=[])))
-        check=call('update_check')['structuredContent']
-        assert check['newer'] and not check['ready']
-        assert call('update_confirm',ticket='invalid',confirm='99.1.0')['isError']
+        current=json.loads((plugin/'plugin.json').read_text())['version']
+        for version,newer in [('2.7.2',False),(current,False),('99.1.0.0',True)]:
+            cache.write_text(json.dumps(dict(checked=int(time.time()),draft=False,prerelease=False,tag_name='v'+version,assets=[])))
+            check=call('update_check')['structuredContent']
+            assert check['current']==current and check['version']==version
+            assert check['newer']==newer and not check['ready']
+        assert call('update_confirm',ticket='invalid',confirm='99.1.0.0')['isError']
         if agy:
             assert call('chat_bind',binding='a'*32,conversationId='unknown')['isError']
             payload=dict(hookEventName='PreToolUse',toolCall=dict(name='write_file',args=dict(path='.explore/index.json')))

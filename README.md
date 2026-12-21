@@ -4,7 +4,7 @@
 
 KuroMimi is a remote research plugin for **Codex** and **Antigravity**. It helps you follow one question from the first hypothesis to the argument of a paper.
 
-[Download 2.7.2](https://github.com/BlkMagicX/KuroMimi/releases/tag/v2.7.2) · [Get started](#get-started)
+[Download 0.2.7.3](https://github.com/BlkMagicX/KuroMimi/releases/tag/v0.2.7.3) · [Get started](#get-started)
 
 ## One question, many experiments
 
@@ -30,5 +30,9 @@ That is how KuroMimi applies Occam’s razor to research. By the time you write 
 1. Download the [latest release](https://github.com/BlkMagicX/KuroMimi/releases/latest) for your agent and platform. Extract the ZIP, run `Install-macOS.command` or `Install-Windows.cmd`, then reopen the desktop app.
 2. In **Settings**, register a workspace on a Linux or WSL host over SSH, or join a collaborator’s workspace by invitation.
 3. Set your goal in **Explore**. Follow remote runs in **Monitor** and inspect the evidence in **Sync**. Code, raw data, and compute stay on the server.
+
+## Versioning
+
+KuroMimi uses `A.B.C.D`. **A** marks a major public launch and stays at 0 before launch. **B** marks a major feature or a substantial rewrite. **C** marks a smaller feature. **D** marks fixes and minor adjustments. Earlier three-part releases are read with a leading zero.
 
 [MIT license](LICENSE) · [Brand rights and third-party notices](NOTICE.md)

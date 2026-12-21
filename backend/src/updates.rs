@@ -15,21 +15,35 @@ use std::{
 };
 const BASE: &str = "https://github.com/BlkMagicX/KuroMimi/releases/download";
 const LIMIT: u64 = 64 << 20;
-fn number(v: &str) -> Result<[u32; 3]> {
-    let mut parts = [0; 3];
-    let mut split = v.split('.');
-    for n in &mut parts {
-        let s = split.next().ok_or("版本格式无效。")?;
+fn number(v: &str) -> Result<[u32; 4]> {
+    // Legacy B.C.D releases precede the first public launch (A = 0).
+    let mut parts = [0; 4];
+    let start = match v.split('.').count() {
+        3 => 1,
+        4 => 0,
+        _ => return Err("版本格式无效。".into()),
+    };
+    for (n, s) in parts[start..].iter_mut().zip(v.split('.')) {
         *n = s.parse()?;
         if s.len() > 7 || s != n.to_string() {
             return Err("版本格式无效。".into());
         }
     }
-    if split.next().is_some() {
-        return Err("版本格式无效。".into());
-    }
     Ok(parts)
 }
+
+#[test]
+fn release_order() {
+    let n = |v| number(v).unwrap();
+    assert_eq!(n("2.7.2"), n("0.2.7.2"));
+    for pair in ["2.7.2", "0.2.7.3", "0.2.7.10", "0.2.8.0", "0.3.0.0", "1.0.0.0"].windows(2) {
+        assert!(n(pair[0]) < n(pair[1]));
+    }
+    for bad in ["2.7", "0.2.7.", "0.02.7.3", "0.2.7.3.4", "0.2.7.-1", "0.2.7+3"] {
+        assert!(number(bad).is_err());
+    }
+}
+
 fn fetch(url: &str, max: u64) -> Result<Vec<u8>> {
     let agent = ureq::AgentBuilder::new()
         .redirects(0)
@@ -121,7 +135,7 @@ fn install(h: &Host, v: &str, digest: &str) -> Result<()> {
     let stage = tmp.path().join("KuroMimi");
     let plug = stage.join("plugins/kuromimi");
     let manifest = read(&plug.join("plugin.json"))?;
-    let config = read(&plug.join(if h.agy { "mcp_config.json" } else { "mcp.json" }))?;
+    let mut config = read(&plug.join(if h.agy { "mcp_config.json" } else { "mcp.json" }))?;
     let bin = if cfg!(windows) {
         "kuromimi-mcp.exe"
     } else {
@@ -139,6 +153,11 @@ fn install(h: &Host, v: &str, digest: &str) -> Result<()> {
         || !launcher
     {
         return Err("更新包不适用于当前客户端。".into());
+    }
+    if !h.agy {
+        // Point at the final runtime, never at the temporary extraction folder.
+        config["mcpServers"]["kuromimi"]["command"] = json!(plugin.join(bin));
+        fs::write(plug.join("mcp.json"), serde_json::to_vec_pretty(&config)?)?;
     }
     let host = if h.agy { "agy" } else { "codex" };
     let file = h.root.join(format!("private/{host}-path.txt"));

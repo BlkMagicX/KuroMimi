@@ -27,10 +27,8 @@ impl Host {
         }
         let client = if shared {
             "pending-applications".to_owned()
-        } else if module == "Explore" {
-            self.client.into()
         } else {
-            format!("{}-{module}", self.client)
+            self.client.to_owned()
         };
         let mut db = database(&self.root.join("cache/panels.sqlite3"))?;
         db.execute_batch(
@@ -63,8 +61,20 @@ impl Host {
                 false
             }
             "renew" if !mine => false,
-            "claim" if fresh && !mine => false,
+            "claim" if shared && fresh && !mine => false,
             "claim" | "renew" | "take" => {
+                if !shared && op != "renew" {
+                    // Retire previous per-module owners, including their pending inbox lease.
+                    tx.execute(
+                        "DELETE FROM panels WHERE client='pending-applications' AND owner IN
+                         (SELECT owner FROM panels WHERE client IN (?1, ?1 || '-Monitor', ?1 || '-Sync'))",
+                        [&client],
+                    )?;
+                    tx.execute(
+                        "DELETE FROM panels WHERE client IN (?1 || '-Monitor', ?1 || '-Sync')",
+                        [&client],
+                    )?;
+                }
                 tx.execute(
                     "INSERT OR REPLACE INTO panels VALUES(?,?,?)",
                     params![client, token, now],

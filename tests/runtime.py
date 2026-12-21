@@ -253,7 +253,7 @@ for raw in sys.stdin:
         import shutil
         bundle=root/"cli"
         bundle.mkdir()
-        for rel in ["assets","ui","plugin.json"]:
+        for rel in ["assets","ui","plugin.json","skills"]:
             src=plugin/rel
             if src.is_dir():shutil.copytree(src,bundle/rel)
             else:shutil.copy2(src,bundle/rel)
@@ -291,6 +291,42 @@ for raw in sys.stdin:
         assert not host("chat_list")["reconcile"]
         host("chat_open",binding=binding,experiment="study",note="peer")
         print("PASS Codex RPC double, null and rebuilt project IDs, context refresh and offline rename")
+        # An imported read-only label is not an interpreter. Exercise both AGY opens
+        # against a private host double, including reuse of the native thread ID.
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+        from threading import Thread
+        methods=[]
+        class Conversation(BaseHTTPRequestHandler):
+            def log_message(self,*args): pass
+            def do_POST(self):
+                body=json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                methods.append(self.path.rsplit("/",1)[-1])
+                if methods[-1]=="GetConversation": assert body["conversationId"]=="native"
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b'{"conversation":{"id":"native"}}')
+        (bundle/"mcp_config.json").write_text("{}")
+        with HTTPServer(("127.0.0.1",0),Conversation) as api:
+            Thread(target=api.serve_forever,daemon=True).start()
+            mock=dict(env,ANTIGRAVITY_LS_ADDRESS="127.0.0.1:"+str(api.server_port),ANTIGRAVITY_CSRF_TOKEN="fixture")
+            with subprocess.Popen([exe],env=mock,text=True,stdin=subprocess.PIPE,stdout=subprocess.PIPE) as agy:
+                def chat(name,fail=False,**args):
+                    print(json.dumps(dict(id=1,method="tools/call",params=dict(name=name,arguments={**area,**args}))),file=agy.stdin,flush=True)
+                    reply=json.loads(agy.stdout.readline())["result"]
+                    assert bool(reply.get("isError"))==fail,(name,str(reply)[:250])
+                    return reply.get("structuredContent")
+                for exp in ("study","@mainline-1"):
+                    args=dict(experiment=exp,note="theory-check")
+                    t=chat("chat_prepare",**args,action="add",environment="只读")
+                    opened=chat("chat_confirm",**args,ticket=t["ticket"],confirm=t["title"],fail=exp=="study")
+                assert opened["conversationId"]=="native"
+                assert chat("chat_open",**args,binding=opened["binding"])["conversationId"]=="native"
+                access.write_text(json.dumps(acl))
+                chat("chat_open",**args,binding=opened["binding"],fail=True)
+                access.write_text(json.dumps(dict(acl,admin=public)))
+                assert methods==["CreateConversation","GetConversation"]
+            api.shutdown()
+        print("PASS AGY theory open and reopen, rejected experiment environment and revoked workspace access")
         import layout,mainline
         layout.verify(request,workspace,fake,launcher)
         def bound(thread,name,arguments,fail):

@@ -95,7 +95,7 @@ def native(binary, root, port):
         try:
             token="a"*32
             assert call("panel_session",panelSession=token,action="claim")["active"]
-            assert not call("panel_session",panelSession="b"*32,action="claim")["active"]
+            assert call("panel_session",panelSession="b"*32,action="claim")["active"]
             assert call("panel_session",panelSession=token,action="release")["active"] is False
             assert "items" in call("activity_panel",**area)
             assert call("list_workspaces",server="test")["workspaces"]=={"scope":"/isolated"}

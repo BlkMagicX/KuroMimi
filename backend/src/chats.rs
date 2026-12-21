@@ -333,8 +333,12 @@ impl remote::Connection {
                 return Err("工作区注册已变化。".into());
             }
             registration = field(&live, "id")?.into();
-            if live["role"] == "pending" || live["environments"].get(&env).is_none() {
-                return Err("请检查权限和实验环境。".into());
+            if !matches!(live["role"].as_str(), Some("full" | "experiment" | "read")) {
+                return Err("尚未获得工作区访问权限。".into());
+            }
+            // Theory bindings can carry a localized read-only label, never an interpreter.
+            if theory.is_none() && live["environments"].get(&env).is_none() {
+                return Err("实验环境不可用，请在设置中检查环境。".into());
             }
             restricted |= live["role"] == "read";
             let k = edition.unwrap_or(live["mainlineVersion"].as_u64().ok_or("Missing edition")?);

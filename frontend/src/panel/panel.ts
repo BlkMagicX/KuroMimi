@@ -285,7 +285,7 @@ async function guard(fn) {
   try {
     await fn();
   } catch (e) {
-    info(e.message, true);
+    if (!panelOwner.paused()) info(e.message, true);
   } finally {
     locked = false;
     document.querySelector('main').removeAttribute('aria-busy');
@@ -1501,78 +1501,79 @@ function settings() {
 // The webviews can be sandboxed in unrelated origins. Arbitrate in the local
 // host instead of depending on localStorage or a shared browser process.
 const panelOwner = (() => {
-  const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), (n) => n.toString(16).padStart(2, '0')).join(
-    '',
-  );
-  let mode = 'new',
-    seed,
-    timer,
-    epoch = 0,
-    started = false;
-  const modal = node('dialog', null, 'chat-dialog');
-  const message = node('p', '另一个窗口正在使用 KuroMimi。');
-  const take = node('button', '在这里接管', 'accent');
-  modal.setAttribute('aria-label', '面板已暂停');
-  modal.oncancel = (e) => e.preventDefault();
-  modal.append(message, row(take));
-  document.querySelector('main').append(modal);
+  const main = document.querySelector('main');
+  let id: string, mode = 'new', seed, timer, epoch = 0, started = false;
+  // Same-origin frames can wake each other immediately. The local lease is
+  // authoritative even for isolated webviews or suspended background tabs.
+  let channel: BroadcastChannel;
+  try {
+    channel = new BroadcastChannel('kuromimi-panel-' + clientName);
+    channel.onmessage = () => {
+      if (mode === 'active') void heartbeat('renew');
+    };
+  } catch {}
   async function raw(name, args) {
     const params = { ...args, panelSession: id, panelModule };
     return agy ? AgyHost.callTool(name, params) : rpc('tools/call', { name, arguments: params });
   }
-  function pause(failure = false) {
-    if (mode === 'closed' || mode === 'paused') return;
-    clearRequests();
-    mode = 'paused';
+  function suspend(next: 'retired' | 'hidden' | 'closed') {
+    if (mode === 'closed' || mode === next) return;
+    const release = mode === 'active' || mode === 'claiming';
+    mode = next;
     epoch++;
     clearTimeout(timer);
+    clearRequests();
     liveMonitor?.pause();
     views.status.mimi.reset(false);
     closeMenu();
     pageEpoch++;
-    message.textContent = failure ? '无法确认面板状态。' : '另一个窗口正在使用 KuroMimi。';
-    take.textContent = failure ? '重试' : '在这里接管';
-    take.disabled = false;
-    if (!modal.open) modal.showModal();
+    if (release && next !== 'retired') raw('panel_session', { action: 'release' }).catch(() => {});
+    if (next === 'retired') {
+      // Only dismiss this plugin surface. Never close a host window or conversation.
+      main.inert = true;
+      // Preserve the host's measured frame size so it can restore a retained tab.
+      main.style.visibility = 'hidden';
+      try {
+        if (!agy) Promise.resolve(globalThis.openai?.requestClose?.()).catch(() => {});
+      } catch {}
+    }
   }
   function stop() {
-    if (mode === 'closed') return;
-    const release = mode === 'active' || mode === 'claiming';
-    clearRequests();
-    mode = 'closed';
-    epoch++;
-    clearTimeout(timer);
+    suspend('closed');
     leaveMonitor();
-    views.status.mimi.reset(false);
-    if (release) raw('panel_session', { action: 'release' }).catch(() => {});
   }
   const frameHidden = () =>
-    document.hidden || (agy && AgyHost.isSidecar && (window.innerWidth === 0 || window.innerHeight === 0));
-  async function heartbeat(action) {
+    document.hidden || !window.innerWidth || !window.innerHeight;
+  async function heartbeat(action: 'claim' | 'renew') {
     if (mode === 'closed' || frameHidden()) return;
     const rev = ++epoch;
     clearTimeout(timer);
-    if (action !== 'renew') mode = 'claiming';
+    if (action === 'claim' && mode !== 'active') {
+      mode = 'claiming';
+      id = Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('');
+    }
     let result;
     try {
       const res = await raw('panel_session', { action });
       result = res.structuredContent || JSON.parse(res.content[0].text);
       if (res.isError) throw Error();
     } catch {
-      if (rev === epoch) pause(true);
+      if (rev === epoch) timer = setTimeout(() => heartbeat(action), 1500);
       return;
     }
     if (rev !== epoch) return;
     if (!result.active) {
-      pause();
+      suspend('retired');
       return;
     }
     const opening = mode !== 'active';
     mode = 'active';
-    if (modal.open) modal.close();
+    main.style.visibility = '';
+    main.inert = false;
     timer = setTimeout(() => heartbeat('renew'), 4000);
+    if (action === 'claim') channel?.postMessage('claimed');
     if (opening) {
-      if (!started || (!state.workspace && !Object.keys(profiles).length)) {
+      if (!started || (!state.workspace && !switcher.open)) {
         started = true;
         await guard(async () => {
           const data = seed || (await call('list_servers', {}, false));
@@ -1588,32 +1589,28 @@ const panelOwner = (() => {
       void views.activity.participation.refresh();
     if (mode === 'active') void views.invites.teamInvites.tick(result.inbox || {});
   }
-  take.onclick = () => {
-    take.disabled = true;
-    heartbeat('take');
-  };
-  function start(data?, claimAction = 'claim') {
+  function start(data?) {
     if (mode !== 'new') return;
     seed = data;
-    if (frameHidden()) {
-      mode = 'hidden';
-      return;
-    }
-    heartbeat(claimAction);
+    mode = 'hidden';
+    onVisibility();
   }
   function onVisibility() {
-    if (mode === 'paused' || mode === 'closed' || mode === 'new') return;
-    if (frameHidden()) {
-      if (mode === 'active' || mode === 'claiming') {
-        clearTimeout(timer);
-        epoch++;
-        mode = 'hidden';
-        raw('panel_session', { action: 'release' }).catch(() => {});
-      }
-    } else if (mode === 'hidden') heartbeat('claim');
+    if (mode === 'closed' || mode === 'new') return;
+    if (frameHidden()) suspend('hidden');
+    else if (mode === 'hidden') void heartbeat('claim');
+  }
+  function onReturn() {
+    if (!frameHidden() && mode === 'retired') void heartbeat('claim');
   }
   document.addEventListener('visibilitychange', onVisibility);
-  if (agy) window.addEventListener('resize', onVisibility);
+  window.addEventListener('resize', onVisibility);
+  window.addEventListener('focus', () => {
+    // Focus can return before an isolated webview has received its next renewal.
+    if (mode === 'active') void heartbeat('claim');
+    else onReturn();
+  });
+  document.addEventListener('pointerdown', onReturn, true);
   window.addEventListener('pagehide', stop);
   window.addEventListener('pageshow', (e) => {
     if (e.persisted && mode === 'closed') {
@@ -1623,12 +1620,14 @@ const panelOwner = (() => {
   });
   async function request(name, args) {
     if (mode !== 'active') throw Error('此面板已暂停。');
+    const owner = id;
     const result = await requestOnce(state, name, args, () => raw(name, args));
-    if (result.structuredContent?.inactive) pause();
+    if (owner !== id) throw Error('面板已切换。');
+    if (result.structuredContent?.inactive) suspend('retired');
     if (mode !== 'active') throw Error('此面板已暂停。');
     return result;
   }
-  return { start, stop, request, paused: () => mode === 'paused' || mode === 'closed' };
+  return { start, stop, request, paused: () => mode !== 'active' };
 })();
 
 export function mountPanel(modules: Views) {
@@ -1681,6 +1680,8 @@ export function mountPanel(modules: Views) {
     })
       .then((result) => {
         notify('ui/notifications/initialized');
+        // Some entrypoints deliver no tool result. A later replay cannot take ownership twice.
+        setTimeout(() => panelOwner.start(), 800);
         applyAppearance(result?.hostContext);
         new ResizeObserver(() =>
           notify('ui/notifications/size-changed', { height: document.querySelector('main').offsetHeight }),

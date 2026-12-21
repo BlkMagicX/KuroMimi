@@ -81,8 +81,8 @@ def package(target, windows):
                 binary = "kuromimi-mcp.exe" if windows else "kuromimi-mcp"
                 if not (p.parent / binary).is_file():
                     raise FileNotFoundError(binary)
-                # AGY expands PLUGIN_ROOT in cwd only. Preserve each host's launcher.
-                server["command"] = server["command"].removesuffix(".exe") + (".exe" if windows else "")
+                # Never export the resolved path of a locally installed Codex client.
+                server["command"] = ("./" if AGY else "${PLUGIN_ROOT}/") + binary
                 content = json.dumps(data, indent=2)
             if windows and p.name=="hooks.json":
                 content = content.decode().replace("kuromimi-mcp", "kuromimi-mcp.exe").replace("kuromimi-mcp.exe.exe","kuromimi-mcp.exe")
