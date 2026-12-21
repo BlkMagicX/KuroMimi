@@ -224,17 +224,8 @@ function notify(method, params = {}) {
 }
 export async function openHostFile(file: { path: string; uri?: string }) {
   if (!file.path) throw Error('未找到预览文件。');
-  if (agy) {
-    let timer;
-    try {
-      return await Promise.race([
-        AgyHost.openFileView(file.uri || file.path),
-        new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(false), 3000); }),
-      ]);
-    } finally {
-      clearTimeout(timer);
-    }
-  }
+  // A timeout cannot cancel a native open. Only fall back on an explicit failure.
+  if (agy) return AgyHost.openFileView(file.uri || file.path);
   const response = await rpc('openai/files/open', { path: file.path }, 8000);
   if (response === false || response?.isError || response?.success === false)
     throw Error('宿主未能打开文件，请同步后在本地查看。');

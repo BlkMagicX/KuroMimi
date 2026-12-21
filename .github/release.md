@@ -1,7 +1,6 @@
-KuroMimi 2.7.1 fixes file previews in Antigravity Sync.
+KuroMimi 2.7.2 fixes duplicate file previews in Antigravity Sync.
 
-- Open a file from the global sidebar without first opening a conversation.
-- Sync uses the native file viewer when available. If the host cannot open the file or does not respond, Sync displays the preview in the panel.
-- Explore keeps its inline previews. No sync service restart is required.
+- The global sidebar now previews files in place without opening a full-screen tab.
+- In a conversation, Sync uses the native pane. A delayed or empty response no longer opens a second preview.
 
-Choose the ZIP for your client and platform, extract it, run the installer and reopen your desktop app.
+Reopen the plugin panel after installation. No sync service restart is required.

@@ -180,27 +180,39 @@ function panel(sidecar = false) {
       await dock.locator('[aria-label="关闭预览"]').click();
       await doc.waitFor();
     };
+    const previewCounts = () => agy.evaluate(() => ['native_preview', 'pane', 'published_read']
+      .map(name => calls.filter(v => v === name).length));
     await inline();
-    assert(!await agy.evaluate(() => calls.includes('native_preview')));
-    await agy.evaluate(() => {sidecar.ui.toggleAuxPane = p => {window.preview = p; return true;};});
-    await doc.click();
-    await agy.waitForFunction(() => window.preview?.uri?.endsWith('/conclusion.md'));
+    assert.deepEqual(await previewCounts(), [0, 0, 1]);
+    // An unbound sidebar can expose the API but open a separate full-screen tab.
+    await agy.evaluate(() => {
+      sidecar.ui.toggleAuxPane = p => {calls.push('pane'); window.preview = p;};
+    });
+    await inline();
+    assert.deepEqual(await previewCounts(), [0, 0, 2]);
+    await agy.evaluate(() => {sidecar.conversationId = 'test';});
+    const figure = agy.locator('.sync-tree [title$="/figure.png"]').last();
+    await figure.click();
+    await agy.waitForFunction(() => window.preview?.uri.endsWith('/figure.png'));
     assert.equal(await agy.evaluate(() => window.preview.tabType), 'fileView');
     assert.equal(await dock.isVisible(), false);
-    await agy.evaluate(() => {sidecar.ui.toggleAuxPane = () => {throw Error('no pane');};});
-    await inline();
-    await agy.evaluate(() => {sidecar.ui.toggleAuxPane = () => undefined;});
-    await inline();
-    await agy.evaluate(() => {sidecar.ui.toggleAuxPane = () => new Promise(() => {});});
-    await inline();
+    assert.deepEqual(await previewCounts(), [1, 1, 2]);
     await agy.evaluate(() => {
-      sidecar.conversationId = 'test';
-      sidecar.ui.toggleAuxPane = p => {window.preview = p;};
+      sidecar.ui.toggleAuxPane = () => {
+        calls.push('pane');
+        return new Promise(resolve => setTimeout(() => {window.paneReady = true; resolve(true);}, 3200));
+      };
     });
-    await agy.locator('.sync-tree [title$="/figure.png"]').last().click();
-    await agy.waitForFunction(() => window.preview.uri.endsWith('/figure.png'));
-    assert.equal(await agy.evaluate(() => calls.filter(v => v === 'published_read').length), 4);
-    console.log('PASS AGY Sync sidebar native, missing, rejected, unconfirmed and timeout previews, conversation pane');
+    await doc.click();
+    await agy.waitForFunction(() => window.paneReady);
+    assert.equal(await dock.isVisible(), false);
+    assert.deepEqual(await previewCounts(), [2, 2, 2]);
+    await agy.evaluate(() => {sidecar.ui.toggleAuxPane = () => {calls.push('pane'); return false;};});
+    await inline();
+    await agy.evaluate(() => {sidecar.ui.toggleAuxPane = () => {calls.push('pane'); throw Error('no pane');};});
+    await inline();
+    assert.deepEqual(await previewCounts(), [4, 4, 4]);
+    console.log('PASS AGY Sync single preview: global sidebar, conversation, delayed response and rejection');
     assert.deepEqual(errors, []);
     console.log('PASS panel startup, navigation, preview, refresh, zoom and drafts');
   } finally {

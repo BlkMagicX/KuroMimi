@@ -195,24 +195,26 @@ const AgyHost = (() => {
     }
   }
 
+  function canOpenNativeFile() {
+    // Without a conversation, toggleAuxPane can launch a full-screen tab.
+    if (!isSidecar) return nativeFileSupported;
+    const sidecar = globalThis.sidecar;
+    return Boolean(sidecar?.conversationId && typeof sidecar.ui?.toggleAuxPane === 'function');
+  }
+
   async function openFileView(pathOrUri) {
-    if (!connected || !pathOrUri) return false;
+    if (!connected || !pathOrUri || !canOpenNativeFile()) return false;
     const uri = toFileUri(pathOrUri);
     if (!uri.startsWith('file://')) return false;
     if (isSidecar) {
-      if (typeof globalThis.sidecar?.ui?.toggleAuxPane !== 'function') {
-        return false;
-      }
       try {
         const result = await globalThis.sidecar.ui.toggleAuxPane({ tabType: 'fileView', uri });
-        // A global sidebar may silently ignore a fire-and-forget pane request.
-        if (result == null && !globalThis.sidecar?.conversationId) return false;
+        // A void return is normal for a dispatched pane request.
         return result !== false && !result?.isError && result?.success !== false;
       } catch {
         return false;
       }
     }
-    if (!nativeFileSupported) return false;
     try {
       const result = await app.request(
         {
@@ -315,10 +317,7 @@ const AgyHost = (() => {
       return !isSidecar && Boolean(hostCapabilities?.message);
     },
     get nativeFiles() {
-      if (isSidecar) {
-        return typeof globalThis.sidecar?.ui?.toggleAuxPane === 'function';
-      }
-      return nativeFileSupported;
+      return canOpenNativeFile();
     },
     isDark() {
       const root = document.documentElement;
