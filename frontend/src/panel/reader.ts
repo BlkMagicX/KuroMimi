@@ -1,10 +1,9 @@
-import { barOf, renderFile } from './preview';
+import { showActions } from '../controls';
+import { barOf, renderFile, nativeFirst } from './preview';
 export { closeDetached } from './preview';
 import { extOf, formatOf, toolButton, type RenderTarget } from './render';
 import {
   views,
-  openHostFile,
-  agy,
   icon,
   node,
   state,
@@ -97,13 +96,66 @@ interface Preview extends RenderTarget {
   path: string;
   tab: HTMLButtonElement;
   pane: HTMLElement;
-  head: HTMLElement;
+  group: HTMLElement;
+  expand: HTMLButtonElement;
 }
 const readers = new Map<string, Preview>();
 const tabList = node('div', null, 'reader-tabs');
 tabList.setAttribute('role', 'tablist');
 tabList.setAttribute('aria-label', '预览文件');
 let reading: Preview;
+let serial = 0;
+let moving: Preview | undefined;
+function tabOrder() {
+  return Array.from(tabList.children, el => readers.get((el as HTMLElement).dataset.key));
+}
+function moveTab(item: Preview, to: Preview) {
+  if (!item.current() || !to?.current() || item === to) return;
+  const order = tabOrder();
+  if (order.indexOf(item) < order.indexOf(to)) to.group.after(item.group);
+  else to.group.before(item.group);
+  item.tab.scrollIntoView({block:'nearest',inline:'nearest'});
+}
+function tabCommands(item: Preview, e: MouseEvent) {
+  e.preventDefault();
+  const list = tabOrder();
+  const popup = node('div', null, 'menu exp-actions');
+  const command = (label: string, glyph: string, fn: () => void, disabled = false) => {
+    const b = node('button', label);
+    b.prepend(icon(glyph));
+    b.disabled = disabled;
+    b.onclick = () => {
+      popup.hidePopover();
+      if (item.current()) fn();
+    };
+    popup.append(b);
+  };
+  command('移至独立窗口', 'newWindow', () => moveToWindow(item), !item.detach);
+  command('关闭标签页', 'close', () => removeTab(item));
+  const closeMany = (label: string, batch: Preview[]) =>
+    command(label, 'close', () => { activate(item); batch.forEach(removeTab); }, !batch.length);
+  closeMany('关闭其他标签页', list.filter(t => t !== item));
+  closeMany('关闭右侧标签页', list.slice(list.indexOf(item) + 1));
+  readerDock.append(popup);
+  showActions(item.tab, popup, () => popup.remove(), e.detail || e.clientX ? {x:e.clientX, y:e.clientY} : undefined);
+}
+function moveToWindow(item: Preview) {
+  if (item.detach?.()) removeTab(item);
+  else info('独立窗口未能打开，已保留当前标签。', true);
+}
+// The WebView can deliver drops inside the workspace. For external drops
+// the tab menu also offers the same explicit move, including keyboard use.
+workspaceBody.addEventListener('dragover', e => {
+  if (moving && !readerDock.contains(e.target as Node)) e.preventDefault();
+});
+workspaceBody.addEventListener('drop', e => {
+  if (!moving || readerDock.contains(e.target as Node)) return;
+  e.preventDefault();
+  const item = moving;
+  moving = undefined;
+  if (item.current()) moveToWindow(item);
+});
+
 function activate(item: Preview) {
   reading = item;
   workspaceBody.classList.remove('browse-files');
@@ -125,21 +177,28 @@ function activate(item: Preview) {
   readerDock.hidden = divider.hidden = !item;
 }
 function removeTab(item: Preview) {
+  if (!item.current()) return;
+  const order = tabOrder();
+  const i = order.indexOf(item);
+  const focused = item.group.contains(document.activeElement);
+  if (moving === item) moving = undefined;
   item.dispose?.();
   readers.delete(item.key);
-  item.tab.remove();
+  item.group.remove();
   item.pane.remove();
-  if (reading === item) activate([...readers.values()].at(-1));
+  if (reading === item) activate(order[i - 1] || order[i + 1]);
+  if (focused) reading?.tab.focus();
 }
 function closePreview() {
   for (const item of readers.values()) item.dispose?.();
+  moving = undefined;
   readers.clear();
   tabList.replaceChildren();
   activate(null);
 }
 function sizeReader(full: boolean) {
   workspaceBody.classList.toggle('reading', full);
-  const expand = reading.head.querySelector<HTMLButtonElement>('.reader-expand');
+  const expand = reading.expand;
   expand.setAttribute('aria-pressed', String(full));
   expand.title = full ? '恢复分栏' : '展开预览';
   expand.setAttribute('aria-label', expand.title);
@@ -147,17 +206,21 @@ function sizeReader(full: boolean) {
 function keyOf(args) {
   return JSON.stringify([args.version || state.filterVersion || 0, args.path, args.action || '']);
 }
+export function activatePreview(args) {
+  const existing = readers.get(keyOf(args));
+  if (existing) activate(existing);
+  return Boolean(existing);
+}
 function openPreview(title, args) {
   const key = keyOf(args);
   const path = args.version ? args.path.replace(/^outputs\//, '') : args.path;
-  const label = node('strong', title, 'reader-name');
-  label.title = args.path;
   const back = toolButton('返回文件列表', 'back', () => {
     workspaceBody.classList.remove('reading');
     workspaceBody.classList.add('browse-files');
   });
   back.classList.add('reader-back');
-  const head = barOf(back, fileIcon(path), label);
+  const group = node('div', null, 'reader-tab');
+  group.dataset.key = key;
   const tab = node('button');
   tab.append(fileIcon(path), node('span', title));
   tab.title = path;
@@ -165,30 +228,49 @@ function openPreview(title, args) {
   const pane = node('section', null, 'reader-pane');
   pane.setAttribute('role', 'tabpanel');
   pane.setAttribute('aria-label', title);
+  tab.id = 'reader-tab-' + ++serial;
+  pane.id = 'reader-pane-' + serial;
+  pane.setAttribute('aria-labelledby', tab.id);
+  tab.setAttribute('aria-controls', pane.id);
+  const expand = toolButton('展开预览', 'expand', () => sizeReader(!workspaceBody.classList.contains('reading')));
   const item: Preview = {
-    key, path, tab, pane, head, tools: barOf(), body: node('div', null, 'preview-body'),
+    key, path, tab, pane, group, expand, controls: [back, expand],
+    tools: barOf(), body: node('div', null, 'preview-body'),
     current: () => readers.get(key) === item,
   };
-  const expand = toolButton('展开预览', 'expand', () => sizeReader(!workspaceBody.classList.contains('reading')));
-  expand.classList.add('reader-expand');
-  head.append(expand, toolButton('关闭预览', 'close', () => removeTab(item)));
+  group.append(tab, toolButton('关闭 ' + title, 'close', () => removeTab(item)));
+  tab.draggable = true;
+  tab.ondragstart = e => {
+    moving = item;
+    e.dataTransfer.effectAllowed = 'move';
+    e.dataTransfer.setData('application/x-kuromimi-tab', tab.id);
+  };
+  group.ondragover = e => { if (moving) e.preventDefault(); };
+  group.ondrop = e => {
+    if (!moving) return;
+    e.preventDefault();
+    moveTab(moving, item);
+    moving = undefined;
+  };
+  tab.ondragend = () => { moving = undefined; };
+  tab.oncontextmenu = e => tabCommands(item, e);
   tab.onclick = () => activate(item);
   tab.onauxclick = e => { if (e.button === 1) removeTab(item); };
   tab.onkeydown = e => {
-    const tabs = [...readers.values()];
+    const tabs = tabOrder();
     const i = tabs.indexOf(item);
     const index = { ArrowLeft: i - 1, ArrowRight: i + 1, Home: 0, End: tabs.length - 1 }[e.key];
     if (e.key === 'Delete') removeTab(item);
+    else if (e.altKey && e.shiftKey && index !== undefined) moveTab(item, tabs[index]);
     else if (index !== undefined) activate(tabs[(index + tabs.length) % tabs.length]);
     else return;
     e.preventDefault();
     reading?.tab.focus();
   };
-  if (readers.has(key)) removeTab(readers.get(key));
   readers.set(key, item);
   if (!tabList.parentElement) readerDock.append(tabList);
-  tabList.append(tab);
-  pane.append(head, item.tools, item.body);
+  tabList.append(group);
+  pane.append(item.tools, item.body);
   readerDock.append(pane);
   item.body.append(node('div', null, 'reader-spin'));
   activate(item);
@@ -219,28 +301,14 @@ async function readChunks(scope, file, current) {
 }
 
 // Keep the listing and edition from the user's click, including on fallback.
-export async function previewOutput(scope, file, fresh) {
+export async function previewOutput(scope, file, fresh, inline = false) {
   if (!fresh()) return false;
-  const existing = readers.get(keyOf(scope));
-  if (existing) {
-    activate(existing);
-    return true;
-  }
+  if (activatePreview(scope)) return true;
+  if (!inline && await nativeFirst(scope, fresh)) return true;
+  if (!fresh()) return false;
+  if (activatePreview(scope)) return true;
   const item = openPreview((scope.action === 'diff' ? '对比 · ' : '') + file.path.split('/').pop(), scope);
-  if (!agy || AgyHost.nativeFiles) {
-    const open = toolButton('在宿主中打开', 'external', () => guard(async () => {
-      if (open.disabled) return;
-      open.disabled = true;
-      try {
-        const native = await call('native_preview', scope);
-        if (item.current() && !(await openHostFile(native)))
-          info('宿主未能打开文件，仍可在此预览。', true);
-      } finally {
-        open.disabled = false;
-      }
-    }));
-    item.head.insertBefore(open, item.head.querySelector('.reader-expand'));
-  }
+  item.nativeScope = scope;
   try {
     if (scope.action === 'diff') {
       const result = await call('review_diff', { path: file.path });
@@ -257,23 +325,24 @@ export async function previewOutput(scope, file, fresh) {
       throw error;
     }
     item.body.replaceChildren(node('p', error.message || '预览失败。', 'error'),
-      btn('重试', () => { removeTab(item); return previewOutput(scope, file, fresh); }));
+      btn('重试', () => { removeTab(item); return previewOutput(scope, file, fresh, true); }));
     return false;
   }
 }
 
 // Explore owns its own reader lifetime, independent of the retained Sync pane.
-function mountInlinePreview(target, version, path, text) {
+function mountInlinePreview(target, version, path, text, locator) {
   const workspace = state,
     tools = barOf(),
     body = node('div', null, 'preview-body');
   const current = () => state === workspace && body.parentNode === target;
-  const item: RenderTarget = { tools, body, current };
+  const item: RenderTarget = { tools, body, current, locator };
   target.replaceChildren(tools, body);
   async function read() {
     let bytes;
     if (text !== undefined) bytes = text;
     else if (version) {
+      item.nativeScope = {id:workspace.id, version:String(version), path};
       const data = await views.explore.readDoc(version, path);
       if (!current()) return;
       bytes = from64(data);
@@ -285,7 +354,8 @@ function mountInlinePreview(target, version, path, text) {
       if (!current()) return;
       const file = packet.files.find((f) => f.path === rel);
       if (!file) throw Error('未找到此成果。');
-      bytes = await publishedBytes({ ...scope, listing: packet.listing, path: rel }, file, current);
+      item.nativeScope = { ...scope, listing: packet.listing, path: rel };
+      bytes = await publishedBytes(item.nativeScope, file, current);
     }
     if (current()) await renderFile(item, path, bytes);
   }
@@ -682,7 +752,7 @@ async function syncView(reuse = false, deliberate = false) {
     };
     void globalThis.__kuromimiRefreshWorkbench?.();
     draw();
-    info((exists ? '已解绑关键证据：' : '已挂载关键证据 📎 ') + filePath.slice(name.length + 1));
+    info((exists ? '已解绑关键证据：' : '已挂载关键证据 ') + filePath.slice(name.length + 1));
   }
   function browse() {
     const branch = branches.get(exp);
@@ -772,21 +842,23 @@ async function syncView(reuse = false, deliberate = false) {
           b.append(dot);
         }
         b.append(node('small', size(file.size)));
-        const previewFile = (diff = false) => read(file, diff);
-        b.onclick = () => previewFile().catch((e) => info(e.message, true));
+        const previewFile = (diff = false, inline = false) => read(file, diff, inline);
+        b.onclick = event => previewFile(false, event.altKey).catch((e) => info(e.message, true));
         const extras = [];
         if (writable()) {
           const bound = evSet.has('outputs/' + file.path);
-          const evBtn = node('button', '📎', 'km-pin-evidence' + (bound ? ' is-bound' : ''));
+          const evBtn = node('button', null, 'km-pin-evidence' + (bound ? ' is-bound' : ''));
+          evBtn.append(icon('attach'));
           evBtn.type = 'button';
-          evBtn.title = bound ? '已作为关键证据 · 点击解绑' : '绑定为顶层实验关键证据 📎';
+          evBtn.title = bound ? '已作为关键证据 · 点击解绑' : '绑定为顶层实验关键证据';
           evBtn.setAttribute('aria-label', evBtn.title);
           evBtn.setAttribute('aria-pressed', String(bound));
           evBtn.onclick = () => guard(() => toggleEvidence(exp, file.path));
           extras.push(evBtn);
         }
-        if (file.local || file.diff) {
+        {
           const menu = moreButton('文件操作 ' + label, (entry) => {
+            entry('在面板中预览', 'preview', () => previewFile(false, true));
             if (file.diff) entry('查看修改', 'diff', () => previewFile(true));
             if (file.local)
               entry(fileLabel(), data.windows ? 'folder' : 'finder', () =>
@@ -845,14 +917,14 @@ async function syncView(reuse = false, deliberate = false) {
       );
     branch.rows.replaceChildren(fragment);
   }
-  async function read(file, showDiff = false) {
+  async function read(file, showDiff = false, inline = false) {
     info('');
     const scope = { id: state.id, experiment: exp, listing: data.listing, path: file.path,
       ...(showDiff ? { action: 'diff' } : {}) };
     const fresh = () => active() && exp === scope.experiment;
     try {
       try {
-        if (!(await previewOutput(scope, file, fresh))) return;
+        if (!(await previewOutput(scope, file, fresh, inline))) return;
       } catch (error) {
         if (!fresh() || !error.message.includes('文件列表已过期')) throw error;
         const packet = await call('published_files', inventory(scope.experiment));
@@ -860,7 +932,7 @@ async function syncView(reuse = false, deliberate = false) {
         if (packet.id !== scope.id || !packet.files.some((f) => f.path === file.path && f.size === file.size))
           throw error;
         scope.listing = data.listing = packet.listing;
-        if (!(await previewOutput(scope, file, fresh))) return;
+        if (!(await previewOutput(scope, file, fresh, inline))) return;
       }
       if (!fresh()) return;
       void participation.visit('e:' + scope.experiment);

@@ -204,12 +204,12 @@ pub fn read(
                 .collect::<Vec<_>>()
                 .join("\n");
             return Ok(Some(text_result(
-                json!({"text":text.chars().take(150000).collect::<String>()}),
+                json!({"text":text.chars().take(150000).collect::<String>(),"revision":data["revision"]}),
             )));
         }
         let mime = data["mime"].clone();
         return Ok(Some(
-            json!({"content":[{"type":"image","mimeType":mime,"data":image}],"structuredContent":{"mime":mime}}),
+            json!({"content":[{"type":"image","mimeType":mime,"data":image}],"structuredContent":{"mime":mime,"revision":data["revision"]}}),
         ));
     }
     Ok(Some(reply))

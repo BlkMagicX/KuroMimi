@@ -4,7 +4,7 @@ const path = require('node:path');
 (async () => {
   const browser = await chromium.launch();
   try {
-    const p = await browser.newPage({ viewport: { width: 1680, height: 940 } });
+    const p = await browser.newPage({ deviceScaleFactor: process.env.KM_TEST_SHOTS ? 1.5 : 1, viewport: { width: 1680, height: 940 } });
     p.setDefaultTimeout(2400);
     const errors = [];
     p.on('pageerror', (e) => errors.push(e.message));
@@ -98,6 +98,10 @@ const path = require('node:path');
     await click('.km-chat-jump');
     assert.equal(await count('.km-file'), 3);
     assert.ok(await count('.km-manual'));
+    assert.equal(await count('.km-peer-flow.km-manual[data-source="a"]'), 1);
+    await click('.km-peer-flow[data-source="a"]');
+    assert.equal(await count('.km-context[open] .km-delivery'),1);
+    assert.match(await p.locator('.km-delivery').first().innerText(),/历史主动获取/);
     await p.locator('.km-agent-ref').nth(1).dispatchEvent('click');
     assert.equal(await count('.km-flow'), 0);
     await p.locator('.km-chat-jump').nth(1).dispatchEvent('click');
@@ -136,9 +140,17 @@ const path = require('node:path');
     const toggles = p.locator('.km-node-meta[role=button]');
     await p.locator('.km-svg-leaf-node .km-leaf-title').nth(2).click();
     await p.locator('.km-peer-flow').first().waitFor({state:'attached'});
-    for (const i of [0,1,2]) await toggles.nth(i).click();
-    await p.locator('.km-svg-leaf-node .km-leaf-title').nth(2).click();
-    assert.equal(await count('.km-peer-flow'),0);
+    const sources = () => p.locator('.km-peer-flow').evaluateAll(edges=>edges.map(e=>e.dataset.source).sort());
+    const expected = ['a','b','d','e','f'];
+    assert.deepEqual(await sources(), expected);
+    const selectedCenter = () => p.locator('.km-svg-leaf-node.is-selected > rect.km-node-card')
+      .evaluate(el=>{ const r=el.getBoundingClientRect(); return r.top + r.height/2; });
+    const anchor = await selectedCenter();
+    for (const i of [0,1,2]) {
+      await toggles.nth(i).click();
+      assert.deepEqual(await sources(), expected);
+      assert(Math.abs(await selectedCenter()-anchor)<1, 'expanding another row moved the selected experiment');
+    }
     assert.equal(await count('.km-file'),14);
     const check = await p.evaluate(() => {
       const links = [...document.querySelectorAll('.km-file>path')];
@@ -154,7 +166,7 @@ const path = require('node:path');
     assert.equal(check.ports,14);
     assert(check.separated);
     assert(check.flows>0);
-    const dash = () => p.locator('.km-flow').first().evaluate(n=>getComputedStyle(n).strokeDashoffset);
+    const dash = () => p.locator('.km-peer-flow').first().evaluate(n=>getComputedStyle(n).strokeDashoffset);
     await p.waitForTimeout(5250);
     const offset = await dash();
     await p.waitForTimeout(220);
@@ -165,6 +177,192 @@ const path = require('node:path');
     await toggles.first().click();
     await p.waitForFunction(()=>document.querySelectorAll('.km-file').length===6);
     console.log('PASS dense tree: separate routes, continuous animation beyond 5 seconds, file click, collapse');
+    // Opening a leaf's evidence must not move peer context onto the spine.
+    await p.evaluate(() => {
+      KuroMimiWorkbench.unmountExploreWorkbench();
+      const {data,bridge}=window.fixture;
+      delete bridge.getState().exploreTab;
+      data.experiments=['lean4_operator_transfer_proof','osft_trace','h_evolution','seqft_order1','seqlora_trace'];
+      data.versions[0].experiments=data.experiments;
+      data.conclusions={};
+      for (const [i,key] of data.experiments.entries()) {
+        const files = i===2 ? ['h_evolution_report.md','motion-stage-3d.html','representation_dynamics.md']
+          : i>2 ? ['result.md'] : [];
+        data.leaves[key]={verdict:i>2?'support':'active',included:i>2,modified:10-i,
+          evidence:files.map(name=>'outputs/'+key+'/'+name)};
+        if (i>2) data.conclusions[key]='Result';
+      }
+      KuroMimiWorkbench.mountExploreWorkbench({bridge,container:document.querySelector('#content'),data,
+        chats:[],pins:{chat:[],experiment:[]},running:[]});
+    });
+    const target = p.locator('.km-svg-leaf-node[aria-label="h_evolution"]');
+    const peers = ['seqft_order1','seqlora_trace'];
+    await target.locator('.km-leaf-title').first().click();
+    assert.deepEqual(await sources(), peers);
+    await target.locator('.km-node-meta').click();
+    assert.deepEqual(await sources(), peers);
+    assert.equal(await count('.km-file'),3);
+    await p.waitForTimeout(400);
+    const clearance = await p.evaluate(() => {
+      const sample = selector => [...document.querySelectorAll(selector)].flatMap(line =>
+        Array.from({length:101}, (_,i)=>line.getPointAtLength(line.getTotalLength()*i/100)));
+      const files = sample('.km-file>path');
+      const arcs = sample('.km-peer-flow');
+      const gap = (left,right) => Math.min(...left.map(a =>
+        Math.min(...right.map(b=>Math.hypot(a.x-b.x,a.y-b.y)))));
+      return { files:gap(arcs,files), peers:gap(arcs.slice(0,101),arcs.slice(101)) };
+    });
+    assert(clearance.files >= 5, 'file clearance '+clearance.files);
+    assert(clearance.peers >= 7, 'peer clearance '+clearance.peers);
+    if (process.env.KM_TEST_SHOTS) {
+      const clip = await p.locator('.km-svg-leaf-node, .km-file, .km-svg-goal, .km-svg-spine-node').evaluateAll(nodes=>{
+        const boxes = nodes.map(n=>n.getBoundingClientRect());
+        const x = Math.max(0,Math.min(...boxes.map(b=>b.left))-30);
+        const y = Math.max(0,Math.min(...boxes.map(b=>b.top))-20);
+        return {x,y,width:Math.max(...boxes.map(b=>b.right))-x+20,height:Math.max(...boxes.map(b=>b.bottom))-y+24};
+      });
+      await p.screenshot({clip,path:path.join(process.env.KM_TEST_SHOTS,'expanded.png')});
+    }
+    await target.locator('.km-node-meta').click();
+    await p.waitForFunction(()=>!document.querySelector('.km-file'));
+    assert.deepEqual(await sources(), peers);
+    console.log('PASS direct peer arcs before, during and after expansion, clearance',clearance);
+    // Full expansion from the design, plus its mirror on the next edition.
+    await p.setViewportSize({width:2600,height:1240});
+    const mountFull = async (version=1, shared=false) => p.evaluate(({version,shared})=>{
+      KuroMimiWorkbench.unmountExploreWorkbench();
+      const {data,bridge}=window.fixture;
+      delete bridge.getState().exploreTab;
+      bridge.getState().shared=shared;
+      const pruned=['analysis-prerequisites','compare_alphasteer','explore-F','explore-f4','analysis-condition'];
+      const experiments=[...data.experiments, ...pruned];
+      const leaves={...data.leaves};
+      pruned.forEach((name,i)=>{leaves[name]={verdict:'pruned',modified:5-i};});
+      for (const name of ['seqft_order1','seqlora_trace']) {
+        leaves[name]={...leaves[name], evidence:['outputs/'+name+'/'+name+'_report.md']};
+      }
+      const versions=Array.from({length:version},(_,i)=>({
+        version:i+1,summary:'',attachments:[],experiments:i+1===version?experiments:[],
+      }));
+      const chat=(experiment,note,activityRank,edition=version,state='ready')=>({
+        experiment,note,activityRank,binding:'binding-'+activityRank,edition,state,
+      });
+      const chats=[
+        chat('h_evolution','不同版本',1,version+1),
+        chat('h_evolution','已归档',2,version,'archived'),
+        ...Array.from({length:10},(_,i)=>chat('h_evolution','旧对话'+i,5+i)),
+        chat('h_evolution','投影误差分析',4),
+        chat('h_evolution','三维轨迹的对比',3),
+        chat(experiments[0],'算子迁移的证明思路',15),
+        chat('seqft_order1','一阶项验证',16),
+        chat('seqlora_trace','低秩变化追踪',17),
+      ];
+      KuroMimiWorkbench.mountExploreWorkbench({
+        bridge,container:document.querySelector('#content'),
+        data:{...data,goal:'',versions,experiments,leaves},chats,
+        pins:{chat:['binding-5'],experiment:[]},running:[],
+      });
+    },{version,shared});
+    for (const version of [1,2]) {
+      await mountFull(version);
+      const side = version===1 ? 'right' : 'left';
+      await target.locator('.km-leaf-title').click();
+      assert.equal(await count('.km-svg-branch.side-'+side+'[d*="C"]'),5);
+      const prunedSide = side==='right' ? 'left' : 'right';
+      const curves = p.locator('.km-svg-branch.side-'+prunedSide);
+      assert.equal(await curves.count(),5);
+      assert(await curves.evaluateAll(edges=>edges.every(edge=>
+        /^M [^A-Z]+ C [^A-Z]+$/.test(edge.getAttribute('d')) &&
+        getComputedStyle(edge).strokeDasharray!=='none' && edge.hasAttribute('marker-end'))));
+      assert.equal(await count('.km-svg-stem'),0);
+      assert.equal(await count('.km-svg-spine-line'),version);
+      assert.equal(await count('.km-leaf-chat'),5);
+      assert.deepEqual(await target.locator('.km-leaf-chat text:not(.km-chat-more)').allTextContents(),
+        ['三维轨迹的对比','投影误差分析']);
+      assert.equal(await target.locator('.km-chat-more').textContent(),'另 10 条');
+      assert.match(await target.locator('.km-node-meta').textContent(),/12 对话.*3 证据/);
+      const center = await selectedCenter();
+      for (const name of ['h_evolution',...peers]) {
+        const button=p.locator('.km-svg-leaf-node[aria-label="'+name+'"] .km-node-meta');
+        await button.click();
+        assert.deepEqual(await p.locator('.km-file.is-opening').evaluateAll(nodes=>
+          [...new Set(nodes.map(n=>n.dataset.owner))]),[name]);
+        assert.deepEqual(await sources(),peers);
+        assert(Math.abs(await selectedCenter()-center)<1);
+      }
+      await p.waitForTimeout(420);
+      assert.equal(await count('.km-file [role=treeitem]'),5);
+      assert.equal(await count('.km-file>path[marker-start][marker-end]'),5);
+      assert.equal(await count('.km-peer-flow[marker-start][marker-end]'),2);
+      assert.equal(await count('.km-svg-branch[marker-end]'),10);
+      const routes=await p.locator('.km-peer-flow').evaluateAll(lines=>lines.map(l=>({
+        x:l.getPointAtLength(0).x, outer:l.getPointAtLength(l.getTotalLength()/2).x,
+        end:l.getPointAtLength(l.getTotalLength()).y,
+      })));
+      assert(routes.every(r=>side==='right'?r.outer>r.x:r.outer<r.x));
+      assert(Math.abs(routes[0].end-routes[1].end)>=9);
+      await p.mouse.move(5,5);
+      await p.waitForTimeout(240);
+      if (process.env.KM_TEST_SHOTS) await p.locator('.km-tree-svg').screenshot({
+        path:path.join(process.env.KM_TEST_SHOTS,'full-'+side+'.png')});
+      await target.locator('.km-node-meta').press('Enter');
+      await p.waitForFunction(()=>document.querySelectorAll('.km-file').length===2);
+      assert.deepEqual(await sources(),peers);
+    }
+    // Three sources can use distinct ports in a wide pane. A narrow
+    // pane must join the last pair without hiding either source.
+    await p.evaluate(()=>{
+      KuroMimiWorkbench.unmountExploreWorkbench();
+      const {data,bridge}=window.fixture;
+      delete bridge.getState().exploreTab;
+      const names=['focus','first','second','third'];
+      const leaves=Object.fromEntries(names.map((name,i)=>[name,{verdict:'support',
+        modified:10-i,included:true,evidence:['outputs/'+name+'/plot.svg']}]));
+      const chats=['very_long_note_'+'🧪_'.repeat(25)+'_01','second_chat','third_chat'].map((note,i)=>({
+        experiment:'focus',note,binding:'focus'+i,activityRank:i+1,
+      }));
+      KuroMimiWorkbench.mountExploreWorkbench({bridge,container:document.querySelector('#content'),
+        data:{...data,leaves,experiments:names,versions:[{version:1,experiments:names,attachments:[]}],
+          conclusions:Object.fromEntries(names.map(n=>[n,'sample']))},
+        chats,pins:{chat:[],experiment:[]},running:['focus']});
+    });
+    const focusCard=p.locator('.km-svg-leaf-node[aria-label="focus"]');
+    await focusCard.locator('.km-leaf-title').click();
+    await focusCard.locator('.km-node-meta').click();
+    const intact=async()=>{
+      assert.deepEqual(await sources(),['first','second','third']);
+      assert.equal(await count('.km-file'),1);
+      assert(await focusCard.evaluate(n=>{
+        const rect=n.querySelector('rect').getBoundingClientRect();
+        return [...n.querySelectorAll('text')].every(t=>{
+          const box=t.getBoundingClientRect();
+          return box.left>=rect.left && box.right<=rect.right && box.bottom<=rect.bottom;
+        });
+      }));
+    };
+    await intact();
+    assert.equal(await count('.km-peer-flow[marker-end]'),3);
+    await p.emulateMedia({colorScheme:'dark'});
+    const divider=p.locator('.km-tree-divider');
+    const handle=await divider.boundingBox();
+    await p.mouse.move(handle.x+handle.width/2,handle.y+100);
+    await p.mouse.down();
+    await p.mouse.move(540,handle.y+100,{steps:8});
+    await p.mouse.up();
+    await p.waitForFunction(()=>document.querySelectorAll('.km-peer-flow[marker-end]').length===2);
+    await intact();
+    await p.waitForTimeout(310);
+    if (process.env.KM_TEST_SHOTS) await p.locator('.km-tree-svg').screenshot({
+      path:path.join(process.env.KM_TEST_SHOTS,'narrow-dark.png')});
+    await divider.dblclick();
+    await p.waitForFunction(()=>document.querySelectorAll('.km-peer-flow[marker-end]').length===3);
+    await intact();
+    await p.emulateMedia({colorScheme:'light'});
+    await mountFull(1,true);
+    assert.equal(await count('.km-leaf-chat'),0);
+    await p.evaluate(()=>{delete window.fixture.bridge.getState().shared;});
+    await p.setViewportSize({width:1900,height:1120});
+    console.log('PASS activity order, historic and shared scope, five separate files, left/right arcs, anchored selection');
     // A short label, two lines, and two long names that differ only at the end.
     const names = ['#A_B~*' + String.fromCharCode(96) + '实验', 'cross_modal_attention_mask_alignment_v3',
       '实验_very_long_' + 'attention_'.repeat(10) + 'v01',

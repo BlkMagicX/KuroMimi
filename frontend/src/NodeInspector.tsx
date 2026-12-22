@@ -1,3 +1,6 @@
+import { FileChoice } from './FileChoice';
+import { chooseFiles, controlIcon, showActions } from './controls';
+import { ContextPanel } from './ContextPanel';
 import { useFocus } from './focus';
 import { onCleanup, createEffect, on, createSignal, createMemo, createComputed } from 'solid-js';
 import { recentFirst } from './treeLayout';
@@ -32,16 +35,17 @@ function InlinePreview(props: {
   path: string;
   text?: string;
   updated?: string;
+  locator?: string;
 }) {
   const ref = {
     current: null as HTMLDivElement | null,
   };
   createEffect(
     on(
-      [() => props.bridge, () => props.version, () => props.path, () => props.text, () => props.updated],
+      [() => props.bridge, () => props.version, () => props.path, () => props.text, () => props.updated, () => props.locator],
       () => {
         if (ref.current)
-          onCleanup(props.bridge.mountInlinePreview(ref.current, props.version, props.path, props.text));
+          onCleanup(props.bridge.mountInlinePreview(ref.current, props.version, props.path, props.text, props.locator));
       },
     ),
   );
@@ -76,6 +80,7 @@ function ChatListSection({
   bridge,
   scopeKey,
   frozen,
+  pruned,
   edition,
   theory,
   chats,
@@ -86,6 +91,7 @@ function ChatListSection({
   bridge: HostBridge;
   scopeKey: string;
   frozen?: boolean;
+  pruned?: boolean;
   edition: number;
   theory: boolean;
   chats: ChatItem[];
@@ -96,6 +102,10 @@ function ChatListSection({
   const focus = useFocus();
   const [menuBinding, setMenuBinding] = createSignal<string | null>(null);
   if (readOnlyShared) return null;
+  const open = async (chat: ChatItem) => {
+    if (pruned) throw Error('实验已剪枝，恢复实验后可继续对话。');
+    await bridge.openChat(chat);
+  };
   const pinnedSet = new Set(pins?.chat || []);
   const scopedChats = chats
     .filter((c) => c.experiment === scopeKey && (c.edition == null || c.edition === edition))
@@ -111,7 +121,7 @@ function ChatListSection({
     <div class="km-inspector-block">
       <div class="km-block-head">
         <strong>{theory ? '主线对话' : '实验对话'}</strong>
-        {!frozen && (
+        {!frozen && !pruned && (
           <button
             type="button"
             class="km-btn-subtle"
@@ -151,7 +161,7 @@ function ChatListSection({
                   }}
                   onDblClick={() =>
                     bridge.guard(async () => {
-                      await bridge.openChat(chat);
+                      await open(chat);
                       if (chat.state === 'archived') await onReload(true);
                     })
                   }
@@ -183,7 +193,7 @@ function ChatListSection({
                   title={chat.state === 'archived' ? '恢复对话' : '在 ' + bridge.clientName + ' 中打开'}
                   onClick={() =>
                     bridge.guard(async () => {
-                      await bridge.openChat(chat);
+                      await open(chat);
                       if (chat.state === 'archived') await onReload(true);
                     })
                   }
@@ -197,10 +207,12 @@ function ChatListSection({
                     aria-label="管理对话"
                     onClick={() => setMenuBinding(menuOpen() ? null : chat.binding)}
                   >
-                    ⋯
+                    {controlIcon('more')}
                   </button>
                   {menuOpen() && (
-                    <div class="km-pop-menu" onMouseLeave={() => setMenuBinding(null)}>
+                    <div class="menu exp-actions" ref={el => queueMicrotask(() => {
+                    if (el.isConnected) showActions(el.previousElementSibling as HTMLElement, el, () => { if (el.isConnected) setMenuBinding(null); });
+                  })}>
                       {theory && (
                         <button
                           type="button"
@@ -209,7 +221,7 @@ function ChatListSection({
                             bridge.guard(() => bridge.citeInTheoryChat(chat));
                           }}
                         >
-                          引用实验成果
+                          {controlIcon('attach')} 引用实验成果
                         </button>
                       )}
                       <button
@@ -241,7 +253,7 @@ function ChatListSection({
                         onClick={() => {
                           setMenuBinding(null);
                           bridge.guard(async () => {
-                            if (chat.state === 'archived') await bridge.openChat(chat);
+                            if (chat.state === 'archived') await open(chat);
                             else await bridge.archiveChat(chat);
                             await onReload(true);
                           });
@@ -326,6 +338,7 @@ export function NodeInspector(props: NodeInspectorProps) {
   const [extra, setExtra] = createSignal<{
     scope: string;
     path: string;
+    locator?:string;
   } | null>(null);
   const focus = useFocus();
   createEffect(() => {
@@ -341,19 +354,32 @@ export function NodeInspector(props: NodeInspectorProps) {
     }
   });
   const preview = createMemo(() => (extra()?.scope === scope() ? extra()!.path : ''));
-  const togglePreview = (path: string) =>
+  const togglePreview = (path: string, locator?:string) => {
+    if (locator)queueMicrotask(()=>document.querySelector('.km-inspector .km-chip-open[aria-expanded=true]')?.scrollIntoView({block:'center'}));
     setExtra(
-      preview() === path
+      preview() === path && extra()?.locator===locator
         ? null
         : {
             scope: scope(),
-            path,
+            path, locator,
           },
     );
+  };
   const [pickerOpen, setPickerOpen] = createSignal(false);
   const [pickerFiles, setPickerFiles] = createSignal<string[]>([]);
   const [pickerSelection, setPickerSelection] = createSignal<Set<string>>(new Set());
   const [pickerFilter, setPickerFilter] = createSignal('');
+  const [candidate, setCandidate] = createSignal('');
+  const changeEvidence = (path: string, add: boolean) => {
+    const next = new Set(pickerSelection());
+    if (add && next.size >= 16) {
+      props.bridge.info('最多绑定 16 项关键证据。', true);
+      return;
+    }
+    if (add) next.add(path);
+    else next.delete(path);
+    setPickerSelection(next);
+  };
   createEffect(
     on([() => props.data.goal, () => props.selected.kind], () => {
       setGoalDraft(props.data.goal || '');
@@ -619,10 +645,12 @@ export function NodeInspector(props: NodeInspectorProps) {
                   aria-label="主线菜单"
                   onClick={() => setMainlineMenuOpen(!mainlineMenuOpen())}
                 >
-                  ⋯
+                  {controlIcon('more')}
                 </button>
                 {mainlineMenuOpen() && (
-                  <div class="km-pop-menu" onMouseLeave={() => setMainlineMenuOpen(false)}>
+                  <div class="menu exp-actions" ref={el => queueMicrotask(() => {
+                    if (el.isConnected) showActions(el.previousElementSibling as HTMLElement, el, () => { if (el.isConnected) setMainlineMenuOpen(false); });
+                  })}>
                     {isHead && canEditMainline() && (
                       <>
                         <button
@@ -697,6 +725,8 @@ export function NodeInspector(props: NodeInspectorProps) {
             </div>
           )}
 
+          <ContextPanel data={data} version={version} chats={chats} bridge={props.bridge} onSelect={props.onSelect}
+            reload={()=>props.onReload(true)} preview={togglePreview}/>
           {/* Evolution Summary */}
           {((isHead && canEditMainline()) || Boolean(v.summary?.trim()) || Boolean(v.basis?.length)) && (
             <div class="km-inspector-block">
@@ -827,18 +857,9 @@ export function NodeInspector(props: NodeInspectorProps) {
               </>
             )}
             {v.attachments?.length > 0 && (
-              <div class="km-chip-list km-attachments-row">
-                {v.attachments.map((att) => (
-                  <button
-                    type="button"
-                    class="km-evidence-chip"
-                    aria-expanded={preview() === 'attachments/' + att}
-                    onClick={() => togglePreview('attachments/' + att)}
-                  >
-                    📄 {att}
-                  </button>
-                ))}
-              </div>
+              <FileChoice title="选择主线附件"
+                files={v.attachments.map(att => ({path:'attachments/' + att, label:att}))}
+                value={preview()} onPick={path => path ? togglePreview(path) : setExtra(null)} />
             )}
             {v.attachments?.some((att) => preview() === 'attachments/' + att) && (
               <InlinePreview bridge={props.bridge} version={version} path={preview()} updated={v.updated} />
@@ -937,6 +958,7 @@ export function NodeInspector(props: NodeInspectorProps) {
         setPickerFiles(files);
         setPickerSelection(new Set(meta.evidence));
         setPickerFilter('');
+        setCandidate('');
         setPickerOpen(true);
       });
     };
@@ -1010,7 +1032,7 @@ export function NodeInspector(props: NodeInspectorProps) {
           },
         }));
         setEditingConc(false);
-        if (meta.included) void summarize();
+        if (meta.included) {void summarize(); await props.onReload(true);}
         props.bridge.info('实验结论已保存。');
       } catch (err: any) {
         setConcError(err?.message || '保存失败。');
@@ -1063,10 +1085,12 @@ export function NodeInspector(props: NodeInspectorProps) {
                 aria-label={`管理实验 ${expName}`}
                 onClick={() => setLeafMenuOpen(!leafMenuOpen())}
               >
-                ⋯
+                {controlIcon('more')}
               </button>
               {leafMenuOpen() && (
-                <div class="km-pop-menu" onMouseLeave={() => setLeafMenuOpen(false)}>
+                <div class="menu exp-actions" ref={el => queueMicrotask(() => {
+                    if (el.isConnected) showActions(el.previousElementSibling as HTMLElement, el, () => { if (el.isConnected) setLeafMenuOpen(false); });
+                  })}>
                   {isCurrentLeaf ? (
                     <>
                       <button
@@ -1199,6 +1223,8 @@ export function NodeInspector(props: NodeInspectorProps) {
           </div>
         </header>
 
+        {meta.verdict!=='pruned' && <ContextPanel data={data} version={leafVersion} name={expName} chats={chats}
+          bridge={props.bridge} editable={leafEditable} onSelect={props.onSelect} reload={()=>props.onReload(true)} preview={togglePreview}/>}
         {/* 1. 5-State Verdict Capsules */}
         <div class="km-inspector-block">
           <div class="km-block-head">
@@ -1413,9 +1439,9 @@ export function NodeInspector(props: NodeInspectorProps) {
                   class="km-btn-subtle"
                   disabled={concBusy()}
                   title="导入 .md 或 .txt 文件"
-                  onClick={() => concFileRef.current?.click()}
+                  onClick={() => concFileRef.current && chooseFiles(concFileRef.current)}
                 >
-                  导入文件
+                  {controlIcon('upload')} 导入文件
                 </button>
                 <small class={Array.from(concDraft()).length > 1500 ? 'km-count-over' : ''}>
                   {Array.from(concDraft()).length} / 1500
@@ -1473,12 +1499,12 @@ export function NodeInspector(props: NodeInspectorProps) {
                 aria-expanded={pickerOpen()}
                 onClick={() => (pickerOpen() ? setPickerOpen(false) : openEvidencePicker())}
               >
-                {pickerOpen() ? '收起' : '查看成果'}
+                {controlIcon('folder')} {pickerOpen() ? '收起' : '查看成果'}
               </button>
             </div>
           </div>
 
-          {meta.evidence.length > 0 && (
+          {meta.evidence.length > 0 && (!leafEditable || !pickerOpen()) && (
             <div class="km-chip-list">
               {meta.evidence.map((ev) => {
                 const shortLabel = ev.replace(`outputs/${expName}/`, '');
@@ -1491,7 +1517,7 @@ export function NodeInspector(props: NodeInspectorProps) {
                       aria-expanded={preview() === ev}
                       onClick={() => togglePreview(ev)}
                     >
-                      {shortLabel}
+                      {controlIcon('file')} {shortLabel}
                     </button>
                     {leafEditable && (
                       <button
@@ -1517,78 +1543,43 @@ export function NodeInspector(props: NodeInspectorProps) {
             <div class="km-evidence-picker">
               <input
                 type="search"
-                placeholder="筛选成果"
+                aria-label="筛选成果" placeholder="筛选成果"
                 value={pickerFilter()}
-                onInput={(e) => setPickerFilter((e.currentTarget as HTMLInputElement).value)}
+                onInput={e => { setPickerFilter(e.currentTarget.value); setCandidate(''); }}
               />
               {pickerFiles().length === 0 ? (
                 <p class="km-empty-hint">暂无可选证据</p>
               ) : (
-                <div class="km-picker-list">
-                  {(() => {
-                    const groups = new Map<string, string[]>(
-                      props.bridge.subexperiments(expName).map((k) => [k, []]),
-                    );
-                    groups.set(expName, []);
-                    for (const path of pickerFiles()) {
-                      if (!path.toLowerCase().includes(pickerFilter().toLowerCase())) continue;
-                      const key = props.bridge.unitFor(path.slice(8));
-                      (groups.get(key) || groups.get(expName)!).push(path);
-                    }
-                    return Array.from(groups, ([key, files]) => {
-                      if (!files.length && (pickerFilter() || key === expName)) return null;
-                      const rows = files.map((fullPath) => {
-                        const checked = pickerSelection().has(fullPath);
-                        const rel = fullPath.replace(`outputs/${expName}/`, '');
-                        return (
-                          <label class="km-picker-option">
-                            {leafEditable && (
-                              <input
-                                type="checkbox"
-                                checked={checked}
-                                onChange={(e) => {
-                                  const next = new Set(pickerSelection());
-                                  if ((e.currentTarget as HTMLInputElement).checked) {
-                                    if (next.size >= 16) {
-                                      props.bridge.info('最多绑定 16 项关键证据。', true);
-                                      return;
-                                    }
-                                    next.add(fullPath);
-                                  } else {
-                                    next.delete(fullPath);
-                                  }
-                                  setPickerSelection(next);
-                                }}
-                              />
-                            )}
-                            <button
-                              type="button"
-                              class="km-btn-subtle"
-                              title={rel}
-                              aria-expanded={preview() === fullPath}
-                              onClick={(e) => {
-                                e.preventDefault();
-                                togglePreview(fullPath);
-                              }}
-                            >
-                              {rel.split('/').pop()}
-                            </button>
-                          </label>
-                        );
-                      });
-                      if (key === expName) return rows;
-                      return (
-                        <details open={Boolean(pickerFilter())}>
-                          <summary>
-                            {key.slice(expName.length + 1)} · {files.length}
-                          </summary>
-                          {rows}
-                        </details>
-                      );
-                    });
-                  })()}
-                </div>
+                <FileChoice title="选择实验成果" value={candidate()}
+                  files={pickerFiles().filter(path => path.toLowerCase().includes(pickerFilter().trim().toLowerCase()))
+                    .map(path => {
+                      const unit = props.bridge.unitFor(path.slice(8)) || expName;
+                      const prefix = 'outputs/' + unit + '/';
+                      return {path, group:unit, label:path.startsWith(prefix) ? path.slice(prefix.length) : path.slice(expName.length + 9)};
+                    })}
+                  onPick={path => {
+                    setCandidate(path);
+                    if (!path) setExtra(null);
+                    else if (preview() !== path) togglePreview(path);
+                  }} />
               )}
+              {leafEditable && candidate() && !pickerSelection().has(candidate()) &&
+                <button type="button" class="km-btn-subtle"
+                  disabled={pickerSelection().size >= 16}
+                  onClick={() => changeEvidence(candidate(), true)}>
+                  {controlIcon('attach')} 加入关键证据
+                </button>}
+              {leafEditable && <div class="km-chip-list">
+                {[...pickerSelection()].map(path => {
+                  const rel = path.slice(expName.length + 9);
+                  return <span class="km-evidence-chip">
+                    <button type="button" class="km-chip-open" title={path} aria-expanded={preview()===path}
+                      onClick={() => { setCandidate(''); togglePreview(path); }}>{controlIcon('file')} {rel}</button>
+                    <button type="button" class="km-chip-remove" aria-label={'移除所选 ' + rel}
+                      onClick={() => changeEvidence(path, false)}>{controlIcon('close')}</button>
+                  </span>;
+                })}
+              </div>}
               <div class="km-editor-actions">
                 {isCurrentLeaf && (
                   <button
@@ -1631,11 +1622,11 @@ export function NodeInspector(props: NodeInspectorProps) {
                 <span class="km-chip-open" title={preview()}>
                   {preview().split('/').pop()}
                 </span>
-                <button type="button" class="km-btn-subtle" onClick={() => setExtra(null)}>
+                <button type="button" class="km-btn-subtle" onClick={() => { setExtra(null); setCandidate(''); }}>
                   收起预览
                 </button>
               </div>
-              <InlinePreview bridge={props.bridge} version={leafVersion} path={preview()} />
+              <InlinePreview bridge={props.bridge} version={leafVersion} path={preview()} locator={extra()?.locator} />
             </div>
           )}
         </div>
@@ -1646,6 +1637,7 @@ export function NodeInspector(props: NodeInspectorProps) {
             bridge={props.bridge}
             scopeKey={expName}
             frozen={!isCurrentLeaf}
+            pruned={meta.verdict === 'pruned'}
             edition={leafVersion}
             theory={false}
             chats={chats}

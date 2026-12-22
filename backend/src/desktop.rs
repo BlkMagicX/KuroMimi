@@ -9,6 +9,30 @@ use std::{
     thread,
     time::Duration,
 };
+#[derive(Debug)]
+struct ActiveWriter;
+impl std::fmt::Display for ActiveWriter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Codex 正在使用此对话，请关闭该对话后再修改。")
+    }
+}
+impl std::error::Error for ActiveWriter {}
+
+#[derive(Debug)]
+pub enum BindingIssue {
+    Missing,
+    Moved,
+}
+impl std::fmt::Display for BindingIssue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Missing => "对话映射已失效。",
+            Self::Moved => "Codex 对话工作目录已变化。",
+        })
+    }
+}
+impl std::error::Error for BindingIssue {}
+
 pub struct Codex {
     child: Child,
     rx: mpsc::Receiver<Value>,
@@ -73,33 +97,81 @@ impl Codex {
             json!({"id":self.number,"method":method,"params":params})
         )?;
         let msg = self.rx.recv_timeout(Duration::from_secs(23))?;
-        if msg["id"] == self.number
-            && method == "thread/read"
-            && msg["error"]["code"] == -32600
-            && msg["error"]["message"]
-                .as_str()
-                .is_some_and(|s| s.starts_with("thread not found:"))
+        if msg["id"] != self.number {
+            return Err(format!("Codex 返回了不匹配的响应（{method}）。").into());
+        }
+        if let Some(error) = msg.get("error") {
+            let text = error["message"].as_str().unwrap_or_default();
+            let tid = params["threadId"].as_str().unwrap_or_default();
+            if error["code"] == -32600 && !tid.is_empty() {
+                if method == "thread/read" && text == format!("thread not found: {tid}") {
+                    return Err(BindingIssue::Missing.into());
+                }
+                if text == format!("thread {tid} already has an active writer") {
+                    return Err(ActiveWriter.into());
+                }
+                if method == "thread/unarchive"
+                    && text == format!("no archived rollout found for thread id {tid}")
+                {
+                    // A different client may already have completed the restore.
+                    return self.call("thread/read", json!({"threadId":tid,"includeTurns":false}));
+                }
+            }
+            let code = error["code"].as_i64().unwrap_or_default();
+            return Err(format!("Codex 拒绝了 {method}（错误码 {code}）。").into());
+        }
+        msg.get("result")
+            .cloned()
+            .ok_or_else(|| format!("Codex 未确认操作 {method}。").into())
+    }
+    // An app-server's notLoaded status is local to that process. Only an explicit
+    // writer conflict on the verified ID can route an open back to the desktop.
+    pub fn resume(&mut self, tid: &str, root: &Path, mut options: Value) -> Result<bool> {
+        options["threadId"] = json!(tid);
+        options["excludeTurns"] = json!(true);
+        let restricted = options["sandbox"] == "read-only";
+        let theory = options["developerInstructions"].is_string();
+        let repair = options.get("cwd").is_some();
+        let res = match self.call("thread/resume", options) {
+            Ok(v) => v,
+            Err(e) if !repair && (!restricted || theory) && e.is::<ActiveWriter>() => {
+                return Ok(false)
+            }
+            Err(e) => return Err(e),
+        };
+        if res["thread"]["id"] != tid
+            || Path::new(field(&res["thread"], "cwd")?).canonicalize()? != root.canonicalize()?
         {
-            return Err(
-                std::io::Error::new(std::io::ErrorKind::NotFound, "对话映射已失效。").into(),
-            );
+            return Err("Codex 恢复的对话与工作区不匹配。".into());
         }
-        if msg["id"] != self.number || msg.get("result").is_none() {
-            return Err(format!("Codex 未确认操作 {method}。").into());
+        if restricted {
+            self.restrict(tid, &res, theory)?;
         }
-        Ok(msg["result"].clone())
+        Ok(true)
     }
     pub fn verify(&mut self, tid: &str, root: &Path, project: &str) -> Result<Value> {
+        let (thread, moved) = self.check_thread(tid, root, project)?;
+        if moved {
+            return Err(BindingIssue::Moved.into());
+        }
+        Ok(thread)
+    }
+
+    pub fn check_thread(&mut self, tid: &str, root: &Path, project: &str) -> Result<(Value, bool)> {
         let thread = self.call("thread/read", json!({"threadId":tid,"includeTurns":false}))?
             ["thread"]
             .take();
-        if thread["id"] != tid
-            || Path::new(field(&thread, "cwd")?).canonicalize()? != root.canonicalize()?
-        {
+        if thread["id"] != tid {
             return Err("Codex 对话归属不匹配。".into());
         }
+        let expected_cwd = root.canonicalize().map_err(|_| "绑定的工作目录不可用。")?;
+        let moved = match Path::new(field(&thread, "cwd")?).canonicalize() {
+            Ok(actual) => actual != expected_cwd,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
+            Err(_) => return Err("Codex 对话工作目录不可用。".into()),
+        };
         let actual = thread["projectId"].as_str().unwrap_or_default();
-        if !actual.is_empty() && actual != project {
+        if !actual.is_empty() && (moved || actual != project) {
             let mut cursor = Value::Null;
             loop {
                 let page = self.call("project/list", json!({"cursor":cursor}))?;
@@ -110,8 +182,11 @@ impl Codex {
                     .find(|p| p["id"] == actual)
                 {
                     if hit["roots"].as_array().is_some_and(|r| r.len() == 1)
-                        && Path::new(field(&hit["roots"][0], "path")?).canonicalize()?
-                            == root.canonicalize()?
+                        && Path::new(field(&hit["roots"][0], "path")?)
+                            .canonicalize()
+                            .ok()
+                            .as_ref()
+                            == Some(&expected_cwd)
                     {
                         break;
                     }
@@ -123,7 +198,7 @@ impl Codex {
                 }
             }
         }
-        Ok(thread)
+        Ok((thread, moved))
     }
     pub fn restrict(&mut self, tid: &str, res: &Value, theory: bool) -> Result<()> {
         if res["thread"]["id"] != tid

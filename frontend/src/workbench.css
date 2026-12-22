@@ -239,14 +239,14 @@ main.exploring #content {display:flex;flex-direction:column}
   --tone:light-dark(#bebfc6,#71717b);
   --tone-text:light-dark(#62626a,#bbbac3);
 }
-.km-svg-branch, .km-svg-stem {
+.km-svg-branch {
   fill: none;
   stroke: var(--km-pink);
   stroke-width: 3;
   transition: d 370ms cubic-bezier(.2,.8,.22,1), stroke 180ms, stroke-width 180ms;
 }
 
-:is(.km-svg-branch, .km-svg-stem):not(.is-highlighted) {
+.km-svg-branch:not(.is-highlighted) {
   stroke: light-dark(#a6a8b1, #a6a6b0);
   stroke-width: var(--km-thin-line);
   stroke-dasharray: 5 4;
@@ -254,6 +254,13 @@ main.exploring #content {display:flex;flex-direction:column}
 }
 
 .km-svg-branch.is-muted:not(.is-highlighted) { stroke-dasharray: none }
+
+.km-tree-svg .km-peer-clearance {
+  fill: none;
+  stroke: var(--paper);
+  stroke-width: 7;
+  pointer-events: none;
+}
 
 /* The sign of the dash offset follows the SVG path from source to selection. */
 .km-tree-svg .km-flow {
@@ -266,8 +273,8 @@ main.exploring #content {display:flex;flex-direction:column}
   pointer-events: none;
 }
 @media (prefers-reduced-motion: no-preference) {
-  .km-tree-svg .km-peer-flow { transition: d 370ms cubic-bezier(.2,.8,.22,1) }
-  .km-tree-svg .km-flow { animation: km-context-flow 1.65s linear infinite }
+  .km-tree-svg :is(.km-peer-flow, .km-peer-clearance) { transition: d 370ms cubic-bezier(.2,.8,.22,1) }
+  .km-tree-svg .km-flow { animation: km-context-flow 1.65s linear var(--flow-delay, 0ms) infinite }
   .km-tree-svg .km-flow.km-reverse { animation-direction: reverse }
 }
 @keyframes km-context-flow { to { stroke-dashoffset: -36 } }
@@ -593,7 +600,9 @@ main.exploring #content {display:flex;flex-direction:column}
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
 }
-.km-leaf-title,.km-file text {white-space:pre}
+.km-leaf-title,.km-file text,.km-leaf-chat text {white-space:pre}
+.km-leaf-chat text {font-size:12px;fill:var(--sub)}
+.km-leaf-chat .km-chat-more {fill:var(--dim)}
 
 .km-verdict-tag {
   font-size: 11px;
@@ -797,8 +806,6 @@ main.exploring #content {display:flex;flex-direction:column}
 .km-abstract { font-size:12px; line-height:1.55; margin:6px 0; color:var(--sub) }
 .km-summary-trigger { margin-left:auto }
 .km-add-purpose { align-self:flex-start; justify-self:start }
-.km-picker-list summary { cursor:pointer; padding:6px; color:var(--sub) }
-.km-picker-option button { overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
 @media (prefers-reduced-motion:no-preference) {
   .km-verdict-pill:not(:disabled):active,.km-write:not(:disabled):active {transform:scale(.91)}
   .km-verdict-pill:has(.km-effect) {animation:km-land 390ms ease-out}
@@ -807,7 +814,6 @@ main.exploring #content {display:flex;flex-direction:column}
   .verdict-anomaly .km-effect { animation:km-star 490ms ease-out }
   .verdict-active .km-effect { animation:km-turn 560ms ease-out }
   .verdict-pruned .km-effect { animation:km-snip 390ms ease-out }
-  .km-picker-list details[open] .km-picker-option { animation:km-open 180ms ease-out }
 }
 @keyframes km-land { 35% {transform:scale(1.095)} }
 @keyframes km-check { from {stroke-dashoffset:1} }
@@ -979,7 +985,7 @@ button.km-evidence-chip {
 .km-inline-preview .reader-bar { padding-inline: 6px; flex-wrap: wrap }
 .km-inline-preview .reader-bar:not(:empty) { border-bottom: 1px solid var(--rule) }
 .km-inline-preview .reader-spin { margin: 4px auto }
-.km-inspector [aria-expanded=true]:is(.km-chip-open,.km-evidence-chip,.km-picker-option button) {
+.km-inspector [aria-expanded=true]:is(.km-chip-open,.km-evidence-chip) {
   color: var(--ink);
   background: var(--hover);
 }
@@ -1026,86 +1032,21 @@ button.km-evidence-chip {
   position: relative;
 }
 
-.km-pop-menu {
-  position: absolute;
-  right: 0;
-  top: calc(100% + 4px);
-  z-index: 30;
-  min-width: 176px;
-  padding: 5px;
-  border-radius: 10px;
-  border: 1px solid var(--edge);
-  background: var(--control);
-  box-shadow: 0 8px 26px #0000001e;
-  display: grid;
-  gap: 2px;
-}
-
-.km-pop-menu button {
-  width: 100%;
-  justify-content: flex-start;
-  border: 0;
-  background: transparent;
-  padding: 5px 9px;
-  min-height: 28px;
-  font-size: 12.5px;
-  font-weight: 450;
-  border-radius: 7px;
-}
-
-.km-pop-menu button:hover {
-  background: var(--hover);
-}
-
-.km-pop-menu button.is-danger {
+.exp-actions button.is-danger {
   color: var(--color-text-danger, light-dark(#b42318, #ff928a));
 }
 
-.km-pop-menu hr {
+.exp-actions hr {
   border: 0;
   border-top: 1px solid var(--rule);
   margin: 3px 4px;
 }
 
-/* Evidence Picker & Stat Grid */
-.km-evidence-picker {
-  border: 1px solid var(--edge);
-  border-radius: 10px;
-  padding: 8px;
-  background: var(--paper);
-  display: grid;
-  gap: 6px;
-}
-
-.km-picker-list {
-  max-height: 170px;
-  overflow: auto;
-  display: grid;
-  gap: 3px;
-}
-
-.km-picker-option {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  padding: 3px 5px;
-  font-size: 12.5px;
-  color: var(--ink);
-  cursor: pointer;
-  border-radius: 6px;
-}
-
-.km-picker-option:hover {
-  background: var(--hover);
-}
-
-.km-picker-option input {
-  width: 15px;
-  height: 15px;
-  min-height: 0;
-  padding: 0;
-}
-
+.km-evidence-picker { display:grid;gap:6px;grid-template-columns:minmax(0,1fr) }
+.km-file-choice {display:flex;align-items:center;gap:6px;min-width:0;width:100%}
+.km-file-choice select {flex:1;min-width:0;width:0}
+.km-chip-remove svg[data-control] {width:13px;height:13px}
+.km-chip-open svg[data-control] {vertical-align:middle}
 .km-stat-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -1526,7 +1467,7 @@ dialog:has(.draft-reader:not(:empty)){width:min(1180px,94vw);max-width:94vw}
   box-shadow: inset 0 0 0 1px var(--km-pink-border);
 }
 
-.km-tree-svg .km-flow.km-manual { stroke:#C5A3ED }
+.km-tree-svg .km-flow.km-manual { stroke:light-dark(#1995ac,#61d3e5) }
 .km-tree-svg .km-flow { stroke-width:var(--km-thin-line);stroke-dasharray:3 6 }
 .km-tree-svg .km-file-line { fill:none;stroke:light-dark(#c6c7cf,#70717b);stroke-width:var(--km-thin-line) }
 .km-file { --tone:light-dark(#c8c9cf,#767680);cursor:pointer }
@@ -1537,7 +1478,7 @@ dialog:has(.draft-reader:not(:empty)){width:min(1180px,94vw);max-width:94vw}
 .km-agent-ref[aria-pressed=true] {color:var(--km-pink)}
 @media (prefers-reduced-motion:no-preference) {
   .km-tree-svg g[opacity] {transition:opacity 240ms}
-  .km-tree-svg .km-file {animation:km-reveal 280ms ease-out}
+  .km-tree-svg .km-file.is-opening {animation:km-reveal 280ms ease-out}
   .km-tree-svg .km-node-card {transition:filter 180ms,stroke 250ms}
   .km-svg-branch.is-highlighted {transition:stroke 350ms,stroke-width 350ms}
 }
@@ -1545,3 +1486,31 @@ dialog:has(.draft-reader:not(:empty)){width:min(1180px,94vw);max-width:94vw}
 @media (prefers-reduced-motion:reduce) {
   .km-tree-svg * {animation:none!important;transition:none!important}
 }
+
+/* Context directory and delivery inspector */
+.km-context {flex:none;border:1px solid var(--rule);border-radius:12px;padding:0 12px;font-size:13px;overflow-wrap:anywhere}
+.km-context summary {padding:10px 0;cursor:pointer;font-weight:600}
+.km-context summary small{float:right;font-weight:400}
+.km-context[open] {padding-bottom:12px}
+.km-context header,.km-context-actions,.km-context .km-check-evidence{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:6px 0}
+.km-context header,.km-source-item{justify-content:space-between}
+.km-context input:not([type=checkbox]),.km-context textarea{width:100%;border:1px solid var(--edge);border-radius:7px;background:var(--control);color:var(--ink);padding:7px;font:inherit;resize:vertical;margin:4px 0}
+.km-context fieldset,.km-knowledge article{min-width:0;border:1px solid var(--rule);border-radius:10px;margin:8px 0;padding:8px}
+.km-knowledge{padding:4px 0 10px;border-bottom:1px solid var(--rule);margin-bottom:12px}
+.km-knowledge p,.km-knowledge article{white-space:pre-wrap}
+.km-context .km-source-item{display:flex;width:100%;border:0;background:transparent;text-align:left;padding:7px 5px;gap:8px;white-space:normal;overflow-wrap:anywhere}
+.km-context .km-source-item:hover{background:var(--hover)}
+.km-context .km-delivery{align-items:flex-start;flex-direction:column;gap:2px;padding-left:12px;border-left:2px solid var(--km-pink);border-radius:2px 8px 8px 2px;margin-top:6px}
+.km-context .km-delivery.manual{border-color:light-dark(#1995ac,#61d3e5)}
+.km-tree-svg.has-receipts .km-flow[role=button]{cursor:pointer;pointer-events:stroke}
+.km-tree-svg.has-receipts .km-flow[role=button]:is(:hover,:focus-visible){stroke-width:3px}
+.km-tree-svg.is-projection .km-flow{animation:none}
+
+.km-context .km-check-evidence input[type=checkbox]{flex:0 0 14px;width:14px;height:14px;min-height:14px;padding:0;margin:0}
+.km-context .km-check-evidence{flex-wrap:nowrap;justify-content:flex-start}
+.km-context .km-knowledge .km-card-text{display:block;min-width:0;overflow-wrap:anywhere}
+.km-context .km-card-text article{border:none;padding:0;margin:0;white-space:normal}
+.km-context .km-card-text p{margin:3px 0}
+.km-context .km-card-text .katex-display{overflow:auto}
+.km-context .km-source-item span{min-width:0}
+.km-context .km-source-item small{flex-shrink:0;max-width:100%}

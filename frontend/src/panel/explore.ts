@@ -1,5 +1,6 @@
-import { pdfPages } from './render';
-import { renderFile } from './preview';
+import { chooseFiles, fillFiles } from '../controls';
+import { pdfPages, renderKnowledge } from './render';
+import { renderFile, nativeFirst } from './preview';
 import {
   setVisibleChats,
   visibleChats,
@@ -49,6 +50,7 @@ import {
   closePreview,
   workspaceBody,
   openPreview,
+  activatePreview,
   previewOutput,
   extOf,
 } from './reader';
@@ -105,7 +107,7 @@ function createHostBridge() {
       return show(tab, true, true);
     },
     selectExperiment,
-    mountInlinePreview,
+    mountInlinePreview, renderKnowledge,
     renderDraft,
     evidencePages,
     readDocBase64: readDoc,
@@ -485,10 +487,7 @@ function documentImport(label, accept, receive, error, setBusy, limit = 0) {
   picker.type = 'file';
   picker.hidden = true;
   picker.accept = accept;
-  const choose = toolButton(label, 'plus', () => {
-    picker.value = '';
-    picker.click();
-  });
+  const choose = toolButton(label, 'upload', () => chooseFiles(picker));
   choose.type = 'button';
   picker.onchange = async () => {
     const file = picker.files[0];
@@ -776,12 +775,9 @@ async function publicationForm(action) {
     busy = false;
   function choose(name = '') {
     target = name;
-    picker.value = '';
-    picker.multiple = !name;
-    picker.accept = name ? '.md' : '';
-    picker.click();
+    chooseFiles(picker, name ? '.md' : '', !name);
   }
-  const plus = toolButton('添加文件', 'plus', () => choose(fill ? slots[0] : ''));
+  const plus = toolButton('添加文件', 'upload', () => choose(fill ? slots[0] : ''));
   plus.type = cancel.type = 'button';
   cancel.onclick = () => form.closest('dialog').close();
   const actions = row(plus, cancel, ok);
@@ -1095,42 +1091,44 @@ async function inheritExperiment(n, name) {
 }
 async function resultPicker(n, name = '', cite = false) {
   const { files } = await lineCall('files', { version: String(n), ...(cite ? { action: 'cite' } : {}) });
-  const form = node('form'),
-    list = node('div', null, 'browser-rows');
   const title = cite ? '引用实验成果' : name;
+  const candidates = Object.keys(files).sort().filter(path =>
+    (!name || path.split('/')[0] === name) &&
+    (!cite || /\.(pdf|png|webp|jpe?g|md|txt|jsonl?|csv|tex|rst|html?)$/i.test(path)));
+  if (!candidates.length) return info('暂无可用的实验成果。');
+  const form = node('form');
+  const search = input('筛选成果');
+  search.type = 'search';
+  search.setAttribute('aria-label', '筛选成果');
+  const list = node('select', null, 'picker');
+  list.setAttribute('aria-label', '选择成果文件');
+  const field = node('label', null, 'km-file-choice');
+  field.append(icon('file'), list);
   const cancel = node('button', '取消');
+  const next = node('button', cite ? '继续' : '预览', 'accent');
   cancel.type = 'button';
   cancel.onclick = () => form.closest('dialog').close();
-  const search = input('筛选成果');
-  let value;
-  for (const path of Object.keys(files).sort()) {
-    if (name && path.split('/')[0] !== name) continue;
-    if (cite && !/\.(pdf|png|webp|jpe?g|md|txt|jsonl?|csv|tex|rst|html?)$/i.test(path)) continue;
-    const b = node('button', null, 'browser-item');
-    b.type = 'button';
-    b.title = path;
-    b.append(
-      fileIcon(path),
-      node('span', name ? path.slice(name.length + 1) : path),
-      node('small', size(files[path])),
-    );
-    b.onclick = () => {
-      value = 'outputs/' + path;
-      form.closest('dialog').close('ok');
-    };
-    list.append(b);
-  }
-  if (!list.childElementCount) {
-    info('暂无可用的实验成果。');
-    return;
-  }
-  search.oninput = () => {
-    for (const b of list.querySelectorAll('button'))
-      b.hidden = !b.title.toLowerCase().includes(search.value.toLowerCase());
+  const update = () => {
+    next.disabled = !list.value;
+    list.title = list.value || '选择成果文件';
+    field.firstElementChild.replaceWith(list.value ? fileIcon(list.value) : icon('file'));
   };
-  form.onsubmit = (e) => e.preventDefault();
-  form.append(node('h3', title), search, list, row(cancel));
-  if (await showForm(form, title)) return value;
+  const filter = () => {
+    const query = search.value.trim().toLowerCase();
+    fillFiles(list, '选择成果文件', candidates.filter(path => path.toLowerCase().includes(query)).map(path => ({
+      path, group:path.split('/')[0], label:path.slice(path.indexOf('/')+1) + ' · ' + size(files[path]),
+    })), list.value);
+    update();
+  };
+  list.onchange = update;
+  search.oninput = filter;
+  filter();
+  form.onsubmit = e => {
+    e.preventDefault();
+    if (list.value) form.closest('dialog').close('ok');
+  };
+  form.append(node('h3', title), search, field, row(cancel, next));
+  if (await showForm(form, title)) return 'outputs/' + list.value;
 }
 async function oldResults(n, name) {
   const path = await resultPicker(n, name);
@@ -1153,7 +1151,10 @@ async function openSyncReader(version, experiment) {
 }
 async function previewDocument(n, path, compare = false) {
   const experiment = path.startsWith('outputs/') ? path.split('/')[1] : undefined;
-  if (!(await openSyncReader(n, experiment))) return;
+  const workspace = state;
+  const scopeDoc = {id:workspace.id, version:String(n), path, ...(compare ? {action:'compare'} : {})};
+  if (!experiment && await nativeFirst(scopeDoc, () => state === workspace)) return;
+  if (state !== workspace || !(await openSyncReader(n, experiment))) return;
   if (experiment) {
     const owner = state;
     const scope = {id: owner.id, experiment};
@@ -1166,7 +1167,9 @@ async function previewDocument(n, path, compare = false) {
     return;
   }
   const title = docTitles[path] ? '主线 ' + n + ' · ' + docTitles[path] : path.split('/').pop();
-  const item = openPreview(compare ? title + ' · 对照' : title, { version: String(n), path, action: compare ? 'diff' : '' });
+  if (activatePreview(scopeDoc)) return;
+  const item = openPreview(compare ? title + ' · 对照' : title, scopeDoc);
+  item.nativeScope = scopeDoc;
   try {
     const bytes = from64(await readDoc(n, path));
     if (!item.current()) return;

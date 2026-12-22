@@ -4,6 +4,36 @@ use rusqlite::{params, Connection, TransactionBehavior};
 use serde_json::{json, Value};
 use std::{fs, path::Path, time::Duration};
 pub const AGENTS: [&str; 2] = ["codex", "antigravity"];
+// Keep the legacy reference projection readable by previous clients. The additive
+// journal distinguishes repeated reads, citations and revisions within a turn.
+fn journal(db: &Connection) -> Result<()> {
+    db.execute_batch("CREATE TABLE IF NOT EXISTS context_event(
+       seq INTEGER PRIMARY KEY,id TEXT NOT NULL,agent TEXT NOT NULL,turn TEXT NOT NULL,
+       source TEXT NOT NULL,revision TEXT NOT NULL,origin TEXT NOT NULL,locator TEXT NOT NULL,
+       at INTEGER NOT NULL DEFAULT(unixepoch()), UNIQUE(id,agent,turn,source,revision,origin,locator));
+       CREATE INDEX IF NOT EXISTS context_sources ON context_event(id,agent,source,revision);
+       CREATE TRIGGER IF NOT EXISTS forget_context_events AFTER UPDATE OF state ON conversation WHEN new.state='deleted' BEGIN
+       DELETE FROM context_event WHERE id=new.id;
+       END;")?;
+    Ok(())
+}
+
+pub fn record(
+    db: &Connection,
+    id: &str,
+    agent: &str,
+    turn: &str,
+    source: &str,
+    revision: &str,
+    origin: &str,
+    locator: &str,
+) -> Result<()> {
+    if db.execute("INSERT OR IGNORE INTO context_event(id,agent,turn,source,revision,origin,locator) SELECT id,?,?,?,?,?,? FROM conversation WHERE id=? AND state='ready'",params![agent,turn,source,revision,origin,locator,id])?!=0{
+        db.execute("INSERT OR REPLACE INTO reference VALUES(?,?,?,?,?,'manual','delivered')",params![id,agent,turn,source,revision])?;
+    }
+    Ok(())
+}
+
 pub fn open(root: &Path) -> Result<Connection> {
     let dir = root.join("conversations");
     if dir.is_symlink() {
@@ -27,12 +57,14 @@ pub fn open(root: &Path) -> Result<Connection> {
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
     }
     if db.query_row("pragma user_version", [], |r| r.get::<_, i64>(0))? == 1 {
+        journal(&db)?;
         return Ok(db);
     }
     db.execute_batch("pragma journal_mode=WAL;")?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     if tx.query_row("pragma user_version", [], |r| r.get::<_, i64>(0))? == 1 {
         tx.commit()?;
+        journal(&db)?;
         return Ok(db);
     }
     tx.execute_batch("
@@ -111,6 +143,7 @@ pub fn open(root: &Path) -> Result<Connection> {
             tx.execute_batch(&format!("INSERT OR IGNORE INTO panel_pins SELECT p.server,p.workspace,p.kind,coalesce(b.id,p.target) FROM old_{agent}.panel_pins p LEFT JOIN binding b ON b.agent='{agent}' AND b.local=p.target;"))?;
         }
     }
+    journal(&tx)?;
     tx.execute_batch("PRAGMA user_version=1")?;
     tx.commit()?;
     Ok(db)
@@ -122,35 +155,188 @@ pub fn references(
 ) -> Result<std::collections::HashMap<String, Value>> {
     // Two scoped queries regardless of conversation count. Body and attachment columns stay private.
     let mut all = std::collections::HashMap::<String, Value>::new();
-    let mut stmt=db.prepare("SELECT id,agent FROM conversation JOIN binding USING(id) WHERE server=? AND workspace=? AND state!='deleted'")?;
+    let mut stmt=db.prepare("WITH queue AS (SELECT binding, sum(delivered=0) AS waiting,sum(delivered<0) AS stale FROM chat_injections WHERE delivered<=0 AND kind IN ('citation','revision','init') GROUP BY binding)
+    SELECT id,agent,coalesce(waiting,0),coalesce(stale,0) FROM conversation JOIN binding USING(id)
+    LEFT JOIN queue ON queue.binding=CASE WHEN agent='codex' THEN 'codex:'||local ELSE local END
+    WHERE server=? AND workspace=? AND state!='deleted'")?;
     let mut rows = stmt.query([server, workspace])?;
     while let Some(r) = rows.next()? {
         let id: String = r.get(0)?;
         let agent: String = r.get(1)?;
-        all.entry(id).or_insert_with(|| json!({}))[agent] = json!({"current":[],"latest":[]});
+        all.entry(id).or_insert_with(|| json!({}))[agent] = json!({"current":[],"latest":[],"waiting":r.get::<_,i64>(2)?,"stale":r.get::<_,i64>(3)?});
     }
     let mut stmt=db.prepare("WITH active AS (
       SELECT r.id,r.agent,r.source,r.kind,max(r.rowid) AS last FROM reference r
       JOIN conversation c USING(id) WHERE c.server=? AND c.workspace=? AND c.state!='deleted'
       GROUP BY r.id,r.agent,r.source,r.kind
     ), latest AS (SELECT id,agent,max(last) AS task FROM active GROUP BY id,agent)
-    SELECT r.id,r.agent,r.source,r.kind,r.version,r.turn,r.turn=t.turn FROM active a
+    SELECT r.id,r.agent,r.source,r.kind,r.version,r.turn,r.turn=t.turn,
+        coalesce((SELECT json_group_array(json_object('origin',e.origin,'range',e.locator,'time',e.at,'revision',e.revision,'turn',e.turn))
+         FROM context_event e WHERE r.kind='manual' AND e.seq IN (
+           SELECT max(h.seq) FROM context_event h
+           WHERE h.id=r.id AND h.agent=r.agent AND h.source=r.source AND h.revision=r.version
+           GROUP BY h.origin,h.locator
+           UNION SELECT h.seq FROM context_event h
+           WHERE h.id=r.id AND h.agent=r.agent AND h.turn=r.turn AND h.source=r.source
+         )), '[]') FROM active a
     JOIN latest l USING(id,agent) JOIN reference r ON r.rowid=a.last JOIN reference t ON t.rowid=l.task
     WHERE r.status!='withdrawn' ORDER BY r.rowid")?;
     let mut rows = stmt.query(params![server, workspace])?;
     while let Some(r) = rows.next()? {
         let id: String = r.get(0)?;
         let agent: String = r.get(1)?;
-        let item = json!({"source":r.get::<_,String>(2)?,"kind":r.get::<_,String>(3)?,"version":r.get::<_,String>(4)?,"turn":r.get::<_,String>(5)?});
+        let events: Value = serde_json::from_str(&r.get::<_, String>(7)?)?;
+        let item = json!({"events":events,"source":r.get::<_,String>(2)?,"kind":r.get::<_,String>(3)?,"version":r.get::<_,String>(4)?,"turn":r.get::<_,String>(5)?});
         let Some(target) = all.get_mut(&id).and_then(|m| m.get_mut(&agent)) else {
             continue;
         };
         target["current"].as_array_mut().unwrap().push(item.clone());
         if r.get::<_, bool>(6)? {
-            target["latest"].as_array_mut().unwrap().push(item)
+            // The current revision can have multiple origins across turns.
+            // Keep the last-turn projection restricted to that delivery.
+            let mut latest = item;
+            let turn = latest["turn"].clone();
+            latest["events"]
+                .as_array_mut()
+                .unwrap()
+                .retain(|event| event["turn"] == turn);
+            target["latest"].as_array_mut().unwrap().push(latest)
         }
     }
     Ok(all)
+}
+
+// Consume only inside the delivery transaction. Failed desktop writes roll
+// back both the queue and its receipts, leaving the next bound prompt eligible.
+// Delayed deliveries are authorized at consumption, not just when the panel
+// scheduled them. A network failure leaves the queue untouched for retry.
+pub fn check_pending(db: &Connection, id: &str, agent: &str, local: &str) -> Result<()> {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use sha2::{Digest, Sha256};
+    let target = if agent == "codex" {
+        format!("codex:{local}")
+    } else {
+        local.to_owned()
+    };
+    let mut stmt=db.prepare("SELECT id,kind,payload FROM chat_injections WHERE binding=? AND delivered=0 AND kind IN ('init','revision','citation')")?;
+    let queued = stmt
+        .query_map([target], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    if queued.is_empty() {
+        return Ok(());
+    }
+    let (s,w,n,k,reg,raw)=db.query_row(&format!("SELECT c.server,c.workspace,c.experiment,t.edition,t.registration,t.cursor FROM conversation c JOIN {agent}_chat_context t ON t.binding=? WHERE c.id=? AND c.state='ready'"),params![local,id],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,u64>(3)?,r.get::<_,String>(4)?,r.get::<_,String>(5)?)))?;
+    let cursor: Value = serde_json::from_str(&raw)?;
+    let mut remote = crate::remote::Connection::default();
+    for (key, kind, payload) in queued {
+        if kind != "citation"
+            && cursor["policy"] != 2
+            && !payload.contains("Current causal context")
+        {
+            continue;
+        }
+        let h = Host::delivery_check(agent)?;
+        let mut args = json!({"server":s,"workspace":w,"id":reg,"version":k,"ceiling":k});
+        if kind == "citation" {
+            let Ok(info) = serde_json::from_str::<Value>(&payload) else {
+                db.execute(
+                    "UPDATE chat_injections SET delivered=-1,payload='' WHERE id=?",
+                    [key],
+                )?;
+                continue;
+            };
+            args["action"] = json!("cite");
+            args["path"] = info["path"].clone();
+            let reply = remote
+                .read(&h, "explore_read", &args)?
+                .ok_or("引用未获确认。")?;
+            let hash = format!(
+                "{:x}",
+                Sha256::digest(STANDARD.decode(field(&reply["structuredContent"], "data")?)?)
+            );
+            if info["version"] != hash {
+                db.execute(
+                    "UPDATE chat_injections SET delivered=-1,payload='' WHERE id=?",
+                    [key],
+                )?;
+            }
+        } else {
+            let focus = if n.starts_with("@mainline-") {
+                ""
+            } else {
+                n.as_str()
+            };
+            if !focus.is_empty() {
+                args["experiment"] = json!(focus)
+            }
+            let data = remote
+                .read(&h, "mainline_read", &args)?
+                .ok_or("无法校验上下文。")?["structuredContent"]
+                .take();
+            let (_, fresh) = crate::context::snapshot(data, focus)?;
+            if fresh != cursor {
+                return Err("待发送的上下文已变化，请从面板重开对话。".into());
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn take_codex_updates(
+    tx: &Connection,
+    id: &str,
+    local: &str,
+    turn: &str,
+) -> Result<Vec<String>> {
+    check_pending(tx, id, "codex", local)?;
+    let target = format!("codex:{local}");
+    let mut items = Vec::new();
+    let mut stmt = tx.prepare(
+        "SELECT kind,payload FROM chat_injections WHERE binding=? AND delivered=0 ORDER BY id",
+    )?;
+    let rows = stmt.query_map([&target], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+    })?;
+    for row in rows {
+        let (kind, text) = row?;
+        match kind.as_str() {
+            "revision" => {
+                crate::hooks::delivered(tx, "codex", id, local, &[], turn)?;
+                items.push(text);
+            }
+            "policy" => items.push(text),
+            "citation" => {
+                let data: Value = serde_json::from_str(&text)?;
+                let source = format!("f:{}", field(&data, "path")?);
+                record(
+                    tx,
+                    id,
+                    "codex",
+                    turn,
+                    &source,
+                    field(&data, "version")?,
+                    "user",
+                    "文件",
+                )?;
+                items.push(field(&data, "text")?.to_owned());
+            }
+            _ => continue,
+        }
+    }
+    drop(stmt);
+    if !items.is_empty() {
+        tx.execute(
+            "DELETE FROM chat_injections WHERE binding=? AND delivered=0",
+            [&target],
+        )?;
+    }
+    Ok(items)
 }
 
 // Only bound host events are eligible. Never read the Codex transcript or internal steps.
@@ -195,8 +381,12 @@ pub fn codex_hook(root: &Path, event: &Value) -> Result<Value> {
     }
     let mut result = json!({});
     if name == "UserPromptSubmit" {
+        let mut items = take_codex_updates(&tx, &id, &local, turn)?;
         if let Some(context) = pending(&tx, "codex", &id, &local)? {
-            result = json!({"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":context}});
+            items.push(context);
+        }
+        if !items.is_empty() {
+            result = json!({"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":items.join("\n")}});
         }
     }
     tx.commit()?;
@@ -252,11 +442,45 @@ impl Host {
             return Ok(());
         };
         let v = &data["structuredContent"];
+        if v["view"] == "catalog" {
+            return Ok(());
+        }
         let revision = v
             .get("revision")
-            .map(Value::to_string)
+            .filter(|v| !v.is_null())
+            .map(|v| {
+                v.as_str()
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| v.to_string())
+            })
             .unwrap_or_else(|| format!("M{cap}"));
-        let source = if name == "read_file" {
+        let locator = match v["view"].as_str() {
+            Some("card") => "知识卡".to_owned(),
+            _ if v["pointer"].is_string() => format!(
+                "{} · {}",
+                args["start"].as_u64().unwrap_or(1),
+                field(v, "pointer")?
+            ),
+            Some("section") => format!(
+                "{} · 第 {} 行起 · {} 行",
+                field(v, "document")?,
+                v["start"],
+                v["lines"]
+            ),
+            _ if name == "read_file" && v["text"].is_string() => format!(
+                "第 {} 行起 · {} 行",
+                args["start"].as_u64().unwrap_or(1),
+                field(v, "text")?.lines().count()
+            ),
+            _ if name == "read_file" => "图像".to_owned(),
+            _ => "主线资料".to_owned(),
+        };
+        if v["view"] == "section" && v["text"] == "" {
+            return Ok(());
+        }
+        let source = if v["view"] == "section" {
+            format!("v:{}", v["version"])
+        } else if name == "read_file" {
             if v["text"].as_str().is_none_or(str::is_empty)
                 && !v["mime"].as_str().is_some_and(|s| s.starts_with("image/"))
             {
@@ -288,7 +512,7 @@ impl Host {
             .unwrap_or_else(|| format!("read-{}", rand::random::<u64>()));
         let tx = db.unchecked_transaction()?;
         let mut delivered = std::collections::BTreeSet::from([source]);
-        if name == "mainline_read" {
+        if name == "mainline_read" && v.get("view").is_none() {
             if let Some(n) = v["version"].as_i64().filter(|n| *n <= cap) {
                 delivered.insert(format!("v:{n}"));
             }
@@ -307,7 +531,16 @@ impl Host {
             }
         }
         for source in delivered {
-            tx.execute("INSERT OR REPLACE INTO reference SELECT id,?,?,?,?,'manual','delivered' FROM conversation WHERE id=? AND state='ready'",params![self.client,turn,source,revision,id])?;
+            record(
+                &tx,
+                &id,
+                self.client,
+                &turn,
+                &source,
+                &revision,
+                "agent",
+                &locator,
+            )?;
         }
         tx.commit()?;
         Ok(())

@@ -520,7 +520,6 @@ function mountMonitor(scope, deliberate = false) {
     restart();
   }
   const chooser = select({}, '', selectSession, '会话');
-  chooser.prepend(icon('terminal'));
   status.setAttribute('role', 'status');
   const panes = [monitorPane('计算资源', toggle), monitorPane('终端', toggle, chooser)];
   stack.append(panes[0].pane, split, panes[1].pane);
@@ -642,7 +641,7 @@ function mountMonitor(scope, deliberate = false) {
     options(chooser, items, value);
     if (!names.length) {
       chooser.disabled = true;
-      chooser.querySelector('.value').textContent = '暂无实验';
+      chooser.options[0].text = '暂无实验';
       chooser.title = '当前工作区没有实验目录';
     }
   }

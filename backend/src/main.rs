@@ -11,6 +11,7 @@ mod host;
 mod layout;
 mod lifecycle;
 mod memory;
+mod planning;
 mod panel;
 mod publication;
 mod reader;

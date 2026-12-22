@@ -10,10 +10,11 @@ fn running() -> R<Vec<String>> {
     let proc = Command::new("tmux")
         .env("LC_ALL", "C")
         .args([
+            "-u",
             "list-panes",
             "-a",
             "-F",
-            "#{session_name}\t#{pane_dead}\t#{pane_current_command}",
+            "#{session_name}\t#{pane_dead}",
         ])
         .output();
     if proc
@@ -35,15 +36,19 @@ fn running() -> R<Vec<String>> {
             .any(|s| err.contains(s)),
         "无法核实 tmux 状态。",
     )?;
-    Ok(String::from_utf8(out.stdout)?
-        .lines()
-        .filter(|s| s.contains("\t0\t"))
-        .map(str::to_owned)
-        .collect())
+    let mut sessions = vec![];
+    for row in String::from_utf8(out.stdout)?.lines() {
+        match row.rsplit_once('\t') {
+            Some((name, "0")) => sessions.push(name.to_owned()),
+            Some((_, "1")) => (),
+            _ => return Err("无法核实 tmux 状态。".into()),
+        }
+    }
+    Ok(sessions)
 }
 pub fn idle(n: &str, paths: &[PathBuf]) -> R<()> {
     check(
-        !running()?.iter().any(|s| s.split('\t').next() == Some(n)),
+        !running()?.iter().any(|s| s == n),
         "同名 tmux 会话仍在运行。",
     )?;
     let root = std::env::current_dir()?;

@@ -1,13 +1,17 @@
 use super::*;
 use std::collections::BTreeMap;
 fn output(program: &str, args: &[&str]) -> R<String> {
+    // In the C locale tmux otherwise replaces tabs and non-ASCII output with underscores.
+    let utf8 = (program == "tmux").then_some("-u");
     let mut cmd = Command::new("timeout");
     cmd.args(["5", program])
+        .args(utf8)
         .args(args)
         .env("LC_ALL", "C")
         .stdin(Stdio::null());
     let output = match cmd.output() {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Command::new(program)
+            .args(utf8)
             .args(args)
             .env("LC_ALL", "C")
             .stdin(Stdio::null())

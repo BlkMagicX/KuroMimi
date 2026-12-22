@@ -35,13 +35,13 @@ fn guard(root: &Path, e: &Value) -> Result<Value> {
     if let Some(tid) = e["conversationId"].as_str().filter(|s| !s.is_empty()) {
         if has_db(root) && memory::open(root)?.query_row("SELECT EXISTS(SELECT 1 FROM antigravity_chats WHERE thread=? AND experiment LIKE '@mainline-%')",[tid],|r|r.get::<_,bool>(0))?{
             let tool=["","mcp_kuromimi_","mcp__kuromimi__","kuromimi."].iter()
-                .any(|prefix| matches!(name.strip_prefix(prefix),Some("theory_read"|"math_check")));
+                .any(|prefix| matches!(name.strip_prefix(prefix),Some("theory_read"|"math_check"|"theory_manage")));
             let public_url=name=="read_url_content" && ["Url","URL","url"].iter().find_map(|&k|args[k].as_str())
                 .is_some_and(|s|s.starts_with("https://")||s.starts_with("http://"));
             if tool || public_url || matches!(name,"search_web"|"web_search"|"view_content_chunk"){
                 return Ok(json!({"decision":"allow"}));
             }
-            return Ok(json!({"decision":"deny","reason":"主线对话仅允许检索文献、查阅资料和数学验算。"}))
+            return Ok(json!({"decision":"deny","reason":"主线对话可规划科研工作，执行请前往实验对话。"}))
         }
     }
     if matches!(
@@ -145,12 +145,12 @@ pub fn delivered(
     if let Some(valid) = c["valid"].as_object() {
         for (name, m) in valid {
             if m["version"].as_u64().is_some_and(|n| n <= edition) {
-                versions.insert(format!("e:{name}"), stamp(m, "modified"));
+                versions.insert(format!("e:{name}"), stamp(m, "sourceRevision"));
             }
         }
     }
     if let Some(exp) = c["focus"]["experiment"].as_str() {
-        versions.insert(format!("e:{exp}"), edition.to_string());
+        versions.insert(format!("e:{exp}"), stamp(&c["focus"], "sourceRevision"));
     }
     let mut stmt=db.prepare("SELECT source FROM reference WHERE id=? AND agent=? AND kind='auto' GROUP BY source HAVING max(rowid) AND status!='withdrawn'")?;
     let prior = stmt
@@ -210,6 +210,7 @@ fn agy(root: &Path, e: &Value) -> Result<Value> {
     let mut db = memory::open(root)?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let Some((id,local))=tx.query_row("SELECT c.id,b.local FROM conversation c JOIN binding b USING(id) JOIN antigravity_chats n ON n.binding=b.local WHERE b.agent='antigravity' AND n.thread=? AND c.state NOT IN ('archived','deleted') AND n.state NOT IN ('archived','deleted')",[tid],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))).optional()? else{return Ok(json!({}))};
+    memory::check_pending(&tx, &id, "antigravity", &local)?;
     let queued=tx.prepare("SELECT id,kind,payload FROM chat_injections WHERE binding=? AND delivered=0 ORDER BY kind!='init',id")?.query_map([&local],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
     let turn = format!("{:032x}", rand::random::<u128>());
     let init = queued.iter().any(|(_, k, _)| k == "init");
@@ -223,7 +224,28 @@ fn agy(root: &Path, e: &Value) -> Result<Value> {
     }
     let mut steps = vec![];
     for (key, kind, text) in queued {
+        let structured = kind == "citation" && text.starts_with('{');
+        let text = if structured {
+            let data: Value = serde_json::from_str(&text)?;
+            let body = field(&data, "text")?;
+            if !body.contains("Image snapshot saved at:") && !body.contains("Rendered PDF pages") {
+                memory::record(
+                    &tx,
+                    &id,
+                    "antigravity",
+                    &turn,
+                    &format!("f:{}", field(&data, "path")?),
+                    field(&data, "version")?,
+                    "user",
+                    "文件",
+                )?;
+            }
+            body.to_owned()
+        } else {
+            text
+        };
         if kind == "citation"
+            && !structured
             && !text.contains("Image snapshot saved at:")
             && !text.contains("Rendered PDF pages")
         {

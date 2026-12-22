@@ -28,10 +28,10 @@
   <form id="switch-form">
     <h3 id="switch-title">切换工作区</h3>
     <div id="scope">
-      <label>服务器<button id="server" type="button"></button></label>
-      <label>工作区<button id="workspace" type="button"></button></label>
+      <label>服务器<select id="server"></select></label>
+      <label>工作区<select id="workspace"></select></label>
       <label id="manual-path" hidden>远程路径<input id="path" placeholder="/home/user/project" spellcheck="false" autocomplete="off"></label>
-      <label>环境<button id="env" type="button"></button></label>
+      <label>环境<select id="env"></select></label>
     </div>
     <p id="switch-error" role="alert"></p>
     <div class="row">

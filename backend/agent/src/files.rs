@@ -21,7 +21,7 @@ fn walk(dir: &Path, visit: &mut impl FnMut(&Path) -> R<bool>) -> R<()> {
 fn published(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     !lower.ends_with(".partial.csv") && !lower.ends_with(".tmp.csv") &&
-    lower.rsplit_once('.').is_some_and(|(_,ext)|"pdf png svg jpg jpeg eps tif tiff webp csv json jsonl md markdown html htm txt docx tex rst ipynb".split_whitespace().any(|s|s==ext))
+    lower.rsplit_once('.').is_some_and(|(_,ext)|"pdf png svg jpg jpeg eps tif tiff webp csv tsv json jsonl md markdown html htm txt docx tex rst ipynb".split_whitespace().any(|s|s==ext))
 }
 impl Workspace {
     fn theory_visible(&self, p: &Path) -> bool {
@@ -160,6 +160,53 @@ impl Workspace {
             }
             _ => {
                 check(p.is_file(), "Expected a regular file")?;
+                let stamp = |path: &Path| -> R<_> {
+                    let m = path.metadata()?;
+                    Ok((
+                        m.dev(),
+                        m.ino(),
+                        m.len(),
+                        m.mtime(),
+                        m.mtime_nsec(),
+                        m.ctime(),
+                        m.ctime_nsec(),
+                    ))
+                };
+                let initial = stamp(&p)?;
+                let expected = a["expectedRevision"].as_str();
+                let mut revision = V::Null;
+                if expected.is_some()
+                    || (cap.is_some() && p.starts_with("outputs") && initial.2 <= 24 << 20)
+                {
+                    let digest = tree::knowledge::file_hash(p.to_str().ok_or("无效路径。")?)?;
+                    check(
+                        expected.is_none_or(|s| s == digest),
+                        "证据已变化，请重新核对知识卡。",
+                    )?;
+                    revision = json!(digest);
+                }
+                if let Some(pointer) = a["pointer"].as_str() {
+                    check(
+                        pointer.starts_with('/') && initial.2 <= 24 << 20,
+                        "请核对 JSON 路径或文件大小。",
+                    )?;
+                    let source = fs::read_to_string(&p)?;
+                    let record = match p.extension().and_then(|v| v.to_str()) {
+                        Some("json") => source.as_str(),
+                        Some("jsonl") => source
+                            .lines()
+                            .nth((a["start"].as_u64().unwrap_or(1) - 1) as usize)
+                            .ok_or("记录不存在。")?,
+                        _ => return Err("字段定位只支持 JSON 和 JSONL。".into()),
+                    };
+                    let doc: V = serde_json::from_str(record)?;
+                    let value = doc.pointer(pointer).ok_or("字段不存在。")?.to_string();
+                    check(
+                        value.len() <= 150000 && initial == stamp(&p)?,
+                        "请缩小范围并复核文件版本。",
+                    )?;
+                    return Ok(json!({"revision":revision,"text":value,"pointer":pointer}));
+                }
                 if theory {
                     let ext = p
                         .extension()
@@ -178,7 +225,10 @@ impl Workspace {
                             "jpg" => "image/jpeg".into(),
                             _ => format!("image/{ext}"),
                         };
-                        return Ok(json!({"mime":mime,"image":STANDARD.encode(bytes)}));
+                        check(initial == stamp(&p)?, "文件已变化。")?;
+                        return Ok(
+                            json!({"mime":mime,"image":STANDARD.encode(bytes),"revision":revision}),
+                        );
                     }
                 }
                 if let Some(offset) = a["offset"].as_u64() {
@@ -208,7 +258,7 @@ impl Workspace {
                 let start = a["start"].as_u64().unwrap_or(1).saturating_sub(1) as usize;
                 let count = a["lines"].as_u64().unwrap_or(200).min(2000) as usize;
                 let mut content = String::new();
-                let mut reader = io::BufReader::new(File::open(p)?);
+                let mut reader = io::BufReader::new(File::open(&p)?);
                 let mut buf = vec![];
                 for index in 0..start.saturating_add(count) {
                     buf.clear();
@@ -222,7 +272,12 @@ impl Workspace {
                         break;
                     }
                 }
-                Ok(json!({"text":content.chars().take(150000).collect::<String>()}))
+                check(initial == stamp(&p)?, "文件已变化。")?;
+                let mut output = json!({"text":content.chars().take(150000).collect::<String>()});
+                if !revision.is_null() {
+                    output["revision"] = revision;
+                }
+                Ok(output)
             }
         }
     }

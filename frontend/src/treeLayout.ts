@@ -36,6 +36,7 @@ export interface PositionedSpine {
 export interface PositionedLeaf {
   experiment: string;
   titleLines: string[];
+  contentTop: number;
   version: number;
   side: 'left' | 'right';
   verdict: Verdict;
@@ -44,6 +45,7 @@ export interface PositionedLeaf {
   conclusion: string;
   evidence: string[];
   chatCount: number;
+  recent: string[];
   pinned: boolean;
   running: boolean;
   x: number;
@@ -52,7 +54,6 @@ export interface PositionedLeaf {
   h: number;
   spineX: number;
   spineY: number;
-  bundled: boolean;
 }
 
 export interface SpineEdge {
@@ -63,22 +64,16 @@ export interface SpineEdge {
   y2: number; // top (later)
 }
 
-interface BranchStem {
-  x: number;
-  joint: number;
-  center: number;
-  branches: PositionedLeaf[];
-}
-
 export interface TreeGeometry {
   width: number;
   height: number;
   spineX: number;
+  fileWidth: number;
+  gutter: number;
   goal: PositionedGoal;
   spines: PositionedSpine[]; // ordered top (Mn) to bottom (M1) for painting, causal links run upward
   leaves: PositionedLeaf[];
   spineEdges: SpineEdge[];
-  stems: BranchStem[];
 }
 
 export function recentFirst(data: ExploreState, names: string[]) {
@@ -99,6 +94,7 @@ export interface EditionGroup {
     meta: LeafMeta;
     conclusion: string;
     chatCount: number;
+    recent: string[];
     pinned: boolean;
     running: boolean;
   }>;
@@ -114,9 +110,14 @@ export function buildEditionGroups(
 ): EditionGroup[] {
   const pinnedSet = new Set(pins?.experiment || []);
   const runningSet = new Set(running || []);
-  const chatCounts = new Map<string, number>();
-  for (const c of chats) {
-    chatCounts.set(c.experiment, (chatCounts.get(c.experiment) || 0) + 1);
+  // Sort a copy so the inspector can keep its own pin order.
+  const byExperiment = new Map<string, ChatItem[]>();
+  const visible = chats.filter(c => c.state !== 'archived' && c.state !== 'deleted');
+  visible.sort((a, b) => (a.activityRank ?? Number.MAX_SAFE_INTEGER) - (b.activityRank ?? Number.MAX_SAFE_INTEGER));
+  for (const chat of visible) {
+    const group = byExperiment.get(chat.experiment) ?? [];
+    group.push(chat);
+    byExperiment.set(chat.experiment, group);
   }
 
   const versions = data.versions || [];
@@ -132,11 +133,14 @@ export function buildEditionGroups(
     for (const name of recentFirst(data, allNonArchived)) {
       const meta = normalizeLeaf(data.leaves?.[name]);
       if (validOnly && !meta.included) continue;
+      const scoped = (byExperiment.get(name) ?? []).filter(c =>
+        c.edition == null ? isHead : c.edition === version);
       leaves.push({
         name,
         meta,
         conclusion: meta.summary || data.conclusions?.[name] || '',
-        chatCount: chatCounts.get(name) || 0,
+        chatCount: scoped.length,
+        recent: meta.verdict === 'pruned' ? [] : scoped.slice(0, 2).map(c => c.note || c.title || '未命名对话'),
         pinned: pinnedSet.has(name),
         running: isHead && meta.verdict !== 'pruned' && runningSet.has(name),
       });
@@ -186,6 +190,12 @@ export function nameLines(name: string, width: number, file = false): string[] {
   return file ? [last] : [first, last];
 }
 
+const PORT_GAP = 10;
+const CARD_CORNER = 6;
+const PORT_RESERVE = 2 * (CARD_CORNER + 2 * PORT_GAP);
+const FILE_MARGIN = 16;
+const FILE_STEP = 40;
+
 export function computeTreeGeometry(
   data: ExploreState,
   chats: ChatItem[],
@@ -198,13 +208,15 @@ export function computeTreeGeometry(
   const groups = buildEditionGroups(data, chats, pins, running, validOnly);
   const SPINE_W = compact ? 154 : 204;
   const GOAL_W = compact ? 188 : 264;
-  const LEAF_W = compact ? 176 : 248;
-  const PRUNED_W = compact ? 105 : 168;
-  const LEAF_GAP_Y = 10;
+  const LEAF_W = compact ? 202 : 272;
+  const PRUNED_W = compact ? 112 : 172;
+  const LEAF_GAP_Y = 12;
   const BAND_GAP_Y = 40;
-  const BRANCH_GAP_X = compact ? 34 : 52;
-  // Keep the viewport fixed while switching the outer context arcs.
-  const padX = groups.some((g) => g.leaves.some((l) => l.meta.evidence.length)) ? 255 : compact ? 48 : 80;
+  const BRANCH_GAP_X = compact ? 48 : 84;
+  const fileWidth = compact ? 170 : 242;
+  const gutter = compact ? 80 : 120;
+  // Reserve file space only on sides that can open, independent of expansion.
+  const padding = { left: 24, right: 24 };
   const goalText = (data.goal || '').trim();
 
   // Alternate the pruned column by edition. Inclusion only changes the branch highlight.
@@ -217,18 +229,23 @@ export function computeTreeGeometry(
       const side = pruned === prunedOnLeft ? 'left' : 'right';
       const w = pruned ? PRUNED_W : LEAF_W;
       const titleLines = nameLines(item.name, w - 24);
-      const h = (pruned ? 46 : 50) + (titleLines.length - 1) * 18;
+      const fileCount = expanded.has(item.name) ? item.meta.evidence.length : 0;
+      const card = (pruned ? 50 : [56, 82, 124][item.recent.length]) + (titleLines.length - 1) * 18;
+      // Reserve distinct file ports and room for two returns above and below them.
+      const h = Math.max(card, fileCount ? (fileCount - 1) * PORT_GAP + PORT_RESERVE : 0);
+      if (item.meta.evidence.length) padding[side] = FILE_MARGIN + fileWidth + gutter;
+      else if (!pruned) padding[side] = Math.max(padding[side], compact ? 54 : 80);
       const offset = heights[side] ? heights[side] + LEAF_GAP_Y : 0;
       // An open evidence stack owns its full vertical interval, including the side gutters.
-      const slot = expanded.has(item.name) ? Math.max(h, item.meta.evidence.length * 34) : h;
+      const slot = Math.max(h, fileCount * FILE_STEP);
       heights[side] = offset + slot;
       extent[side] = Math.max(extent[side], SPINE_W / 2 + BRANCH_GAP_X + w);
-      return { item, side, w, h, titleLines, offset: offset + (slot - h) / 2 };
+      return { item, side, w, h, titleLines, contentTop: (h - card) / 2, offset: offset + (slot - h) / 2 };
     });
     return { group, items, heights };
   });
-  const spineX = padX + extent.left;
-  const width = spineX + extent.right + padX;
+  const spineX = padding.left + extent.left;
+  const width = spineX + extent.right + padding.right;
   const GOAL_H = goalText ? 54 : 38;
   const goalY = 20 + GOAL_H / 2;
   const goal: PositionedGoal = {
@@ -242,7 +259,6 @@ export function computeTreeGeometry(
   let nextY = goal.y + goal.h + 42;
   const spines: PositionedSpine[] = [];
   const leaves: PositionedLeaf[] = [];
-  const stems: BranchStem[] = [];
 
   for (const { group: g, items, heights } of rows) {
     const spineH = g.summary ? 62 : 44;
@@ -278,19 +294,12 @@ export function computeTreeGeometry(
       const row = items.filter((item) => item.side === side);
       const direction = side === 'right' ? 1 : -1;
       const joint = spineX + (direction * SPINE_W) / 2;
-      const bundled = row.length >= 5;
-      const startX = bundled ? joint + direction * BRANCH_GAP_X * 0.4 : joint;
       const last = row.length - 1;
-      const step = Math.min(10, (spineH - 24) / Math.max(1, last));
+      const step = Math.min(10, (spineH - 14) / Math.max(1, last));
       const top = centerY - heights[side] / 2;
-      const starts = row.map(({ offset, h }, i) =>
-        bundled
-          ? top + offset + h / 2 + (i === 0 ? 9 : i === last ? -9 : 0)
-          : centerY + (i - last / 2) * step,
-      );
-
-      const branches = row.map(({ item, w, h, offset, titleLines }, i) => ({
+      const branches = row.map(({ item, w, h, offset, titleLines, contentTop }, i) => ({
         titleLines,
+        contentTop,
         experiment: item.name,
         version: g.version,
         side,
@@ -300,18 +309,17 @@ export function computeTreeGeometry(
         conclusion: item.conclusion,
         evidence: item.meta.evidence,
         chatCount: item.chatCount,
+        recent: item.recent,
         pinned: item.pinned,
         running: item.running,
         x: joint + direction * BRANCH_GAP_X - (side === 'left' ? w : 0),
         y: top + offset,
         w,
         h,
-        spineX: startX,
-        spineY: starts[i],
-        bundled,
+        spineX: joint,
+        spineY: centerY + (i - last / 2) * step,
       }));
       leaves.push(...branches);
-      if (bundled) stems.push({ x: startX, joint, center: centerY, branches });
     }
   }
 
@@ -344,12 +352,21 @@ export function computeTreeGeometry(
     width,
     height,
     spineX,
+    fileWidth,
+    gutter,
     goal,
     spines,
     leaves,
     spineEdges,
-    stems,
   };
+}
+
+// Both layers use the same band of ports. Files take the middle of the
+// card and context arcs use the remaining space on either side.
+function filePorts(leaf: PositionedLeaf, expanded: Set<string>) {
+  const count = expanded.has(leaf.experiment) ? leaf.evidence.length : 0;
+  const step = count > 1 ? Math.min(18, (leaf.h - PORT_RESERVE) / (count - 1)) : 0;
+  return { step, radius: count ? step * (count - 1) / 2 : 0 };
 }
 
 // Route shared history once along the trunk. Peers join the focus on its outer side.
@@ -362,7 +379,7 @@ export function contextFlow(
   expanded = new Set<string>(),
 ) {
   const branches = new Set<PositionedLeaf>();
-  const arcs: Array<{ source: string; d: string }> = [];
+  const arcs: Array<{ source: string; d: string; terminal: boolean }> = [];
   const target =
     selected.kind === 'leaf'
       ? geo.leaves.find((l) => l.version === selected.version && l.experiment === selected.experiment)
@@ -415,41 +432,40 @@ export function contextFlow(
       first = Math.min(first, leaf.version);
     }
   }
-  // Keep the entire outer edge free for third-level links. Route peer
-  // context through the existing inward branches once this side opens.
-  if (target && peers.length && geo.leaves.some(l =>
-    l.version === last && l.side === target.side && expanded.has(l.experiment) && l.evidence.length)) {
-    for (const peer of peers) branches.add(peer);
-    peers.length = 0;
-  }
   if (target) {
     const sign = target.side === 'right' ? 1 : -1;
-    const x = (sign > 0 ? target.x + target.w : target.x) + sign * 4;
+    const x = (sign > 0 ? target.x + target.w : target.x) + sign * 1.5;
     const center = target.y + target.h / 2;
-    const span = target.h / 2 - 11;
     const gap = sign > 0 ? geo.width - x : x;
-    const max = (gap > 200 ? gap - 184 : gap) * 1.22;
+    const maxWidth = Math.min(geo.gutter * 0.56, gap - 8);
+    const inner = filePorts(target, expanded).radius + PORT_GAP;
+    const outer = target.h / 2 - CARD_CORNER;
+    // A shared endpoint is needed only if the available height or width runs out.
+    const capacity = Math.max(1, 1 + Math.floor(Math.min(
+      (outer - inner) / PORT_GAP, (maxWidth - 28) / 14,
+    )));
     const above = peers.filter((p) => p.y < target.y).length;
     peers.forEach((peer, i) => {
       const up = i < above;
       const rank = up ? above - i : i - above + 1;
       const count = up ? above : peers.length - above;
-      const y = peer.y + peer.h / 2;
-      const end = center + ((up ? -1 : 1) * (rank - 0.5) * span) / count;
-      const bend =
-        x + sign * Math.min(max, 42 + (rank - 1) * Math.min(25, (max - 42) / Math.max(1, count - 1)));
-      let d = `M ${x} ${y} C ${bend} ${y}, ${bend} ${end}, ${x} ${end}`;
-      // Dense groups share a lane. Only the farthest source draws the return path.
-      if (count > 4) {
-        const lane = x + sign * 32;
-        const step = up ? 14 : -14;
-        d = `M ${x} ${y} Q ${lane} ${y} ${lane} ${y + step}`;
-        if (rank === count) {
-          const join = center - step / 2;
-          d += ` V ${join - step} Q ${lane} ${join} ${x} ${join}`;
-        }
-      }
-      arcs.push({ source: peer.experiment, d });
+      const side = up ? -1 : 1;
+      const offset = expanded.has(peer.experiment) && peer.evidence.length
+        ? filePorts(peer, expanded).radius + 15 : 0;
+      const y = peer.y + peer.h / 2 - side * offset;
+      const ports = Math.min(count, capacity);
+      const port = Math.min(rank, ports);
+      const pitch = Math.min(16, (outer - inner) / Math.max(1, ports - 1));
+      const inset = (inner + outer) / 2 + ((ports + 1) / 2 - port) * pitch;
+      const end = center + side * inset;
+      const shared = count > ports && port === ports;
+      const join = shared ? x + sign * 13 : x;
+      const distance = Math.abs(y - end);
+      const span = Math.min(maxWidth - 14 * (ports - port), 24 + distance * 0.17 + (rank - 1) * 8);
+      const bend = x + sign * span * 4 / 3;
+      let d = `M ${x} ${y} C ${bend} ${y}, ${bend} ${end}, ${join} ${end}`;
+      if (shared && rank === ports) d += ` H ${x}`;
+      arcs.push({ source: peer.experiment, d, terminal: rank <= ports });
     });
   }
   return {
@@ -468,17 +484,22 @@ export function evidenceLayout(geo: TreeGeometry, expanded: Set<string>) {
     if (!leaf.evidence.length || !expanded.has(leaf.experiment)) return [];
     const sign = leaf.side === 'right' ? 1 : -1;
     const start = sign > 0 ? leaf.x + leaf.w : leaf.x;
-    const x = sign > 0 ? geo.width - 184 : 14;
-    const end = sign > 0 ? x : x + 170;
+    const x = sign > 0 ? geo.width - geo.fileWidth - FILE_MARGIN : FILE_MARGIN;
+    const end = sign > 0 ? x : x + geo.fileWidth;
     const center = leaf.y + leaf.h / 2;
-    const step = Math.min(12, (leaf.h - 18) / Math.max(1, leaf.evidence.length - 1));
+    const { step } = filePorts(leaf, expanded);
     return leaf.evidence.map((path, i) => {
       const offset = i - (leaf.evidence.length - 1) / 2;
-      const y = center + 34 * offset;
+      // Stagger single files slightly within their own slot to show the curve.
+      const y = center + FILE_STEP * offset + (leaf.evidence.length === 1 ? 12 : 0);
       const port = center + step * offset;
-      const bend = (end - start) * 0.46;
-      const d = 'M ' + start + ' ' + port + ' C ' + (start + bend) + ' ' + port +
-        ' ' + (end - bend) + ' ' + y + ' ' + end + ' ' + y;
+      // Delay the fan for tall stacks so the outer files clear nearby return arcs.
+      const spread = Math.min(1, Math.abs(y - port) / 70);
+      const fork = start + (end - start) * spread * 0.52;
+      const bend = (end - fork) * 0.5;
+      // A zero-length initial segment gives a left-facing SVG marker the wrong orientation.
+      const lead = fork === start ? '' : ' H ' + fork;
+      const d = `M ${start} ${port}${lead} C ${fork + bend} ${port}, ${end - bend} ${y}, ${end} ${y}`;
       return { leaf, path, x, y, d };
     });
   });

@@ -74,7 +74,7 @@ function chatPrompt(existing?: string, remove?: string, which = '') {
     );
     form.append(fields);
     if (theory)
-      form.append(node('p', '用于梳理思路、数学推导和建立直觉。只能引用已有成果，运行实验请前往实验栏。'));
+      form.append(node('p', '用于梳理思路、数学推导和建立直觉。可规划实验并预置对话任务，运行实验请前往实验对话。'));
   }
   const update = () => {
     ok.disabled = remove ? check.value !== remove : !name.value.trim() || !note.value.trim();
@@ -107,9 +107,17 @@ async function chatCommit(action, scope, extra) {
 }
 async function chatResult(result, scope, binding?: string) {
   if (result.unavailable) {
-    if (!binding || !(await ask('原生对话无法打开，重新建立映射？',
-      '保留统一私人历史。若对话已归档，也可以先在宿主中恢复。'))) return;
-    result=await chatCommit('rebuild',scope,{binding});
+    if (!binding) return;
+    const action = result.nativeArchived ? 'restore' : result.workspaceChanged ? 'repair' : 'rebuild';
+    const confirmed = action === 'restore'
+      ? await ask('在 Codex 中恢复已归档的原对话？',
+          result.workspaceChanged ? '同时恢复绑定的工作目录，保留原对话和历史。' : '保留原对话和历史。')
+      : action === 'repair'
+        ? await ask('恢复原对话的工作目录？', '保留原对话和历史，将工作目录恢复到此对话绑定的位置。')
+        : await ask('原生对话无法打开，重新建立映射？',
+            '保留统一私人历史。若对话已归档，也可以先在宿主中恢复。');
+    if (!confirmed) return;
+    result = await chatCommit(action, scope, { binding });
     if(result.unavailable) return refreshChats(true);
   }
   if (result.mismatch) {
@@ -119,6 +127,10 @@ async function chatResult(result, scope, binding?: string) {
       if (result.unavailable) return refreshChats(true);
       if (result.mismatch) throw Error('暂时无法恢复名称。');
     } else return;
+  }
+  if (result.cited && result.deferred) {
+    info('已为「' + scope.note + '」暂存引用，等待交付。');
+    return;
   }
   if (agy) {
     if (result.cited) {

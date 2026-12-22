@@ -92,6 +92,27 @@ pub fn validate(schema: &Value, args: &Value) -> Result<()> {
 }
 
 impl Host {
+    pub(crate) fn delivery_check(agent: &str) -> Result<Self> {
+        let root = std::env::var_os("KUROMIMI_HOME")
+            .map(PathBuf::from)
+            .or_else(|| std::env::home_dir().map(|p| p.join("kuromimi")))
+            .ok_or("Missing workspace root")?;
+        let agy = agent == "antigravity";
+        Ok(Self {
+            root,
+            agy,
+            client: if agy { "antigravity" } else { "codex" },
+            plugin: std::env::current_exe()?
+                .parent()
+                .ok_or("Missing plugin")?
+                .to_owned(),
+            reader: Default::default(),
+            pool: Default::default(),
+            catalog: Value::Null,
+            prefix: String::new(),
+            html: OnceLock::new(),
+        })
+    }
     pub fn new() -> Result<Self> {
         let plugin = if std::env::args_os()
             .nth(1)

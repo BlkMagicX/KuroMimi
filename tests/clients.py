@@ -52,7 +52,7 @@ with tempfile.TemporaryDirectory() as temp:
         assert rpc('initialize')['serverInfo']['name']=='kuromimi'
         tools=rpc('tools/list')['tools']
         names={i['name'] for i in tools}
-        assert len(names)==len(tools) and {'mainline_read','theory_read','math_check','delete_subexperiment','layout_confirm','chat_open'}<=names
+        assert len(names)==len(tools) and {'mainline_read','theory_read','theory_manage','theory_review','math_check','delete_subexperiment','layout_confirm','chat_open'}<=names
         assert ('chat_bind' in names)==agy
         assert call("math_check",expression="2**3**2")["structuredContent"]["value"]==512
         assert call("theory_read",operation="documents",server="example",workspace="/demo")["isError"]

@@ -7,6 +7,74 @@ def verify(request,home,area,send,workspace):
         change=dict(version=k,revision=state["revision"],scope=[state["experiments"],state["archived"]],
                     basis=list(basis),files={n:base64.b64encode(s.encode()).decode() for n,s in files.items()})
         return request("explore_prepare",action=action,content=json.dumps(change),fail=fail)
+    with sqlite3.connect(home/"conversations/chats.sqlite3") as db:
+        tid=db.execute("SELECT thread FROM codex_chats WHERE experiment='@mainline-1' AND state='ready'").fetchone()[0]
+    db.close()
+    def plan(op,fail=False,**args):
+        return send(tid,"theory_manage",dict(**area,operation=op,**args),fail)
+    def review(p,action="accept",fail=False):
+        token="1"*32
+        send("","panel_session",dict(panelSession=token,action="claim"),False)
+        return request("theory_review",ticket=p["ticket"],panelSession=token,action=action,fail=fail)
+    plan("delete",fail=True)
+    send(tid,"explore_leaf_save",dict(**area,id="demo",experiment="study",verdict="pruned"),True)
+    plan("purpose",experiment="study",content="bad",included=True,fail=True)
+    send("unknown","theory_manage",dict(**area,operation="list"),True)
+    send(tid,"theory_manage",dict(area,workspace="/other",operation="list"),True)
+    new=plan("create_experiment",experiment="pilot",content="Purpose",note="reason",task="Private task")
+    assert (workspace/"experiments/pilot").is_dir()
+    plan("create_child",experiment="pilot",target="second")
+    assert (workspace/"outputs/pilot/second").is_dir()
+    plan("create_child",experiment="pilot",target="second/third",fail=True)
+    plan("purpose",experiment="pilot",content="Updated")
+    plan("conclusion",experiment="pilot",content="Result")
+    plan("summary",experiment="pilot",content="Cannot include",fail=True)
+    plan("summary",experiment="study",content="Short summary")
+    assert request("explore_state")["leaves"]["study"]["summary"]=="Short summary"
+    (workspace/"outputs/pilot/second/evidence.md").write_text("Result")
+    plan("evidence",experiment="pilot",evidence=["second/evidence.md"])
+    leaf=request("explore_state")["leaves"]["pilot"]
+    assert leaf["hypothesis"]=="Updated" and leaf["evidence"]==["outputs/pilot/second/evidence.md"] and not leaf["included"]
+    plan("evidence",experiment="pilot",evidence=[])
+    verdict_note=plan("suggest_verdict",experiment="pilot",content="Consider refutation")
+    review(verdict_note,"discard")
+    chat=new["binding"]
+    plan("rename_chat",binding=chat,target="revised")
+    plan("pin",binding=chat)
+    plan("unpin",binding=chat)
+    plan("create_chat",note="theory plan")
+    assert any(c["note"]=="revised" for c in plan("list")["chats"])
+    with sqlite3.connect(home/"conversations/chats.sqlite3") as db:
+        assert db.execute("SELECT body FROM message WHERE id=?",[chat]).fetchone()==("Private task",)
+        assert not db.execute("SELECT 1 FROM binding WHERE id=?",[chat]).fetchone()
+        db.execute("INSERT INTO message(id,agent,origin,external,role,body,attachments) VALUES(?,'codex','fake','test','user','Private history','[]')",[chat])
+    db.close()
+    history=plan("request_history",binding=chat)
+    plan("read_history",ticket=history["ticket"],fail=True)
+    review(history)
+    assert plan("read_history",ticket=history["ticket"])["privateExcerpts"]==[{"role":"user","text":"Private history"}]
+    plan("read_history",ticket=history["ticket"],fail=True)
+    for op in ["archive_chat","restore_chat"]:
+        review(plan(op,binding=chat))
+    goal=plan("goal",content="Specific goal")
+    assert request("explore_state",action="overview")["plans"][0]["ticket"]==goal["ticket"]
+    assert request("explore_state")["goal"]!="Specific goal"
+    review(goal)
+    assert request("explore_state")["goal"]=="Specific goal"
+    review(plan("evolution_summary",content="Start"))
+    plan("propose_document",path="mainline.md",content="A new draft")
+    updated=request("explore_state")
+    request("explore_discard",revision=updated["revision"],ticket=updated["draft"])
+    for op in ["archive_experiment","restore_experiment"]:
+        review(plan(op,experiment="pilot"))
+    plan("next_edition",mainline="Idea",baseline="Controls",evolution="Changes",basis=["pilot"],fail=True)
+    review(plan("rename_experiment",experiment="pilot",target="pilot-renamed"))
+    assert (workspace/"experiments/pilot-renamed").is_dir()
+    assert any(c["experiment"]=="pilot-renamed" and c["binding"]==chat for c in plan("list")["chats"])
+    nxt=plan("next_edition",mainline="Idea",baseline="Controls",evolution="Changes",basis=["study"])
+    review(nxt,fail=True)
+    review(nxt,"discard")
+    print("PASS bound planning, private task, one-time history, reviewed changes, no auto-publication")
     def verdict(**args):return request("explore_leaf_save",experiment="study",**args)
     verdict(verdict="refute")
     assert not request("explore_state")["leaves"]["study"]["included"]
@@ -18,10 +86,32 @@ def verify(request,home,area,send,workspace):
     request("mainline_read",experiment="study",fail=True)
     verdict(verdict="support")
     verdict(included=True)
+    # V2 catalog pages have no bodies and card changes are revision checked.
+    identity=request("mainline_read",view="card",experiment="study")["experimentId"]
+    page=request("mainline_read",view="catalog",query="STUDY")
+    assert page["total"]==1 and page["entries"][0]["experimentId"]==identity and "purpose" not in page["entries"][0]
+    assert request("mainline_read",view="catalog",scope="peers",query="pilot-renamed")["total"]==1
+    (workspace/"outputs/study/metrics.json").write_text('{"score":[1,2]}')
+    path=workspace/"outputs/study/quote.md"
+    old=path.read_bytes()
+    state=verdict(evidence=["quote.md"])
+    record=state["leaf"]["evidenceState"]["outputs/study/quote.md"]
+    claim=dict(statement="保留 $x_1$。",conditions="只适用于固定样本",limitations="未验证跨模型",evidenceRefs=[dict(file="quote.md",locator="L1",revision=record["revision"])])
+    body=dict(knowledge=json.dumps([claim]),sourceRevision=state["leaf"]["sourceRevision"],revision=state["revision"])
+    verdict(**body)
+    verdict(**body,fail=True)
+    assert request("mainline_read",view="card",experiment="study")["knowledge"]["claims"][0]["conditions"]==claim["conditions"]
+    path.write_bytes(b"changed")
+    changed=request("mainline_read",view="card",experiment="study")
+    assert changed["needsReview"] and not changed["knowledge"] and changed["evidence"]["outputs/study/quote.md"]["status"]=="changed"
+    path.write_bytes(old)
+    assert request("mainline_read",view="card",experiment="study")["knowledge"]
+    print("PASS scoped catalog, proof revision, conditional claims and stale edits")
     request("explore_confirm",**prepare("baseline",1,{"baseline.md":"Control"}))
     docs={"mainline.md":"# Second edition","evolution.md":"Evidence","baseline.md":"Control"}
     prepare("publish",2,docs,["other"],fail=True)
     request("explore_confirm",**prepare("publish",2,docs,["study"]))
+    plan("create_experiment",experiment="frozen",fail=True)
     data=request("mainline_read")
     assert data["basis"]==["study"] and data["version"]==2
     assert [item["experiment"] for item in data["l0"]["validLeaves"]]==["study"]
@@ -41,6 +131,16 @@ def verify(request,home,area,send,workspace):
     def lookup(op, fail=False, thread="theory", **kwargs):
         return send(thread,"theory_read",dict(**area,operation=op,**kwargs),fail)
     assert lookup("documents")["version"]==1
+    assert lookup("documents",view="catalog")["total"]==1
+    assert lookup("read",path="outputs/study/metrics.json",pointer="/score/1")["text"]=="2"
+    lookup("read",True,path="outputs/study/metrics.json",pointer="/score/2")
+    lookup("read",True,path="outputs/study/quote.md",expectedRevision="stale")
+    assert lookup("read",path="outputs/study/quote.md",expectedRevision=record["revision"])["revision"]==record["revision"]
+    assert lookup("documents",view="card",experiment="study")["experimentId"]==identity
+    lookup("documents",True,view="section",document="mainline.md",version="2")
+    assert lookup("documents",view="section",document="mainline.md",lines=1)["text"]=="# 修订\n"
+    assert request("mainline_read",view="catalog",query="pilot-renamed")["total"]==0
+    request("mainline_read",view="card",experiment="pilot-renamed",fail=True)
     assert lookup("read",path=".explore/1/mainline.md")["text"]
     assert [e["name"] for e in lookup("list",path=".explore")["entries"]]==["1"]
     assert ".explore/2/mainline.md" not in lookup("search",pattern="*.md")["paths"]
@@ -53,4 +153,9 @@ def verify(request,home,area,send,workspace):
     assert send("theory","math_check",dict(expression="sin(pi/2) + 2**-2 - sqrt(4)"),False)["value"]==-.75
     for expr in ["log(-1)","1/0","__import__('os')","("*300+"1"+")"*300,"exp(9999)"]:
         send("theory","math_check",dict(expression=expr),True)
+    request("explore_confirm",**prepare("publish",3,dict(docs,**{"mainline.md":"# Third edition"})))
+    assert request("mainline_read",view="catalog")["entries"][0]["experiment"]=="study"
+    assert request("mainline_read",view="card",experiment="study")["version"]==1
+    assert lookup("documents",view="catalog")["version"]==1
+    print("PASS M3 can discover included M1 evidence without a direct M2 basis")
     print("PASS verdict reset, basis selection, causal boundaries, frozen history and theory guard")

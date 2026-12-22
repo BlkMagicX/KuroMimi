@@ -11,6 +11,7 @@ fn main() {
     println!("cargo:rerun-if-changed=agent/Cargo.toml");
     println!("cargo:rerun-if-changed=agent/Cargo.lock");
     println!("cargo:rerun-if-changed=src/wire.rs");
+    println!("cargo:rerun-if-changed=src/context_entry.rs");
     let target = "x86_64-unknown-linux-musl";
     let status = Command::new(env::var_os("CARGO").unwrap())
         .current_dir("agent")

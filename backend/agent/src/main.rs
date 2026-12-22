@@ -240,10 +240,8 @@ impl Workspace {
         for (n, leaf) in data["leaves"].as_object_mut().ok_or("Invalid leaves")? {
             check(valid(n) && leaf.is_object(), "实验节点异常。")?;
             leaf["included"] = json!(
-                tree::label(get(leaf, "verdict"))
-                    && leaf
-                        .get("included")
-                        .map_or_else(|| past.contains_key(&fold(n)), |x| x == true)
+                // Edition membership and a verdict do not establish consent to share.
+                tree::label(get(leaf, "verdict")) && leaf["included"] == true
             );
         }
         let current = |folder| -> R<Vec<String>> {
@@ -407,6 +405,30 @@ fn request(v: &V, once: bool) -> R<V> {
         "explore_state" | "panel_start" | "workspace_status" | "list_experiments"
     ) {
         w.authorize(op, a, proof, modify || op == "experiment_prepare")?;
+    }
+    // Recheck the planning scope under the same workspace lock as the mutation.
+    if let Some(k) = a.get("planningEdition") {
+        check(
+            *k == w.head && w.head > 0 && a["id"] == w.id && w.role != "pending",
+            "主线版本或工作区已变化。",
+        )?;
+        if let Some(rev) = a.get("planningRevision") {
+            check(*rev == w.data["revision"], "科研树已变化，请重新核对。")?;
+        }
+        let n = if op == "extend_layout" {
+            get(a, "name")
+        } else {
+            get(a, "experiment")
+        };
+        if !n.is_empty() && op != "create_experiment" && a["action"] != "restore" {
+            check(
+                w.active.iter().any(|s| s == n)
+                    && (a["action"] == "archive"
+                        || a["action"] == "rename"
+                        || w.data["leaves"][n]["verdict"] != "pruned"),
+                "实验已变化。",
+            )?;
+        }
     }
     match op {
         "occam_scan" | "occam_apply" => w.occam(op, a, &reg),

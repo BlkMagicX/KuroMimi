@@ -1,6 +1,18 @@
 export type Verdict = 'active' | 'support' | 'refute' | 'anomaly' | 'pruned';
 
+export interface Claim {
+  statement:string;
+  conditions:string;
+  limitations:string;
+  evidenceRefs:{file:string;locator:string;revision:string}[];
+}
+
 export interface LeafMeta {
+  sourceRevision?:string;
+  needsReview?:boolean;
+  experimentId?:string;
+  knowledge?:{claims:Claim[];revision:string};
+  evidenceState?:Record<string,{revision:string;status:string;id:string}>;
   verdict: Verdict;
   included: boolean;
   modified?: number;
@@ -22,7 +34,24 @@ export interface EditionInfo {
   attachments: string[];
 }
 
+export interface Plan {
+  ticket: string;
+  requester?: string;
+  operation: string;
+  experiment?: string;
+  note?: string;
+  target?: string;
+  content?: string;
+  mainline?: string;
+  baseline?: string;
+  evolution?: string;
+  basis?: string[];
+  revision?: string;
+}
+
 export interface ExploreState {
+  contextSchema?:number;
+  plans?: Plan[];
   versions: EditionInfo[];
   contextLimits?: Record<number, { spine: number[]; sources: string[]; byFocus: Record<string, string[]> }>;
   revision: string;
@@ -44,12 +73,14 @@ export interface ExploreState {
 }
 
 export interface ContextReference {
+  events?:{origin:'agent'|'user';range:string;time:number;revision:string}[];
   source: string;
   kind: 'manual' | 'auto';
   version: string;
   turn: string;
 }
 export interface ChatItem {
+  activityRank?: number;
   edition?: number;
   agents?: Record<string, { current: ContextReference[]; latest: ContextReference[] }>;
   experiment: string;
@@ -95,6 +126,7 @@ export function normalizeLeaf(raw?: Partial<LeafMeta> | null): LeafMeta {
   const verdict: Verdict =
     raw?.verdict && Object.prototype.hasOwnProperty.call(VERDICT_META, raw.verdict) ? raw.verdict : 'active';
   return {
+    ...raw,
     verdict,
     included: VERDICT_META[verdict].eligible && raw?.included === true,
     summary: raw?.summary,
@@ -118,7 +150,8 @@ export interface HostBridge {
   unitFor: (path: string) => string;
   showTab: (tab: string) => Promise<any>;
   selectExperiment: (name: string) => void;
-  mountInlinePreview: (target: HTMLElement, version: number, path: string, text?: string) => () => void;
+  mountInlinePreview: (target: HTMLElement, version: number, path: string, text?: string, locator?:string) => () => void;
+  renderKnowledge?: (target:HTMLElement,text:string)=>Promise<void>;
   renderDraft: (target: HTMLElement, path: string, text: string) => Promise<void>;
   evidencePages: (experiment: string, version: string) => Promise<string | undefined>;
   readDocBase64: (version: number, path: string) => Promise<string>;

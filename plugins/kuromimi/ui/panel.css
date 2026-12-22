@@ -44,7 +44,6 @@ button.accent:hover:not(:disabled){background:color-mix(in srgb,var(--ink) 88%,v
 button:disabled,input:disabled{opacity:.46;cursor:default}
 button:active:not(:disabled){opacity:.75}
 :focus-visible{outline:1.5px solid color-mix(in srgb,var(--ink) 55%,transparent);outline-offset:1px}
-.picker[aria-expanded=true]:focus-visible{outline:1px solid var(--edge);outline-offset:-1px}
 input::placeholder{color:var(--dim)}
 .row{flex-wrap:wrap;margin:12px 0}
 .row label,.row input,.row .picker{flex:1 1 132px;min-width:0}
@@ -88,9 +87,7 @@ nav .project [data-page="Settings"] svg{display:block}
 #reader-divider:is(:hover,:focus-visible,:active):after{background:var(--dim)}
 #reader-dock{display:flex;flex-direction:column;flex:0 0 var(--reader-width,54%);min-width:0;
   overflow:hidden;border:1px solid var(--rule);border-radius:14px;padding:4px 14px 14px;background:var(--control)}
-.reader-pane>.reader-bar:first-child{border-bottom:1px solid var(--rule);padding-bottom:6px;gap:6px;margin-bottom:0}
 .reader-pane>.reader-bar{flex:none;flex-wrap:wrap}
-.reader-pane>.reader-bar .reader-name{flex:1;min-width:0;font-size:13px}
 .reader-pane>.preview-body{flex:1;min-height:0;max-height:none;padding:8px 0}
 #reader-dock .preview-visual{max-height:100%}
 #workspace-body:not(.syncing) :is(#reader-dock,#reader-divider),
@@ -155,21 +152,14 @@ dialog :is(.km-evo-form,.km-form-stack,.km-form-stack>div,.km-doc-slot-editor){g
 @media(max-width:352px){
   nav [data-page]{padding:5px 6px;gap:0}
 }
-/* Shared selection controls */
-.picker{justify-content:space-between;text-align:left;font-weight:400;white-space:nowrap;gap:8px}
-.picker .value{overflow:hidden;text-overflow:ellipsis;min-width:0}
-.picker>svg:last-child{width:14px;height:14px;color:var(--dim)}
-.picker[aria-expanded=true]{background:var(--active)}
-.picker[aria-expanded=true]>svg:last-child{transform:rotate(180deg)}
+select.picker{appearance:auto;font:inherit;color:var(--ink);background-color:var(--control);border:1px solid var(--edge);border-radius:var(--radius);padding-inline:8px;min-width:0;text-overflow:ellipsis;cursor:pointer}
+select.picker:disabled{opacity:.55;cursor:default}
+svg[data-control]{stroke:none;fill:currentColor;flex:none}
 .menu{
-  position:fixed;z-index:10;overflow:auto;overscroll-behavior:contain;
+  max-width:calc(100vw - 8px);position:fixed;z-index:10;overflow:auto;overscroll-behavior:contain;
   padding:5px;background:var(--control);border:1px solid var(--edge);
   border-radius:var(--box);box-shadow:0 3px 6px #00000008,0 8px 30px #00000014;
 }
-.option{display:flex;justify-content:space-between;align-items:center;gap:12px;min-height:var(--control-height);padding:5px 9px;line-height:20px;border-radius:var(--radius);cursor:pointer;user-select:none;overflow-wrap:anywhere}
-.option.highlight{background:var(--active)}
-.option[aria-selected=false] svg{visibility:hidden}
-.option[aria-selected=true] svg{stroke-width:2}
 .menu,.patch,#notice{scrollbar-width:thin;scrollbar-color:color-mix(in srgb,var(--ink) 24%,transparent) transparent}
 @keyframes spin{to{transform:rotate(1turn)}}
 @keyframes appear{from{opacity:0}to{opacity:1}}
@@ -195,9 +185,7 @@ dialog :is(.km-evo-form,.km-form-stack,.km-form-stack>div,.km-doc-slot-editor){g
 .terminal-bar .copy-action{margin-left:auto}
 .terminal-bar svg{width:15px;height:15px}
 .terminal-bar .picker{max-width:min(calc(100% - 64px),360px);min-height:var(--control-height);gap:5px;padding:3px 8px;background:var(--hover);color:var(--ink);font-weight:500}
-.terminal-bar .picker[aria-expanded=true]{background:var(--active)}
 .terminal-bar .picker:disabled{opacity:1;color:var(--dim);background:transparent}
-.terminal-bar .picker:disabled svg:last-child{display:none}
 @media(hover:hover){.terminal-pane:not(:hover):not(:focus-within) .terminal-bar button:not(.picker){opacity:0}}
 .terminal-split{position:relative;cursor:row-resize;touch-action:none;outline-offset:-2px;user-select:none}
 .terminal-split:after{content:'';position:absolute;inset:5px 0;background:var(--rule)}
@@ -343,7 +331,7 @@ dialog :is(.km-evo-form,.km-form-stack,.km-form-stack>div,.km-doc-slot-editor){g
 
 
 /* Keep sidebar controls aligned with chat rows, including the narrow view. */
-nav button,.line .exp-toggle,.picker,#scope input,.option{height:var(--control-height)}
+nav button,.line .exp-toggle,.picker,#scope input{height:var(--control-height)}
 .toolbar .archive-open{margin-left:auto;padding:4px 7px}
 .toolbar .archive-open+.accent{margin-left:2px}
 .toolbar .archive-open:not(.accent) svg,.line .exp-more svg{display:block}

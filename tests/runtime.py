@@ -125,23 +125,37 @@ import sys,json,os
 from pathlib import Path
 root=Path(os.environ["HOME"])
 uid="6ddac85f-6ba5-4606-844c-590d381db073"
+loaded=False
 for raw in sys.stdin:
     q=json.loads(raw)
     if "id" not in q:continue
     reply={"id":q["id"],"result":{}}
     if q["method"]=="thread/start":
+        loaded=True
+        if q["params"].get("sandbox")=="read-only": uid="71cac85f-6ba5-4606-844c-590d381db074"
         (root/"cwd").write_text(q["params"]["cwd"])
-        reply["result"]={"thread":{"id":uid,"cwd":q["params"]["cwd"],"projectId":None}}
+        reply["result"]={"thread":{"id":uid,"cwd":q["params"]["cwd"],"projectId":None},"sandbox":{"type":"readOnly"},"approvalPolicy":"never"}
+    elif q["method"]=="thread/resume":
+        tid=q["params"]["threadId"]
+        assert q["params"]["excludeTurns"]
+        if (root/"writer").exists():
+            reply={"id":q["id"],"error":{"code":-32600,"message":"thread "+tid+" "+(root/"writer").read_text()}}
+        else:
+            loaded=True
+            if "cwd" in q["params"]: (root/"cwd").write_text(q["params"]["cwd"])
+            reply["result"]={"thread":{"id":tid,"cwd":(root/"cwd").read_text()},"sandbox":{"type":"readOnly"},"approvalPolicy":"never"}
     elif q["method"]=="thread/inject_items":
+        assert loaded
         with (root/"deliveries").open("a") as f:print(json.dumps(q["params"],ensure_ascii=False),file=f)
     elif q["method"]=="project/list":
         reply["result"]={"data":[{"id":"rebuilt","roots":[{"path":(root/"cwd").read_text()}]}]}
     elif q["method"]=="thread/read":
         tid=q["params"]["threadId"]
         assert q["params"]["includeTurns"] is False
-        if tid==uid:
+        if tid in (uid,"71cac85f-6ba5-4606-844c-590d381db074"):
+            uid=tid
             cwd=(root/"cwd").read_text()
-            reply["result"]={"thread":{"id":uid,"cwd":cwd,"projectId":"rebuilt","status":{"type":"idle"}}}
+            reply["result"]={"thread":{"id":uid,"cwd":cwd,"projectId":None if (root/"no-project").exists() else "rebuilt","status":{"type":"idle"}}}
         elif tid=="gone":reply={"id":q["id"],"error":{"code":-32600,"message":"thread not found: gone"}}
         elif tid=="busy":reply={"id":q["id"],"error":{"code":-32001,"message":"timeout"}}
         else:reply["result"]={"thread":{"id":tid if tid!="mismatch" else "other","archived":tid!="live"}}
@@ -197,11 +211,17 @@ for raw in sys.stdin:
         def prepare(action,body):
             change=dict(version=1,revision=state["revision"],scope=[state["experiments"],state["archived"]],
                         files={"mainline.md":base64.b64encode(body.encode()).decode()})
+            if action=="publish":
+                change["files"]["sample.csv"]=base64.b64encode(b"score\\n1").decode()
             return request("explore_prepare",action=action,content=json.dumps(change))
         publish=prepare("publish","# 初代研究")
         assert not (workspace/".explore/1/mainline.md").exists()
         request("explore_confirm",**publish)
         request("explore_confirm",fail=True,**publish)
+        native=request("native_preview",path="attachments/sample.csv",version="1")
+        assert Path(native["path"]).read_bytes()==b"score\\n1" and native["uri"].startswith("file:")
+        request("native_preview",path="attachments/missing.csv",version="1",fail=True)
+        print("PASS authorized native attachment and missing file rejection")
         assert (workspace/".explore/1/mainline.md").read_text()=="# 初代研究"
         state=request("explore_state")
         request("mainline_propose",revision=state["revision"],path="mainline.md",content="# 修订\n😀")
@@ -268,6 +288,39 @@ for raw in sys.stdin:
             reply=json.loads(proc.stdout.readline())["result"]
             assert bool(reply.get("isError"))==fail,(name,str(reply)[:260])
             return reply.get("structuredContent")
+        # Use a private socket even when a developer already has a live study session.
+        tmux = shutil.which("tmux")
+        if tmux and os.name == "posix":
+            import shlex,time
+            socket = root/"tmux.sock"
+            wrapper = root/"tmux"
+            wrapper.write_text("#!/bin/sh\nexec "+shlex.join([tmux,"-S",str(socket),"-f","/dev/null"])+' "$@"\n')
+            wrapper.chmod(0o700)
+            try:
+                unit=dict(experiment="study")
+                def frame(running,text):
+                    for _ in range(60):
+                        data=host("monitor_frame",component="terminal",**unit)
+                        if data["running"]==running and data["frames"] and text in data["frames"][0]["text"]:
+                            return
+                        time.sleep(.1)
+                    raise AssertionError(data)
+                assert host("start_experiment",command="echo first; exec sleep 25",**unit)["state"]=="started"
+                frame(True,"first")
+                assert host("experiment_status",**unit)["sessions"]["study"][0]["managed"]
+                for action in ("archive","delete"):
+                    request("experiment_prepare",**unit,action=action,fail=True)
+                assert host("resume_experiment",command="echo duplicate",**unit)["state"]=="running"
+                host("stop_experiment",**unit)
+                frame(False,"first")
+                assert host("resume_experiment",command="echo second; exec sleep 25",**unit)["state"]=="resumed"
+                frame(True,"second")
+                host("stop_experiment",**unit)
+                print("PASS isolated tmux task, terminal, lifecycle guard and resume")
+            finally:
+                if socket.is_socket():
+                    subprocess.run([tmux,"-S",socket,"kill-server"],env=env,timeout=5)
+                wrapper.unlink()
         scope=dict(experiment="study",note="new")
         receipt=host("chat_prepare",action="add",environment="system",**scope)
         opened=host("chat_confirm",**scope,ticket=receipt["ticket"],confirm=receipt["title"])
@@ -282,15 +335,134 @@ for raw in sys.stdin:
         assert len(deliveries.read_text().splitlines())==2 and "修正目标" in deliveries.read_text()
         request("explore_leaf_save",experiment="study",hypothesis="测试目的")
         cwd=(root/"cwd").read_text()
+        # A foreign project must fail before any recovery prompt. Projectless
+        # threads with a moved cwd can return to the original folder in place.
         (root/"cwd").write_text(str(root))
         host("chat_open",fail=True,binding=binding,**scope)
-        (root/"cwd").write_text(cwd)
+        (root/"no-project").touch()
+        for changed in (root, root/"missing-dir"):
+            (root/"cwd").write_text(str(changed))
+            assert host("chat_open",binding=binding,**scope)==dict(unavailable=True,workspaceChanged=True)
+            assert len(deliveries.read_text().splitlines())==2
+        # A stale panel must never replace a thread that still exists.
+        stale=host("chat_prepare",action="rebuild",binding=binding,**scope)
+        host("chat_confirm",fail=True,**scope,ticket=stale["ticket"],confirm=stale["title"])
+        assert (root/"cwd").read_text()==str(root/"missing-dir")
+        repair=host("chat_prepare",action="repair",binding=binding,**scope)
+        assert host("chat_confirm",**scope,ticket=repair["ticket"],confirm=repair["title"])["binding"]==binding
+        assert (root/"cwd").read_text()==cwd
+        (root/"no-project").unlink()
         with sqlite3.connect(home/"conversations/chats.sqlite3") as db:
+            assert db.execute("SELECT thread FROM codex_chats n JOIN binding b ON b.local=n.binding WHERE b.id=?",[binding]).fetchone()==("6ddac85f-6ba5-4606-844c-590d381db073",)
             db.execute("UPDATE conversation SET version='note:peer' WHERE id=?",[binding])
         db.close()
+        # panel_start can expose the peer name before the first chat_list poll.
+        assert host("chat_open",binding=binding,experiment="study",note="peer")["opened"]
         assert not host("chat_list")["reconcile"]
-        host("chat_open",binding=binding,experiment="study",note="peer")
+        # Legacy experiment titles are valid only for the same note and workspace.
+        with sqlite3.connect(home/"conversations/chats.sqlite3") as db:
+            local=db.execute("SELECT local FROM binding WHERE id=? AND agent='codex'",[binding]).fetchone()[0]
+        db.close()
+        marker=home/"conversations/codex"/local/"AGENTS.md"
+        original=marker.read_text()
+        legacy=original.replace("KuroMimi-study-peer","Lapen-study-peer")
+        assert legacy!=original
+        marker.write_text(legacy)
+        assert host("chat_open",binding=binding,experiment="study",note="peer")["opened"]
+        marker.write_text(legacy.replace('"note":"peer"','"note":"other"'))
+        host("chat_open",fail=True,binding=binding,experiment="study",note="peer")
+        marker.write_text(original)
         print("PASS Codex RPC double, null and rebuilt project IDs, context refresh and offline rename")
+        # The desktop and a fresh app-server do not share loaded threads.
+        theory=dict(experiment="@mainline-1", note="reopen")
+        ticket=host("chat_prepare",action="add",environment="只读",**theory)
+        theory["binding"]=host("chat_confirm",**theory,ticket=ticket["ticket"],confirm=ticket["title"])["binding"]
+        assert host("chat_open",**theory)["opened"]
+        writer=root/"writer"
+        writer.write_text("already has an active writer")
+        assert host("chat_open",**theory)["opened"]
+        with sqlite3.connect(home/"conversations/chats.sqlite3") as db:
+            tid,local=db.execute("SELECT thread,binding FROM codex_chats WHERE experiment='@mainline-1'").fetchone()
+            db.execute("UPDATE codex_chat_context SET cursor='{}' WHERE binding=?",[local])
+            db.execute("DELETE FROM reference WHERE id=?",[theory["binding"]])
+            db.execute("INSERT INTO message(id,agent,origin,external,role,body,attachments) VALUES(?,'antigravity','peer','m','user','history-item','[]')",[theory["binding"]])
+        evidence="outputs/study/quote.md"
+        (workspace/evidence).write_text("quoted text only")
+        assert host("chat_cite",**theory,path=evidence)["deferred"]
+        host("chat_cite",**theory,path="outputs/study/two/plot.png",fail=True)
+        for _ in range(2):
+            assert host("chat_open",**theory)["opened"]
+        assert not db.execute("SELECT 1 FROM reference WHERE id=?",[theory["binding"]]).fetchone()
+        assert not db.execute("SELECT 1 FROM received WHERE local=?",[local]).fetchone()
+        def receipts():
+            return next(c for c in host("chat_list")["chats"] if c["binding"]==theory["binding"])["agents"]["codex"]
+        assert receipts()["waiting"]==2 and receipts()["stale"]==0
+        def submit(path):
+            e=dict(session_id=tid,turn_id="next",hook_event_name="UserPromptSubmit",prompt="question",cwd=str(path))
+            return json.loads(subprocess.check_output([binary,"--codex-hook"],input=json.dumps(e).encode(),env=env))
+        assert not submit(root)
+        update=submit((root/"cwd").read_text())["hookSpecificOutput"]["additionalContext"]
+        assert update.count("Current causal context")==1 and "history-item" in update
+        assert update.count("quoted text only")==1
+        assert receipts()["waiting"]==0 and receipts()["stale"]==0
+        assert db.execute("SELECT source FROM reference WHERE id=? AND kind='manual'",[theory["binding"]]).fetchall()==[("f:"+evidence,)]
+        assert db.execute("SELECT origin FROM context_event WHERE id=? AND source=?",[theory["binding"],"f:"+evidence]).fetchone()==("user",)
+        assert not submit((root/"cwd").read_text())
+        assert host("chat_cite",**theory,path=evidence)["deferred"]
+        (workspace/evidence).write_text("not the selected revision")
+        assert not submit((root/"cwd").read_text())
+        assert db.execute("SELECT COUNT(*) FROM context_event WHERE id=? AND source=?",[theory["binding"],"f:"+evidence]).fetchone()==(1,)
+        assert receipts()["waiting"]==0 and receipts()["stale"]==1
+        assert db.execute("SELECT payload FROM chat_injections WHERE binding=? AND delivered<0",["codex:"+local]).fetchone()==("",)
+        (workspace/evidence).write_text("quoted text only")
+        assert db.execute("SELECT 1 FROM reference WHERE id=? AND turn='next'",[theory["binding"]]).fetchone()
+        # A directory lookup is not a receipt. Retrying a file read in a turn is idempotent.
+        def theory_read(**kwargs):
+            send(28,"tools/call",dict(name="theory_read",arguments=dict(**area,**kwargs),_meta=dict(threadId=tid,turnId="read-again")))
+            return receive()["result"]["structuredContent"]
+        assert theory_read(operation="documents",view="catalog")["view"]=="catalog"
+        assert not db.execute("SELECT 1 FROM context_event WHERE turn='read-again'").fetchone()
+        for _ in range(2):
+            assert theory_read(operation="read",path=evidence)["text"]=="quoted text only"
+        assert db.execute("SELECT count(*) FROM context_event WHERE turn='read-again'").fetchone()==(1,)
+        refs=receipts()
+        def origins(mode):
+            return sorted(e["origin"] for r in refs[mode] if r["source"]=="f:"+evidence for e in r["events"])
+        assert origins("current")==["agent","user"] and origins("latest")==["agent"],refs
+        print("PASS queued and stale citations, directory without receipts, distinct origins, turn retries")
+        with db:
+            db.execute("UPDATE codex_chat_context SET cursor='{}' WHERE binding=?",[local])
+        before=len(deliveries.read_text().splitlines())
+        assert host("chat_open",**theory)["opened"]
+        assert len(deliveries.read_text().splitlines())==before
+        writer.unlink()
+        assert host("chat_open",**theory)["opened"]
+        assert len(deliveries.read_text().splitlines())==before+1
+        assert not submit((root/"cwd").read_text())
+        db.close()
+        writer.write_text("some other failure")
+        host("chat_open",fail=True,**theory)
+        writer.unlink()
+        print("PASS desktop writer conflict, deferred context, sparse history, unrelated errors")
+        if tmux and os.name == "posix":
+            wrapper.write_text("#!/bin/sh\nexec "+shlex.join([tmux,"-S",str(socket),"-f","/dev/null"])+' "$@"\n')
+            wrapper.chmod(0o700)
+            try:
+                host("start_experiment",command="echo inspection; exec sleep 25",**unit)
+                frame(True,"inspection")
+                for operation in ("gpu","status","terminal"):
+                    args=dict(**area,operation=operation)
+                    if operation!="gpu":args.update(unit)
+                    send(31,"tools/call",dict(name="theory_manage",arguments=args,_meta=dict(threadId=tid)))
+                    res=receive()["result"]["structuredContent"]
+                    if operation=="terminal":assert "inspection" in res["frames"][0]["text"]
+                    if operation=="status":assert res["sessions"]["study"]
+                assert host("experiment_status",**unit)["sessions"]["study"][0]["managed"]
+                host("stop_experiment",**unit)
+                print("PASS bound mainline reads GPU, status and isolated live terminal")
+            finally:
+                if socket.is_socket():subprocess.run([tmux,"-S",socket,"kill-server"],env=env,timeout=5)
+                wrapper.unlink()
         # An imported read-only label is not an interpreter. Exercise both AGY opens
         # against a private host double, including reuse of the native thread ID.
         from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -311,7 +483,7 @@ for raw in sys.stdin:
             mock=dict(env,ANTIGRAVITY_LS_ADDRESS="127.0.0.1:"+str(api.server_port),ANTIGRAVITY_CSRF_TOKEN="fixture")
             with subprocess.Popen([exe],env=mock,text=True,stdin=subprocess.PIPE,stdout=subprocess.PIPE) as agy:
                 def chat(name,fail=False,**args):
-                    print(json.dumps(dict(id=1,method="tools/call",params=dict(name=name,arguments={**area,**args}))),file=agy.stdin,flush=True)
+                    print(json.dumps(dict(id=1,method="tools/call",params=dict(name=name,arguments={**area,**args},_meta={"conversationId":"native"} if name=="theory_manage" else {}))),file=agy.stdin,flush=True)
                     reply=json.loads(agy.stdout.readline())["result"]
                     assert bool(reply.get("isError"))==fail,(name,str(reply)[:250])
                     return reply.get("structuredContent")
@@ -325,6 +497,28 @@ for raw in sys.stdin:
                 chat("chat_open",**args,binding=opened["binding"],fail=True)
                 access.write_text(json.dumps(dict(acl,admin=public)))
                 assert methods==["CreateConversation","GetConversation"]
+                staged=chat("theory_manage",operation="create_chat",note="AGY planning",task="Task only")
+                assert any(c["binding"]==staged["binding"] for c in chat("theory_manage",operation="list")["chats"])
+                chat("theory_manage",operation="run_command",fail=True)
+                assert methods==["CreateConversation","GetConversation"]
+                # Several revisions before the host's first invocation must not deliver obsolete evidence.
+                def flush():
+                    event=dict(hookEventName="PreInvocation",conversationId="native")
+                    return json.loads(subprocess.check_output([exe,"--agy-hook"],env=mock,input=json.dumps(event).encode()))
+                def revise(label):
+                    request("explore_leaf_save",experiment="study",hypothesis=label)
+                    assert chat("chat_open",**args,binding=opened["binding"])["conversationId"]=="native"
+                revise("obsolete purpose")
+                revise("final purpose")
+                initial=str(flush())
+                assert "KuroMimi theory" in initial and "final purpose" in initial
+                assert initial.count("Current causal context")==1 and "obsolete purpose" not in initial
+                revise("obsolete purpose")
+                revise("测试目的")
+                updated=str(flush())
+                assert updated.count("Current causal context")==1 and "obsolete purpose" not in updated
+                assert "测试目的" in updated and flush()=={}
+                print("PASS AGY initial and subsequent context revisions coalesced")
             api.shutdown()
         print("PASS AGY theory open and reopen, rejected experiment environment and revoked workspace access")
         import layout,mainline
@@ -335,6 +529,43 @@ for raw in sys.stdin:
             assert bool(reply.get("isError"))==fail,(name,str(reply)[:260])
             return reply.get("structuredContent")
         mainline.verify(request,home,area,bound,workspace)
+        # Synthetic second workspace: exercise real authorization and page cursors over MCP.
+        import time
+        (registry/"access/second.json").write_text(json.dumps(dict(acl,id="second",admin=public,workspace=str(other))))
+        many={"revision":"bulk1","versions":[],"leaves":{}}
+        for k in range(1,101):
+            names=[f"sim_{k}_{i}" for i in range(10)]
+            many["versions"].append(dict(version=k,experiments=names,archived=[]))
+            for name in names:
+                (other/"experiments"/name).mkdir(parents=True)
+                dest=other/"outputs"/name
+                dest.mkdir(parents=True)
+                (dest/"conclusion.md").write_text("A conditional result.")
+                many["leaves"][name]=dict(included=True,verdict="support",hypothesis="模拟",evidence=[f"outputs/{name}/f{i}.csv" for i in range(16)])
+        (other/".explore/100").mkdir(parents=True)
+        (other/".explore/100/mainline.md").write_text("# Test")
+        (other/".explore/index.json").write_text(json.dumps(many))
+        def directory(fail=False,**kwargs):
+            return bound("","mainline_read",dict(server="alias",workspace=str(other),id="second",view="catalog",**kwargs),fail)
+        names=[];times=[];kw={}
+        while True:
+            started=time.perf_counter()
+            packet=directory(**kw)
+            times.append((time.perf_counter()-started)*1000)
+            assert packet["total"]==1000 and len(packet["entries"])==20
+            names.extend(row["experiment"] for row in packet["entries"])
+            if not packet["next"]:break
+            kw=dict(cursor=packet["next"])
+        assert len(names)==1000 and set(names)==set(many["leaves"])
+        assert directory(query="sim_1_0")["entries"][0]["experiment"]=="sim_1_0"
+        directory(fail=True,query="sim_1_0",**kw)
+        # A frozen legacy verdict alone never authorizes cross-edition sharing.
+        del many["leaves"]["sim_1_0"]["included"]
+        (other/".explore/index.json").write_text(json.dumps(many))
+        assert directory(query="sim_1_0")["total"]==0
+        directory(fail=True,**kw)
+        print("PASS explicit historical inclusion and stale pagination rejection")
+        print("PASS 100 versions / 1000 experiments / 16000 evidence paths, 50 pages, warm end-to-end debug p95 %.1f ms"%sorted(times[1:])[46])
     finally:
         proc.stdin.close()
         proc.wait(10)

@@ -1,4 +1,7 @@
 use super::*;
+#[path = "../../src/context_entry.rs"]
+mod context_entry;
+pub(crate) mod knowledge;
 mod publish;
 pub fn label(s: &str) -> bool {
     matches!(s, "support" | "refute" | "anomaly")
@@ -131,6 +134,9 @@ impl Workspace {
         if let Some(row) = self.data["leaves"][n].as_object() {
             item.as_object_mut().unwrap().extend(row.clone())
         }
+        if !item["experimentId"].is_string() {
+            item["experimentId"] = json!(knowledge::identity(&self.id, n));
+        }
         let f = conclusion(n)?;
         if item["sourceStamp"] != stamp(&f) || !f.is_file() {
             let m = item.as_object_mut().unwrap();
@@ -218,7 +224,14 @@ impl Workspace {
             }
             leaf["evidence"] = json!(bound);
         }
-        if ["verdict", "hypothesis", "evidence"]
+        if a.get("evidence").is_some() {
+            knowledge::bind(n, &mut leaf)?;
+        }
+        knowledge::save_card(n, &mut leaf, a, &self.data["revision"])?;
+        if leaf["included"] == true && !text(&path)?.trim().is_empty() {
+            leaf["conclusionStamp"] = json!(stamp(&path));
+        }
+        if ["verdict", "hypothesis", "evidence", "knowledge"]
             .iter()
             .any(|k| leaf[*k] != before[*k])
         {
@@ -227,6 +240,7 @@ impl Workspace {
         self.data["leaves"][n] = leaf.clone();
         self.persist()?;
         let _ = self.activity("edit", &format!("e:{n}"), "");
+        knowledge::project(n, &mut leaf, &text(&path).unwrap_or_default(), false);
         Ok(json!({"experiment":n,"leaf":leaf,"revision":self.data["revision"]}))
     }
     pub fn overview(&self) -> R<V> {
@@ -267,6 +281,7 @@ impl Workspace {
             let code = safe(format!("experiments/{name}"))?;
             if code.is_dir() {
                 let content = text(&p).unwrap_or_default();
+                knowledge::project(&name, &mut leaf, &content, false);
                 if !content.trim().is_empty() {
                     d["conclusions"][&name] = json!(content)
                 }
@@ -302,7 +317,18 @@ impl Workspace {
                 .count();
             d["pendingCount"] = json!(pending);
         }
+        d["contextSchema"] = json!(2);
         Ok(d)
+    }
+    // Only the open edition uses live folder membership. Older editions use the frozen list.
+    fn edition_members(&self, j: usize) -> Vec<&str> {
+        if j == self.head {
+            self.active.iter().map(String::as_str).collect()
+        } else {
+            list(&self.data["versions"][j - 1]["experiments"])
+                .filter_map(V::as_str)
+                .collect()
+        }
     }
     fn documents(&self, a: &V) -> R<V> {
         let cap = a["ceiling"].as_u64().unwrap_or(self.head as u64) as usize;
@@ -311,7 +337,12 @@ impl Workspace {
             k <= cap && cap <= self.head && (k > 0 || self.head == 0),
             "请核对对话所属主线。",
         )?;
-        let d = self.overview()?;
+        if a.get("view").is_some() {
+            return self.knowledge(a, k, cap);
+        }
+        // Do not materialize the panel overview here. It also loads conclusions
+        // from later editions and from experiments outside this chat's scope.
+        let d = &self.data;
         let mut times = json!({});
         let mut docs = json!({});
         let mut spine = vec![];
@@ -319,7 +350,7 @@ impl Workspace {
         let mut active = vec![];
         let mut focus = V::Null;
         for j in (if k == 0 { 0 } else { 1 })..=k {
-            let row = if j > 0 { &d["versions"][j - 1] } else { &d };
+            let row = if j > 0 { &d["versions"][j - 1] } else { d };
             if j > 0 {
                 let basis = list(&row["basis"])
                     .filter(|n| {
@@ -337,30 +368,35 @@ impl Workspace {
                     json!({"version":j,"date":row["date"],"summary":summary.trim(),"basis":basis}),
                 );
             }
-            for n in list(&row["experiments"]).filter_map(V::as_str) {
-                let l = &d["leaves"][n];
-                if l["verdict"] == "pruned"
+            for n in self.edition_members(j) {
+                let meta = &d["leaves"][n];
+                let own_edition = j == cap;
+                let requested = a["experiment"] == n;
+                if meta["verdict"] == "pruned"
+                    || (!own_edition && meta["included"] != true)
                     || list(&row["archived"]).any(|x| x == n)
                     || !safe(format!("experiments/{n}"))?.is_dir()
                 {
                     continue;
                 }
-                let content = get(&d["conclusions"], n);
-                if l["included"] == true && !content.trim().is_empty() {
-                    let summary = if get(l, "summary").is_empty() {
-                        content.trim().chars().take(120).collect()
-                    } else {
-                        get(l, "summary").to_owned()
-                    };
-                    leaves.push(json!({"experiment":n,"version":j,"verdict":l["verdict"],"purpose":l["hypothesis"],"summary":summary}));
-                }
-                if j == k && j == cap && l["verdict"] == "active" {
+                if own_edition && (meta.get("verdict").is_none() || meta["verdict"] == "active") {
                     active.push(n);
                 }
-                if a["experiment"] == n
-                    && (j == cap || l["included"] == true && !content.trim().is_empty())
-                {
-                    focus = json!({"experiment":n,"version":j,"purpose":l["hypothesis"],"verdict":l["verdict"],"conclusion":content,"evidence":l["evidence"]});
+                if meta["included"] != true && !requested {
+                    continue;
+                }
+                let mut l = self.leaf(n)?;
+                let content = text(&conclusion(n)?).unwrap_or_default();
+                let included = l["included"] == true && !content.trim().is_empty();
+                if !included && !(requested && own_edition) {
+                    continue;
+                }
+                knowledge::project(n, &mut l, &content, false);
+                if included {
+                    leaves.push(context_entry::entry(j as u64, n, &l, &content));
+                }
+                if requested {
+                    focus = json!({"experimentId":l["experimentId"],"sourceRevision":l["sourceRevision"],"knowledge":l["knowledge"],"needsReview":l["needsReview"],"experiment":n,"version":j,"purpose":l["hypothesis"],"verdict":l["verdict"],"conclusion":content,"evidence":l["evidence"]});
                 }
             }
         }
@@ -378,11 +414,11 @@ impl Workspace {
             }
         }
         let goal = if k == self.head {
-            get(&d, "goal")
+            get(d, "goal")
         } else {
             get(row, "goal")
         };
-        let mut reply = json!({"version":k,"revision":d["revision"],"current":k==self.head,"updated":get(row,"updated"),"summary":spine.last().map_or("",|s|get(s,"summary")),"manualSummary":!get(row,"summary").is_empty(),"basis":spine.last().map(|s|s["basis"].clone()).unwrap_or(json!([])),"documents":docs,"documentTimes":times,"attachments":row.get("attachments").cloned().unwrap_or(json!([])),"l0":{"goal":goal,"spine":spine,"validLeaves":leaves},"activeExperiments":active});
+        let mut reply = json!({"contextSchema":2,"version":k,"revision":d["revision"],"current":k==self.head,"updated":get(row,"updated"),"summary":spine.last().map_or("",|s|get(s,"summary")),"manualSummary":!get(row,"summary").is_empty(),"basis":spine.last().map(|s|s["basis"].clone()).unwrap_or(json!([])),"documents":docs,"documentTimes":times,"attachments":row.get("attachments").cloned().unwrap_or(json!([])),"l0":{"goal":goal,"spine":spine,"validLeaves":leaves},"activeExperiments":active});
         if a.get("experiment").is_some() {
             check(!focus.is_null(), "实验不在可见上下文内。")?;
             reply["experimentDetail"] = focus;

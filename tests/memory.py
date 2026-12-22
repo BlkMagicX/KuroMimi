@@ -33,7 +33,7 @@ with tempfile.TemporaryDirectory() as tmp:
         assert db.execute("SELECT count(*) FROM conversation").fetchone()[0]==4
         with db:
             db.execute("INSERT INTO antigravity_chats VALUES('s','/theory','@mainline-1','note:test','test-theory','theory-t','env','ready')")
-        for name in ("math_check","mcp__kuromimi__theory_read","search_web","run_command","read_file"):
+        for name in ("math_check","mcp__kuromimi__theory_read","mcp__kuromimi__theory_manage","search_web","run_command","read_file"):
             result=handle(dict(hookEventName="PreToolUse",conversationId="theory-t",toolCall=dict(name=name,args={})))
             assert result["decision"]==("deny" if name in ("run_command","read_file") else "allow")
         with db:
@@ -91,17 +91,28 @@ with tempfile.TemporaryDirectory() as tmp:
         proc=subprocess.Popen([binary],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
         times=[]
         for i in range(101):
+            if i==1:
+                with db:
+                    db.execute("INSERT INTO message(id,agent,origin,external,role,body,attachments) VALUES('row3','antigravity','row3','reply','assistant','test body','[]')")
+            if i==2:
+                assert not hook('resume')
             start=time.perf_counter()
             print(json.dumps(dict(id=i,method='tools/call',jsonrpc='2.0',params=dict(name='chat_list',arguments=dict(server='s',workspace='/w')))),file=proc.stdin,flush=True)
             view=json.loads(proc.stdout.readline())['result']['structuredContent']
             times.append((time.perf_counter()-start)*1000)
             assert len(view['chats'])==102 and 'review' not in str(view)
+            # The most recently active chat predates 100 empty ones.
+            latest=min(view['chats'],key=lambda c:c['activityRank'])
+            assert latest['binding']==('row3' if i==1 else 'same-binding')
+            assert 'test body' not in str(view)
+            assert view['chats'][0]['binding']=='row99'
+            assert sorted(c['activityRank'] for c in view['chats'])==list(range(1,103))
             refs=next(c for c in view['chats'] if c['binding']=='same-binding')['agents']['antigravity']['current']
             assert all(r['source']!='e:e' for r in refs)
         proc.stdin.close()
         proc.wait(5)
         print('PASS 102 chats, 100 warm native lists, median %.2f ms p95 %.2f ms'%(statistics.median(times[1:]),sorted(times[1:])[94]))
-        with db:db.execute("UPDATE conversation SET state='deleted' WHERE id='same-binding'")
+        with db:db.execute("UPDATE conversation SET state='deleted' WHERE id IN ('same-binding','row3')")
         assert not db.execute("SELECT 1 FROM message").fetchone()
         assert not db.execute("SELECT 1 FROM reference").fetchone()
         assert all(p.read_bytes()==data for p,data in originals.items())

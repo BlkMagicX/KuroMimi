@@ -1,3 +1,5 @@
+import { controlIcon, showActions } from '../controls';
+import { controls } from '../controlIcons';
 import { requestOnce, clearRequests } from '../requests';
 
 type Views = {
@@ -13,12 +15,13 @@ type Views = {
 };
 export let views: Views;
 const agy = typeof AgyHost !== 'undefined';
+document.documentElement.dataset.controls = agy ? 'material' : 'openai';
 const panelModule = document.documentElement.dataset.module;
 const clientName = agy ? 'Antigravity' : 'Codex';
 type Controls = {
-  env: HTMLButtonElement;
-  workspace: HTMLButtonElement;
-  server: HTMLButtonElement;
+  env: HTMLSelectElement;
+  workspace: HTMLSelectElement;
+  server: HTMLSelectElement;
   switcher: HTMLDialogElement;
   confirm: HTMLDialogElement;
   path: HTMLInputElement;
@@ -163,54 +166,17 @@ function applyAppearance(context: Record<string, any> = {}) {
 }
 const glyphs = {
   explore: 'M9 5a3 3 0 1 0 6 0a3 3 0 1 0-6 0M9 19a3 3 0 1 0 6 0a3 3 0 1 0-6 0M12 8v8',
-  archive:
-    'M5 9h14v9a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2ZM4 4h16a1 1 0 0 1 1 1v3a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1ZM10 13h4',
-  finder:
-    'M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2ZM13 3q-3 5-3 10h3q0 5 2 8M7 8v2M17 8v2M7 15q5 4 10 0',
-  download: 'M12 3v12m-5-5 5 5 5-5M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3',
-  pause: 'M8 5v14M16 5v14',
-  play: 'M6 4v16l13-8Z',
-  minus: 'M5 12h14',
-  filter: 'M3 6h18M6 12h12M9 18h6',
-  back: 'm15 5-7 7 7 7',
-  right: 'm9 5 7 7-7 7',
-  diff: 'M4 7h8M8 3v8M12 17h8',
-  file: 'M5 3h9l5 5v13H5ZM14 3v6h5M9 13h6M9 17h4',
-  pdf: 'M4.5 11V6a3 3 0 0 1 3-3h6.2q1 0 1.7.7l3.4 3.4q.7.7.7 1.7V11M14 3v4a1.5 1.5 0 0 0 1.5 1.5h4M4 21v-6h2a1.8 1.8 0 1 1 0 3.6H4M10.5 15h1a3 3 0 0 1 0 6h-1ZM17 21v-6h3.5M17 18h2.7',
-  spreadsheet:
-    'M6.5 4h11A3.5 3.5 0 0 1 21 7.5v9a3.5 3.5 0 0 1-3.5 3.5h-11A3.5 3.5 0 0 1 3 16.5v-9A3.5 3.5 0 0 1 6.5 4ZM9 4v16M3 10h18',
-  photo:
-    'M6.5 4h11A3.5 3.5 0 0 1 21 7.5v9a3.5 3.5 0 0 1-3.5 3.5h-11A3.5 3.5 0 0 1 3 16.5v-9A3.5 3.5 0 0 1 6.5 4ZM3 16l4-4q1.5-1.5 3 0l8 8M17.5 9.5a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0',
-  code: 'M6 8l-3.5 4L6 16m12-8 3.5 4-3.5 4M14.5 7l-5 10',
-  document:
-    'M4.5 6a3 3 0 0 1 3-3h6.8L19.5 8v10a3 3 0 0 1-3 3h-9a3 3 0 0 1-3-3ZM14 3v4a1.5 1.5 0 0 0 1.5 1.5h4M8 12h8M8 16h5',
-  pin: 'M8 3h8M9 3v7l-4 4v1h14v-1l-4-4V3M12 15v6',
-  pencil: 'm4 16 12-12a2 2 0 0 1 3 0l1 1a2 2 0 0 1 0 3L8 20l-5 1ZM14 6l4 4',
-  more: 'M5 12h.2M12 12h.2M19 12h.2',
-  swap: 'M4 7h16m-5-5 5 5-5 5M20 17H4m5-5-5 5 5 5',
   editor: 'M16.5 2.8 21 4.7v14.6l-4.5 1.9L7.4 13l-4 3.2L2 15l3.4-3L2 9l1.4-1.2 4 3.2L16.5 2.8Zm0 5-6 4.2 6 4.2Z',
   server:
     'M4 3h16a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1ZM4 14h16a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-5a1 1 0 0 1 1-1ZM7 6.5h1M7 17.5h1',
-  folder: 'M3 10V6a2 2 0 0 1 2-2h4l3 3h7a2 2 0 0 1 2 2v1M3 10h18l-1.5 8a2 2 0 0 1-2 2h-12a2 2 0 0 1-2-2L3 10Z',
   box: 'm12 2 9 5v10l-9 5-9-5V7l9-5ZM3 7l9 5 9-5M12 12v10M7.5 4.5l9 5',
   overview: 'M4 4h6v6H4ZM14 4h6v6h-6ZM4 14h6v6H4ZM14 14h6v6h-6Z',
   terminal: 'M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2ZM7 9l3 3-3 3M13 15h4',
   sync: 'M20 10a8 8 0 0 0-14-3L4 9m0-5v5h5M4 14a8 8 0 0 0 14 3l2-2m0 5v-5h-5',
   settings: 'M3 7h3m6 0h9M3 17h9m6 0h3M6 7a3 3 0 1 0 6 0 3 3 0 1 0-6 0M12 17a3 3 0 1 0 6 0 3 3 0 1 0-6 0',
-  close: 'M6 6l12 12M18 6 6 18',
-  plus: 'M12 5v14M5 12h14',
-  newTab: 'M3 6a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v13H3ZM3 9h18M12 12v4m-2-2h4',
-  newWindow: 'M9 8V4h12v12h-4M3 9h12v11H3ZM3 12h12',
-  external: 'M6 18 18 6M7 6h11v11',
-  check: 'M4 12l5 5L20 6',
-  trash:
-    'M3.75 6.25h16.5M9 6V4.75A1.75 1.75 0 0 1 10.75 3h2.5A1.75 1.75 0 0 1 15 4.75V6M5.75 6.5l.82 12.3A2.35 2.35 0 0 0 8.92 21h6.16a2.35 2.35 0 0 0 2.35-2.2l.82-12.3M10 10.25v6.5m4-6.5v6.5',
-  expand: 'M4 10V4h6M14 4h6v6M20 14v6h-6M10 20H4v-6',
-  restore: 'M10 4v6H4M14 4v6h6M20 14h-6v6M10 20v-6H4',
-  copy: 'M9 9h11v12H9ZM5 15H4V3h11v2',
-  down: 'm6 9 6 6 6-6',
 };
 function icon(key) {
+  if (Object.hasOwn(controls, key)) return controlIcon(key);
   const ns = 'http://www.w3.org/2000/svg',
     svg = document.createElementNS(ns, 'svg'),
     p = document.createElementNS(ns, 'path');
@@ -228,8 +194,20 @@ function notify(method, params = {}) {
 }
 export async function openHostFile(file: { path: string; uri?: string }) {
   if (!file.path) throw Error('未找到预览文件。');
-  // A timeout cannot cancel a native open. Only fall back on an explicit failure.
-  if (agy) return AgyHost.openFileView(file.uri || file.path);
+  // Bound the wait for both hosts. A late reply cannot cancel the local preview.
+  if (agy) {
+    let timer: number;
+    try {
+      return await Promise.race([
+        AgyHost.openFileView(file.uri || file.path),
+        new Promise<boolean>((_, reject) => {
+          timer = window.setTimeout(() => reject(Error('打开文件超时。')), 8000);
+        }),
+      ]);
+    } finally {
+      window.clearTimeout(timer);
+    }
+  }
   const response = await rpc('openai/files/open', { path: file.path }, 8000);
   if (response === false || response?.isError || response?.success === false)
     throw Error('宿主未能打开文件，请同步后在本地查看。');
@@ -244,7 +222,7 @@ function rpc(method, params, timeout = 90000) {
       }, timeout);
     pending.set(id, (v) => {
       clearTimeout(limit);
-      v.error ? reject(Error(v.error.message)) : resolve(v.result);
+      v.error ? reject(Object.assign(Error(v.error.message), { code: v.error.code })) : resolve(v.result);
     });
     parent.postMessage({ jsonrpc: '2.0', method, params, id }, '*');
   });
@@ -325,186 +303,43 @@ function btn(label, fn, accent = false, glyph?: string) {
   b.onclick = () => guard(fn);
   return b;
 }
-// One listbox shared by the workspace bar and every view.
-const menu = node('div', null, 'menu');
-menu.id = 'options';
-menu.setAttribute('role', 'listbox');
-menu.hidden = true;
-document.body.append(menu);
-const choicesFor = new WeakMap();
-let owner = null,
-  cursor = -1,
-  prefix = '',
-  lastType = 0;
+// Use the embedded browser's native picker, including IME, keyboard and accessibility.
+let owner: HTMLSelectElement | null = null;
 function closeMenu() {
-  if (!owner) return;
-  owner.setAttribute('aria-expanded', 'false');
-  owner.removeAttribute('aria-activedescendant');
+  if (owner?.matches(':focus')) owner.blur();
   owner = null;
-  cursor = -1;
-  prefix = '';
-  menu.hidden = true;
-  menu.replaceChildren();
 }
-function mark(index, scroll = true) {
-  if (!owner || !menu.children.length) return;
-  menu.children[cursor]?.classList.remove('highlight');
-  cursor = Math.max(0, Math.min(index, menu.children.length - 1));
-  const option = menu.children[cursor] as HTMLElement;
-  option.classList.add('highlight');
-  owner.setAttribute('aria-activedescendant', option.id);
-  if (scroll) {
-    const top = option.offsetTop,
-      bottom = top + option.offsetHeight;
-    if (top < menu.scrollTop) menu.scrollTop = top - 4;
-    if (bottom > menu.scrollTop + menu.clientHeight) menu.scrollTop = bottom - menu.clientHeight + 4;
-  }
+function setChoice(control: HTMLSelectElement, value?: string) {
+  control.value = value ?? '';
+  if (control.selectedIndex < 0) control.selectedIndex = 0;
+  control.title = control.getAttribute('aria-label') + ' · ' + (control.selectedOptions[0]?.text || '—');
 }
-function setChoice(button, value) {
-  const items = choicesFor.get(button);
-  const current = items.find(([key]) => key === value) || items[0] || ['', '—'];
-  button.value = current[0];
-  button.querySelector('.value').textContent = current[1];
-  button.title = button.getAttribute('aria-label') + ' · ' + current[1];
-}
-function commit(index) {
-  const button = owner;
-  if (!button) return;
-  const value = choicesFor.get(button)[index]?.[0];
-  closeMenu();
-  button.focus({ preventScroll: true });
-  if (value === undefined || value === button.value) return;
-  setChoice(button, value);
-  button.dispatchEvent(new Event('change', { bubbles: true }));
-}
-function openMenu(button) {
-  closeMenu();
-  const items = choicesFor.get(button);
-  if (!items?.length || button.disabled || locked) return;
-  (button.closest('dialog') || document.body).append(menu);
-  owner = button;
-  button.focus({ preventScroll: true });
-  button.setAttribute('aria-expanded', 'true');
-  menu.setAttribute('aria-label', button.getAttribute('aria-label'));
-  items.forEach(([value, text], i) => {
-    const option = node('div', null, 'option');
-    option.id = 'choice-' + i;
-    if (button.dataset.head === value) option.classList.add('mainline-head');
-    option.setAttribute('role', 'option');
-    option.setAttribute('aria-selected', String(value === button.value));
-    option.append(node('span', text), icon('check'));
-    option.onpointermove = (e) => {
-      if (e.pointerType !== 'touch' && cursor !== i) mark(i, false);
-    };
-    option.onclick = () => commit(i);
-    menu.append(option);
-  });
-  const rect = button.getBoundingClientRect(),
-    gap = 6;
-  const below = innerHeight - rect.bottom - gap - 8,
-    above = rect.top - gap - 8;
-  const up = below < Math.min(items.length * 32 + 12, 396) && above > below;
-  const width = Math.min(innerWidth - 16, Math.max(rect.width, 206));
-  Object.assign(menu.style, {
-    width: width + 'px',
-    maxHeight: Math.max(40, Math.min(396, up ? above : below)) + 'px',
-    left: Math.max(8, Math.min(rect.left, innerWidth - width - 8)) + 'px',
-    top: up ? 'auto' : rect.bottom + gap + 'px',
-    bottom: up ? innerHeight - rect.top + gap + 'px' : 'auto',
-  });
-  menu.hidden = false;
-  menu.scrollTop = 0;
-  mark(items.findIndex(([value]) => value === button.value));
-}
-function pickerKey(e) {
-  if (e.metaKey || e.ctrlKey || e.altKey) return;
-  const button = e.currentTarget,
-    key = e.key,
-    open = owner === button;
-  if (key === 'Tab') {
-    closeMenu();
-    return;
-  }
-  if (key === 'Escape' && open) {
-    e.preventDefault();
-    e.stopPropagation();
-    closeMenu();
-    return;
-  }
-  if (key === 'Enter' || key === ' ') {
-    e.preventDefault();
-    if (!e.repeat) open ? commit(cursor) : openMenu(button);
-    return;
-  }
-  const typing = key.length === 1;
-  if (!typing && !['ArrowDown', 'ArrowUp', 'Home', 'End', 'PageUp', 'PageDown'].includes(key)) return;
-  e.preventDefault();
-  if (!open) openMenu(button);
-  if (!owner) return;
-  const list = choicesFor.get(button);
-  if (typing) {
-    const now = performance.now();
-    prefix = (now - lastType < 650 ? prefix : '') + key.toLowerCase();
-    lastType = now;
-    const i = list.findIndex(([, text]) => text.toLowerCase().startsWith(prefix));
-    if (i >= 0) mark(i);
-  } else {
-    prefix = '';
-    mark(
-      {
-        ArrowDown: cursor + 1,
-        ArrowUp: cursor - 1,
-        Home: 0,
-        End: list.length - 1,
-        PageUp: cursor - 7,
-        PageDown: cursor + 7,
-      }[key],
-    );
-  }
-}
-function options(button, items, selected?: string) {
-  if (button === owner) closeMenu();
+function options(control: HTMLSelectElement, items: Record<string,string>, selected?: string) {
   const list = Object.entries(items);
-  choicesFor.set(button, list);
-  button.disabled = !list.length;
-  setChoice(button, selected);
-  return button;
+  control.replaceChildren(...list.map(([value, text]) => new Option(text, value)));
+  if (!list.length) control.add(new Option('—', ''));
+  control.disabled = !list.length;
+  setChoice(control, selected ?? list[0]?.[0]);
+  return control;
 }
-function picker(button, title) {
-  button.type = 'button';
-  button.classList.add('picker');
-  button.setAttribute('role', 'combobox');
-  button.setAttribute('aria-label', title);
-  button.setAttribute('aria-haspopup', 'listbox');
-  button.setAttribute('aria-controls', menu.id);
-  button.setAttribute('aria-expanded', 'false');
-  button.append(node('span', '—', 'value'), icon('down'));
-  button.onclick = () => (owner === button ? closeMenu() : openMenu(button));
-  button.onkeydown = pickerKey;
-  return button;
+function picker(control: HTMLSelectElement, title: string) {
+  control.classList.add('picker');
+  control.setAttribute('aria-label', title);
+  control.addEventListener('pointerdown', () => { owner = control; });
+  control.addEventListener('keydown', e => { owner = e.key === 'Escape' ? null : control; });
+  const clear = () => { if (owner === control) owner = null; };
+  control.addEventListener('blur', clear);
+  control.addEventListener('change', () => { clear(); setChoice(control, control.value); });
+  return control;
 }
 function select(items, val, fn, title) {
-  const s = options(picker(node('button'), title), items, val);
+  const s = options(picker(node('select'), title), items, val);
   s.onchange = () => guard(() => fn(s.value));
   return s;
 }
-for (const button of document.querySelectorAll('#scope button'))
-  picker(button, button.parentElement.textContent.trim());
-function dismiss(e) {
-  if (owner && !owner.contains(e.target) && !menu.contains(e.target)) closeMenu();
-}
-document.addEventListener('pointerdown', dismiss, true);
-document.addEventListener('focusin', dismiss, true);
-menu.onmousedown = (e) => e.preventDefault();
-window.addEventListener('resize', closeMenu);
-window.addEventListener('blur', closeMenu);
-window.addEventListener(
-  'scroll',
-  (e) => {
-    if (e.target !== menu) closeMenu();
-  },
-  true,
-);
+for (const control of document.querySelectorAll<HTMLSelectElement>('#scope select'))
+  picker(control, control.parentElement.textContent.trim());
+
 function input(placeholder, val = '') {
   let n = node('input');
   n.placeholder = placeholder;
@@ -543,6 +378,7 @@ const invalidates = new Set([
   'explore_confirm',
   'explore_leaf_save',
   'explore_goal_save',
+  'theory_review',
   'explore_summarize',
   'create_experiment',
   'register_workspace',
@@ -794,7 +630,6 @@ switcher.oncancel = (e) => {
 switcher.onclose = () => {
   ++draftId;
   closeMenu();
-  document.body.append(menu);
 };
 $('switch-form').onsubmit = async (e) => {
   e.preventDefault();
@@ -1205,39 +1040,7 @@ function moreButton(title, fill) {
     };
     fill(entry);
     document.body.append(popup);
-    popup.showPopover();
-    button.setAttribute('aria-expanded', 'true');
-    const rect = button.getBoundingClientRect();
-    popup.style.left = Math.max(6, rect.right - popup.offsetWidth) + 'px';
-    popup.style.top =
-      Math.max(
-        4,
-        rect.bottom + popup.offsetHeight + 8 > innerHeight ? rect.top - popup.offsetHeight - 4 : rect.bottom + 4,
-      ) + 'px';
-    const dismiss = () => popup.hidePopover();
-    const scroll = (e) => {
-      if (!popup.contains(e.target)) dismiss();
-    };
-    window.addEventListener('resize', dismiss);
-    window.addEventListener('blur', dismiss);
-    window.addEventListener('scroll', scroll, true);
-    popup.onbeforetoggle = (e) => {
-      if (e.newState !== 'closed') return;
-      window.removeEventListener('resize', dismiss);
-      window.removeEventListener('blur', dismiss);
-      window.removeEventListener('scroll', scroll, true);
-      button.setAttribute('aria-expanded', 'false');
-      queueMicrotask(() => popup.remove());
-    };
-    popup.onkeydown = (e) => {
-      if (e.key === 'Escape') button.focus({ preventScroll: true });
-      if (!['ArrowUp', 'ArrowDown'].includes(e.key)) return;
-      e.preventDefault();
-      const items = [...popup.children] as HTMLElement[],
-        offset = e.key === 'ArrowDown' ? 1 : -1;
-      items[(items.indexOf(document.activeElement as HTMLElement) + offset + items.length) % items.length].focus();
-    };
-    (popup.firstElementChild as HTMLElement).focus({ preventScroll: true });
+    showActions(button, popup, () => popup.remove());
   };
   return button;
 }

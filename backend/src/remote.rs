@@ -243,9 +243,12 @@ impl Connection {
             None
         };
         if monitor {
-            args.as_object_mut()
-                .unwrap()
-                .retain(|k, _| matches!(k.as_str(), "session" | "experiment" | "component"))
+            args.as_object_mut().unwrap().retain(|k, _| {
+                matches!(
+                    k.as_str(),
+                    "session" | "experiment" | "component" | "planningEdition"
+                ) || k == "id" && a.get("planningEdition").is_some()
+            })
         }
         let include_chats = matches!(op, "panel_start" | "list_experiments");
         let mut data = std::thread::scope(|threads| -> Result<Value> {

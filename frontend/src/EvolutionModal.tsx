@@ -1,10 +1,12 @@
+import { chooseFiles, controlIcon } from './controls';
 import { createMemo, createSignal, onMount, createEffect, on } from 'solid-js';
 import { recentFirst } from './treeLayout';
 import { AgentFill } from './AgentFill';
-import { DocKey, ExploreState, HostBridge, VERDICT_META, normalizeLeaf } from './types';
+import { DocKey, ExploreState, Plan, HostBridge, VERDICT_META, normalizeLeaf } from './types';
 export interface EvolutionModalProps {
   bridge: HostBridge;
   data: ExploreState;
+  plan?: Plan;
   mode: 'publish' | 'baseline';
   onClose: () => void;
   onSuccess: (newVersion: number) => Promise<void>;
@@ -33,7 +35,7 @@ function fileToBase64(file: File): Promise<string> {
     r.readAsDataURL(file);
   });
 }
-export function EvolutionModal({ bridge, data, mode, onClose, onSuccess }: EvolutionModalProps) {
+export function EvolutionModal({ bridge, data, mode, plan, onClose, onSuccess }: EvolutionModalProps) {
   const dialogRef = {
     current: null as HTMLDialogElement | null,
   };
@@ -56,13 +58,20 @@ export function EvolutionModal({ bridge, data, mode, onClose, onSuccess }: Evolu
   const validCandidates = (data.experiments || []).filter((exp) => {
     return normalizeLeaf(data.leaves?.[exp]).included && Boolean(data.conclusions?.[exp]?.trim());
   });
-  const [basis, setBasis] = createSignal<Set<string>>((() => new Set(validCandidates))());
-  const [files, setFiles] = createSignal<Record<string, UploadedFile>>({});
+  const proposed: Record<string, UploadedFile> = {};
+  if (plan) {
+    for (const name of slots) {
+      const text = plan[name.replace('.md', '') as 'mainline' | 'baseline' | 'evolution'];
+      if (text) proposed[name] = { name, text, base64: toBase64Utf8(text) };
+    }
+  }
+  const [basis, setBasis] = createSignal(new Set(validCandidates.filter(e => !plan?.basis || plan.basis.includes(e))));
+  const [files, setFiles] = createSignal<Record<string, UploadedFile>>(proposed);
   const [reviewed, setReviewed] = createSignal<Set<string>>(new Set());
   const [uploadTarget, setUploadTarget] = createSignal<string>('');
   const [editingSlot, setEditingSlot] = createSignal<DocKey | null>(null);
   const [previewSlot, setPreviewSlot] = createSignal<DocKey | null>(null);
-  const [summary, setSummary] = createSignal('');
+  const [summary, setSummary] = createSignal(plan?.content || '');
   const material = () => ({
     basis: [...basis()],
     proposed: Object.fromEntries(slots.filter((k) => files()[k]?.text).map((k) => [k, files()[k].text])),
@@ -84,10 +93,7 @@ export function EvolutionModal({ bridge, data, mode, onClose, onSuccess }: Evolu
     setUploadTarget(slotName);
     const inp = fileInputRef.current;
     if (!inp) return;
-    inp.value = '';
-    inp.multiple = !slotName;
-    inp.accept = slotName ? '.md' : '';
-    inp.click();
+    chooseFiles(inp, slotName ? '.md' : '', !slotName);
   };
   const handleFilesChosen = async (list: FileList | null) => {
     if (!list || !list.length) return;
@@ -354,7 +360,7 @@ export function EvolutionModal({ bridge, data, mode, onClose, onSuccess }: Evolu
 
                   <div class="km-slot-controls">
                     <button type="button" class="km-btn-subtle" onClick={() => triggerUpload(slot)}>
-                      导入 .md
+                      {controlIcon('upload')} 导入 .md
                     </button>
                     <button
                       type="button"
@@ -461,7 +467,7 @@ export function EvolutionModal({ bridge, data, mode, onClose, onSuccess }: Evolu
         <footer class="km-evo-footer">
           {!isBackfill && (
             <button type="button" class="km-btn-subtle" onClick={() => triggerUpload('')}>
-              添加更多附件
+              {controlIcon('attach')} 添加更多附件
             </button>
           )}
           <div class="km-evo-submit-group">

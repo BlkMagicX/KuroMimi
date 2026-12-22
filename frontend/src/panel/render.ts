@@ -10,6 +10,10 @@ export const extOf = (path: string) => path.split('.').pop().toLowerCase();
 export const imageTypes = { png: 'png', jpg: 'jpeg', jpeg: 'jpeg', webp: 'webp', svg: 'svg+xml', tif: 'tiff', tiff: 'tiff' };
 export interface RenderTarget {
   body: HTMLElement;
+  locator?: string;
+  nativeScope?: Record<string,unknown>;
+  controls?: HTMLElement[];
+  detach?: () => boolean;
   tools?: HTMLElement;
   current?: () => boolean;
   dispose?: () => void;
@@ -58,7 +62,7 @@ export async function pdfPages(data: string) {
   }
 }
 
-function visualPreview(bytes, ext, body, tools) {
+function visualPreview(bytes, ext, body, tools, locator = "") {
   let scale = 1,
     page = 1,
     pdf,
@@ -89,6 +93,17 @@ function visualPreview(bytes, ext, body, tools) {
       page++;
       paint();
     });
+  if(locator && ext!=='pdf'){
+    const rect=/^region:(\d+),(\d+),(\d+),(\d+)$/.exec(locator)?.slice(1).map(Number);
+    if(rect && rect[2] && rect[3] && rect[0]+rect[2]<=100 && rect[1]+rect[3]<=100){
+      const frame=node('div');
+      frame.style.cssText='position:relative;display:inline-block;line-height:0;flex:none;width:100%';
+      const mark=node('div');
+      mark.style.cssText='position:absolute;pointer-events:none;border:2px solid #ff85b4;left:'+rect[0]+'%;top:'+rect[1]+'%;width:'+rect[2]+'%;height:'+rect[3]+'%';
+      frame.append(mark);stage.append(frame);
+      stage.dataset.region='1';
+    }else tools.prepend(node('small','区域失效 · 已打开全图'));
+  }
   if (ext === 'pdf') {
     prev.disabled = next.disabled = true;
     tools.append(
@@ -112,7 +127,11 @@ function visualPreview(bytes, ext, body, tools) {
     if (disposed) return;
     zoom.textContent = scale === 1 ? '适宽' : Math.round(scale * 100) + '%';
     if (image) {
-      image.style.width = scale * 100 + '%';
+      if(stage.dataset.region){
+        const frame=stage.firstElementChild as HTMLElement;
+        if(image.parentNode!==frame)frame.prepend(image);
+        image.style.width='100%';frame.style.width=scale*100+'%';
+      }else image.style.width = scale * 100 + '%';
       return;
     }
     if (!pdf) return;
@@ -169,6 +188,9 @@ function visualPreview(bytes, ext, body, tools) {
         .then((doc) => {
           if (!disposed) {
             pdf = doc;
+            const requested=Number(/^p(?:age:)?([1-9]\d*)$/i.exec(locator)?.[1]);
+            if(requested && requested<=pdf.numPages)page=requested;
+            else if(locator)tools.prepend(node('small','页码失效 · 已打开全文'));
             observer.observe(stage);
           }
         })
@@ -305,13 +327,17 @@ function tablePreview(rows, body, tools) {
   body.append(table);
   draw();
 }
+export async function renderKnowledge(target:HTMLElement,text:string){
+  if(/[\\$]/.test(text))await renderer('math').catch(()=>{});
+  try{target.replaceChildren(markdown(text));}catch{target.textContent=text;}
+}
 function markdown(text: string) {
   return markdownMath(text, articleFrom);
 }
 function report(text: string) {
   return reportMath(articleFrom(text));
 }
-// Reports are static content. Neither raw HTML nor notebook output may
+// Reports start as static content. Neither raw HTML nor notebook output may
 // install scripts, styles, forms or network references in the host panel.
 const clean = DOMPurify(window);
 clean.addHook('uponSanitizeAttribute', (_, attr) => {
@@ -431,6 +457,29 @@ function table(rows: string[][], body: HTMLElement, tools: HTMLElement) {
   if (!rows?.length || rows[0].length > 1000) throw Error();
   tablePreview(rows, body, tools);
 }
+// Only a deliberate action runs a self-contained report. No same-origin
+// privilege, host bridge, popups, downloads, or external subresources.
+function interactiveReport(source: string, body: HTMLElement, tools: HTMLElement, reset: () => void) {
+  const run = node('button', '运行交互');
+  run.title = '仅运行可信文件中的内嵌脚本，不加载外部依赖';
+  run.type = 'button';
+  run.onclick = () => {
+    const frame = node('iframe', null, 'report-frame');
+    frame.title = '交互式 HTML 预览';
+    frame.setAttribute('sandbox', 'allow-scripts');
+    frame.referrerPolicy = 'no-referrer';
+    const policy = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; " +
+      "img-src data: blob:; media-src data: blob:; font-src data:; base-uri 'none'; form-action 'none'";
+    frame.srcdoc = '<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="' +
+      policy + '"><meta name="referrer" content="no-referrer">' + source;
+    const stop = node('button', '返回静态预览');
+    stop.type = 'button';
+    stop.onclick = reset;
+    tools.replaceChildren(stop, node('small', '仅限内嵌资源'));
+    body.replaceChildren(frame);
+  };
+  tools.append(run);
+}
 function html(text: string) {
   const result = report(text);
   return result.textContent.trim() || result.querySelector('img')
@@ -474,6 +523,60 @@ function epsImage(bytes: Uint8Array) {
   if (length && offset >= 30 && offset + length <= bytes.length) return bytes.slice(offset, offset + length);
 }
 
+// All targets share one locator interpretation. Invalid selectors fall back to the whole document.
+function excerpt(text:string, ext:string, locator:string):string {
+  const lines = text.split(/\r?\n/);
+  const match = /^L([1-9]\d*)(?:-L?([1-9]\d*))?$/i.exec(locator);
+  if(match){
+    const a=+match[1], b=+(match[2]||a);
+    if(a<=b && b<=lines.length) return lines.slice(a-1,b).join('\n');
+    throw Error();
+  }
+  const rows=/^rows:(\d+)(?:-(\d+))?(?:\s+cols:(.+))?$/.exec(locator);
+  if(rows && (ext==='csv'||ext==='tsv')){
+    const data=(ext==='csv'?csvParseRows:tsvParseRows)(text);
+    const a=+rows[1],b=+(rows[2]||a);
+    if(!a || b<a || b>=data.length)throw Error();
+    const cols=rows[3]?.split(',').map(s=>s.trim())||data[0];
+    const indexes=cols.map(name=>data[0].indexOf(name));
+    if(indexes.some(i=>i<0 || data[0].lastIndexOf(data[0][i])!==i))throw Error();
+    return [data[0],...data.slice(a,b+1)].map(row=>indexes.map(i=>{
+      if(row[i]===undefined)throw Error();
+      return '"'+row[i].replaceAll('"','""')+'"';
+    }).join(ext==='csv'?',':'\t')).join('\n');
+  }
+  if(ext==='json'||ext==='jsonl'){
+    const spec=ext==='jsonl'?/^L(\d+)(\/.*)$/.exec(locator):null;
+    let obj=JSON.parse(spec?lines[+spec[1]-1]:text);
+    const pointer=spec?.[2]||locator;
+    if(!pointer.startsWith('/'))throw Error();
+    for(const part of pointer.slice(1).split('/')){
+      const key=part.replaceAll('~1','/').replaceAll('~0','~');
+      if(!obj || typeof obj!=='object'||!Object.hasOwn(obj,key))throw Error();
+      obj=obj[key];
+    }
+    return JSON.stringify(obj,null,2);
+  }
+  if(locator.startsWith('#') && ['htm','html'].includes(ext)){
+    const result=clean.sanitize(text,{RETURN_DOM_FRAGMENT:true});
+    const found=Array.from(result.querySelectorAll('[id]')).filter((e:Element)=>e.id===locator.slice(1));
+    if(found.length===1)return (found[0] as Element).outerHTML;
+  }else if(locator.startsWith('#')){
+    const titles=lines.map((line,i)=>({i,m:/^(#{1,6})\s+(.+?)\s*$/.exec(line)}));
+    const found=titles.filter(t=>t.m?.[2]===locator.slice(1).trim());
+    if(found.length===1){
+      const start=found[0];
+      const stop=titles.find(t=>t.i>start.i&&t.m&&t.m[1].length<=start.m[1].length);
+      return lines.slice(start.i,stop?.i).join('\n');
+    }
+  }else if(locator.startsWith('eq:')){
+    const label='\\label{'+locator.slice(3)+'}';
+    const found=text.split(/\n\s*\n/).filter(block=>block.includes(label));
+    if(found.length===1)return found[0];
+  }
+  throw Error();
+}
+
 export type PreviewData = string | Uint8Array;
 export async function renderContent(target: RenderTarget, path: string, data: PreviewData) {
   const { body, tools, current } = target;
@@ -487,25 +590,38 @@ export async function renderContent(target: RenderTarget, path: string, data: Pr
   if (current && !current()) return;
   if (visual) {
     body.replaceChildren();
-    target.dispose = visualPreview(data, ext, body, tools);
+    target.dispose = visualPreview(data, ext, body, tools, target.locator);
     return;
   }
-  const text = typeof data === 'string' ? data : ext === 'docx' ? wordText(data)
+  let text = typeof data === 'string' ? data : ext === 'docx' ? wordText(data)
     : new TextDecoder('utf-8', { fatal: true }).decode(data);
   if (text.includes('\0')) throw Error('此文件暂不支持在线预览。');
   if (math && (ext === 'tex' || ext === 'latex' || /[\\$]/.test(text)))
     await renderer('math').catch(() => {}); // Keep readable TeX when unavailable.
   if (current && !current()) return;
+  const full=text;
+  const location=node('button');
+  let located=false,unavailable=false;
+  if(target.locator){
+    try {text=excerpt(full,ext,target.locator);located=true;}
+    catch {unavailable=true;}
+  }
+  const fragment=text;
+  location.onclick=()=>{located=!located;text=located?fragment:full;raw=false;draw()};
   const toggle = node('button', '原文', 'source-toggle');
   toggle.type = 'button';
   let raw = false;
   function draw() {
     body.replaceChildren();
     tools.replaceChildren();
+    if(unavailable)tools.append(node('small','定位失效 · 已打开全文'));
+    else if(target.locator){location.textContent=located?'查看全文':'返回引用位置';tools.append(location);}
     if (format && text.trim()) {
       toggle.textContent = raw ? '预览' : '原文';
       tools.append(toggle);
       if (!raw) {
+        if (!located && ['html', 'htm'].includes(ext))
+          interactiveReport(text, body, tools, draw);
         try {
           const result = format(text, body, tools);
           if (result) body.append(result);

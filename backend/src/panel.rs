@@ -224,7 +224,7 @@ impl Host {
             CREATE TABLE IF NOT EXISTS shared.experiment_pins(server TEXT,workspace TEXT,kind TEXT CHECK(kind='experiment'),target TEXT,UNIQUE(server,workspace,kind,target))")?;
         Ok(db)
     }
-    fn pin(&self, a: &Value) -> Result<Value> {
+    pub(crate) fn pin(&self, a: &Value) -> Result<Value> {
         let mut db = self.conversations()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let server = field(a, "server")?;
@@ -325,13 +325,16 @@ impl Host {
                 .optional()?
                 .is_some_and(|exp| theory(&exp))
         {
-            return Err("主线对话只读，请在实验栏执行。".into());
+            return Err("主线对话请用 theory_manage 规划工作，执行请前往实验对话。".into());
         }
         let Some((experiment, server, workspace, binding, state)) = candidate else {
             return Ok(false);
         };
-        if theory(&experiment) && op != "theory_read" {
-            return Err("主线对话只读，请在实验栏执行。".into());
+        if theory(&experiment) && !matches!(op, "theory_read" | "theory_manage") {
+            return Err("主线对话请用 theory_manage 规划工作，执行请前往实验对话。".into());
+        }
+        if op == "panel_only" {
+            return Ok(false);
         }
         if state == "deleted" || matches!(op, "list_servers" | "get_palette" | "archive_list") {
             return Ok(false);
@@ -339,7 +342,7 @@ impl Host {
         let context = db
             .query_row(
                 "SELECT edition,registration FROM chat_context WHERE binding=?",
-                [binding],
+                [&binding],
                 |r| Ok((r.get::<_, u64>(0)?, r.get::<_, String>(1)?)),
             )
             .optional()?
@@ -350,12 +353,15 @@ impl Host {
         {
             return Err("对话绑定的工作区不匹配。".into());
         }
-        if op == "theory_read"
+        if matches!(op, "theory_read" | "theory_manage")
             && (state != "ready"
                 || experiment != format!("@mainline-{}", context.0)
                 || context.0 == 0)
         {
             return Err("请从 KuroMimi 打开已绑定的主线对话。".into());
+        }
+        if op == "theory_manage" {
+            a["owner"]=json!(db.query_row("SELECT c.id FROM conversation c JOIN binding b USING(id) WHERE b.agent=? AND b.local=? AND c.server=? AND c.workspace=? AND c.experiment=? AND c.edition=? AND c.registration=? AND c.state='ready'",rusqlite::params![self.client,binding,server,workspace,experiment,context.0,context.1],|r|r.get::<_,String>(0))?);
         }
         a["ceiling"] = json!(context.0);
         if op != "mainline_read" {
@@ -378,6 +384,11 @@ impl Host {
         validate(self.schema(name)?, &a)?;
         if name == "math_check" {
             return crate::theory::math(field(&a, "expression")?).map(Some);
+        }
+        if name == "theory_manage" {
+            self.managed(p, name, &mut a)?;
+            field(&a, "owner").map_err(|_| "请从已绑定的主线对话规划实验。")?;
+            return remote.plan(self, &a).map(Some);
         }
         if name == "theory_read" {
             self.managed(p, name, &mut a)?;
@@ -406,15 +417,13 @@ impl Host {
             }
         }
         let panel_request = p["arguments"].get("panelSession").is_some();
-        if !panel_request
-            && (self.catalog["cli"]
+        let app_only = self.catalog["app"]
+            .as_array()
+            .is_some_and(|names| names.iter().any(|n| n == name))
+            && !self.catalog["cli"]
                 .as_array()
-                .is_some_and(|tools| tools.iter().any(|n| n == name))
-                || !self.catalog["app"]
-                    .as_array()
-                    .is_some_and(|items| items.iter().any(|item| item == name)))
-            && self.managed(p, name, &mut a)?
-        {
+                .is_some_and(|names| names.iter().any(|n| n == name));
+        if !panel_request && self.managed(p, if app_only { "panel_only" } else { name }, &mut a)? {
             let live = remote
                 .read(self, "workspace_status", &a)?
                 .ok_or("无法读取工作区。")?;
@@ -447,6 +456,7 @@ impl Host {
             crate::settings::identity(self)?;
         }
         match name {
+            "theory_review" if panel_request => remote.review_plan(self, &a).map(Some),
             "layout_prepare" | "layout_history" | "layout_ignore" | "layout_confirm"
             | "audit_layout" => remote.layout(self, name, &a).map(Some),
             "enable_sync" | "disable_sync" => self.schedule(&a, name == "enable_sync").map(Some),
@@ -513,6 +523,25 @@ impl Host {
             "panel_transfer" => Ok(Some(result(
                 json!({"active":self.transferring(&a).unwrap_or(false)}),
             ))),
+            "native_preview"
+                if a.get("listing").is_none()
+                    && a.get("content").is_none()
+                    && a.get("action").is_none()
+                    && field(&a, "path")?.starts_with("attachments/") =>
+            {
+                // Use the same edition and attachment checks as the inline reader.
+                use base64::Engine;
+                let reply = remote
+                    .read(self, "explore_read", &a)?
+                    .ok_or("无法读取附件。")?;
+                let bytes = base64::engine::general_purpose::STANDARD
+                    .decode(field(&reply["structuredContent"], "data")?)?;
+                Ok(Some(result(crate::reader::stage(
+                    self,
+                    field(&a, "path")?,
+                    &bytes,
+                )?)))
+            }
             "published_files" | "published_read" | "native_preview" => self.published(name, &a),
             "explore_state" | "list_workspaces" | "list_experiments" | "workspace_status"
             | "list_environments" | "panel_start" => {

@@ -1,10 +1,22 @@
 import { Focus, createFocus } from './focus';
-import { batch, onCleanup, createEffect, on, createSignal, createMemo, onMount } from 'solid-js';
+import { For, batch, onCleanup, createEffect, on, createSignal, createMemo, onMount } from 'solid-js';
 import { EvolutionModal } from './EvolutionModal';
 import { NewExperimentModal } from './NewExperimentModal';
 import { NodeInspector } from './NodeInspector';
 import { SpineLeafCanvas } from './SpineLeafCanvas';
-import { ChatItem, ExploreState, HostBridge, PinsState, SelectedNode } from './types';
+import { ChatItem, ExploreState, Plan, HostBridge, PinsState, SelectedNode } from './types';
+const planLabels: Record<string, string> = {
+  archive_experiment: '归档实验（将永久清除原始数据）',
+  restore_experiment: '恢复实验',
+  rename_experiment: '重命名实验',
+  archive_chat: '归档对话',
+  restore_chat: '恢复对话',
+  request_history: '授权此主线对话一次性查阅本机已保存的最近 100 条消息（最多 48000 字）',
+  goal: '修改研究目标',
+  evolution_summary: '修改演进摘要',
+  suggest_verdict: '裁决建议',
+  next_edition: '下一代主线草稿',
+};
 export interface ExploreWorkbenchProps {
   bridge: HostBridge;
   initialData: ExploreState;
@@ -97,7 +109,7 @@ export function ExploreWorkbench({
   const [running, setRunning] = snapshot<string[]>(initialRunning);
   const hostState = bridge.getState();
   const tab = hostState.exploreTab;
-  const focus = createFocus(chats, tab?.focus, !!initialExperiment);
+  const focus = createFocus(chats, tab?.focus, !!initialExperiment, data);
   const select = (node: SelectedNode) => {
     focus.reset(true);
     setSelected(node);
@@ -109,6 +121,8 @@ export function ExploreWorkbench({
   const isNarrow = createMemo(() => paneWidth() < 680);
   const [compactTree, setCompactTree] = createSignal(paneWidth() < 1300);
   const [viewPreference, setViewPreference] = createSignal<'tree' | 'list'>(tab?.viewPreference ?? 'tree');
+  let reviews!: HTMLDialogElement;
+  const [proposal, setProposal] = createSignal<Plan>();
   const [evoModal, setEvoModal] = createSignal<'publish' | 'baseline' | null>(null);
   const [newExpOpen, setNewExpOpen] = createSignal(false);
   const occamRef = {
@@ -289,6 +303,12 @@ export function ExploreWorkbench({
       });
     }),
   );
+  const review = (plan: Plan, action: 'accept' | 'discard') => bridge.guard(async () => {
+    if (hostState !== bridge.getState()) return;
+    await bridge.call('theory_review', {id: hostState.id, ticket: plan.ticket, action});
+    reviews.close();
+    await reload(true);
+  });
   const isRegistered = Boolean(hostState.id);
   const patchExplore = (update: (prev: ExploreState) => ExploreState) => {
     if (hostState !== bridge.getState()) return;
@@ -440,6 +460,11 @@ export function ExploreWorkbench({
               </button>
             )}
 
+            {Boolean(data().plans?.length) && (
+              <button type="button" class="km-btn-subtle is-pink" onClick={() => reviews.showModal()}>
+                主线提案 {data().plans?.length}
+              </button>
+            )}
             {head() > 0 && data().draft && canEditMainline() && (
               <button
                 type="button"
@@ -489,7 +514,7 @@ export function ExploreWorkbench({
           <div class="km-tree-pane">
             <SpineLeafCanvas
               data={data()}
-              chats={chats()}
+              chats={isShared ? [] : chats()}
               pins={pins()}
               running={running()}
               validOnly={validOnly()}
@@ -517,12 +542,45 @@ export function ExploreWorkbench({
           </div>
         </div>
 
+        <dialog ref={reviews} class="km-evo-dialog" aria-label="主线提案">
+          <div class="km-evo-form">
+            <header class="km-evo-header">
+              <h3>主线提案</h3>
+              <button class="km-evo-close" aria-label="关闭" onClick={() => reviews.close()}>✕</button>
+            </header>
+            <For each={data().plans}>{plan => {
+              const next = plan.operation === 'next_edition';
+              const advice = plan.operation === 'suggest_verdict';
+              const stale = () => !!plan.revision && plan.revision !== data().revision;
+              return <section class="km-inspector-block">
+                <strong>{planLabels[plan.operation]}</strong>
+                <div>{[plan.experiment?.replace(/^@mainline-/, '主线 '), plan.note, plan.target].filter(Boolean).join(' · ')}</div>
+                {plan.operation === 'request_history' && <small>申请方 · {plan.requester}</small>}
+                {plan.content && <p style={{'white-space':'pre-wrap','overflow-wrap':'anywhere'}}>{plan.content}</p>}
+                {stale() && !advice && <small>科研树已变化，请重新拟定。</small>}
+                <div class="km-evo-submit-group">
+                  <button onClick={() => review(plan, 'discard')}>{advice ? '已阅' : '丢弃'}</button>
+                  {!advice && !stale() && (next
+                    ? <button class="accent" onClick={() => {
+                        reviews.close();
+                        setProposal(plan);
+                        setEvoModal('publish');
+                      }}>核对草稿</button>
+                    : <button class="accent" onClick={() => review(plan, 'accept')}>
+                        {plan.operation === 'request_history' ? '允许一次' : '确认'}
+                      </button>)}
+                </div>
+              </section>;
+            }}</For>
+          </div>
+        </dialog>
         {evoModal() && (
           <EvolutionModal
             bridge={bridge}
             data={data()}
             mode={evoModal()!}
-            onClose={() => setEvoModal(null)}
+            plan={proposal()}
+            onClose={() => { setProposal(undefined); setEvoModal(null); }}
             onSuccess={async (ver) => {
               await reload(true);
               setSelected({

@@ -474,7 +474,7 @@ fn uri(path: &Path) -> Result<Value> {
     let uri = url::Url::from_file_path(path).map_err(|_| "Invalid local file")?;
     Ok(json!({"path":path,"uri":uri.as_str()}))
 }
-fn stage(h: &Host, name: &str, bytes: &[u8]) -> Result<Value> {
+pub(crate) fn stage(h: &Host, name: &str, bytes: &[u8]) -> Result<Value> {
     let file = name.rsplit('/').next().ok_or("Invalid preview")?;
     if bytes.len() as u64 > LIMIT
         || !windows_part(file)
