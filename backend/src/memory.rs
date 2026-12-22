@@ -385,6 +385,9 @@ pub fn codex_hook(root: &Path, event: &Value) -> Result<Value> {
         if let Some(context) = pending(&tx, "codex", &id, &local)? {
             items.push(context);
         }
+        if let Ok(Some(policy)) = crate::chats::resumed_policy(root, &tx, "codex", &id, &local) {
+            items.push(policy);
+        }
         if !items.is_empty() {
             result = json!({"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":items.join("\n")}});
         }

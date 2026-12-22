@@ -18,6 +18,35 @@ def verify(request,home,area,send,workspace):
         return request("theory_review",ticket=p["ticket"],panelSession=token,action=action,fail=fail)
     # Mainline planning checks the live role internally. Generic checks are forbidden.
     send(tid, "workspace_status", dict(**area), True)
+    # Use the isolated host HOME for the user's local document, never the test server.
+    directory=home.parent/"Documents/CPT"
+    directory.mkdir(parents=True,exist_ok=True)
+    dest=directory/"derivation.md"
+    path="~/Documents/CPT/derivation.md"
+    content="给定 $M_0$ 和 $T$\n\n$$\nM_0 \\to M_T\n$$\n\n"
+    send("unknown","theory_manage",dict(**area,operation="save_markdown",path=path,content=content),True)
+    assert not dest.exists()
+    saved=plan("save_markdown",path=path,content=content)
+    assert saved["created"] and saved["path"]==str(dest) and dest.read_text()==content
+    plan("save_markdown",path=path,content="collision",fail=True)
+    original=plan("read_markdown",path=str(dest))
+    assert original["revision"]==saved["revision"] and original["content"]==content
+    updated=plan("save_markdown",path=path,content=content+"补充",expectedRevision=original["revision"])
+    assert not updated["created"] and updated["revision"]!=original["revision"]
+    plan("save_markdown",path=path,content="outdated",expectedRevision=original["revision"],fail=True)
+    assert dest.read_text()==content+"补充"
+    for folder in ("outputs","experiments",".explore"):
+        (directory/folder).mkdir()
+    (directory/"alias.md").symlink_to(dest)
+    (directory/"alias").symlink_to(directory)
+    for name in ["AGENTS.md","mainline.md","baseline.md","evolution.md","conclusion.md",
+                 "file.txt",".hidden.md","alias.md","alias/mirror.md","../escape.md",
+                 "outputs/file.md","experiments/file.md",".explore/file.md",str(home/"other.md"),
+                 str(home.parent.parent/"outside.md")]:
+        plan("save_markdown",path=str(directory/name),content=content,fail=True)
+    plan("read_markdown",path=str(directory/"alias.md"),fail=True)
+    assert dest.read_text()==content+"补充" and not (workspace/"derivation.md").exists()
+    print("PASS local Markdown create, exact math, edit, collision, stale revision and protected paths")
     plan("delete",fail=True)
     plan("create_experiment", experiment="pilot", task="Missing note", fail=True)
     send(tid,"explore_leaf_save",dict(**area,id="demo",experiment="study",verdict="pruned"),True)
@@ -164,5 +193,7 @@ def verify(request,home,area,send,workspace):
     assert request("mainline_read",view="catalog")["entries"][0]["experiment"]=="study"
     assert request("mainline_read",view="card",experiment="study")["version"]==1
     assert lookup("documents",view="catalog")["version"]==1
+    plan("save_markdown",path="~/Documents/CPT/frozen.md",content="frozen",fail=True)
+    assert not (directory/"frozen.md").exists()
     print("PASS M3 can discover included M1 evidence without a direct M2 basis")
     print("PASS verdict reset, basis selection, causal boundaries, frozen history and theory guard")

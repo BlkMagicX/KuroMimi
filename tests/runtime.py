@@ -400,6 +400,12 @@ for raw in sys.stdin:
         def submit(path):
             e=dict(session_id=tid,turn_id="next",hook_event_name="UserPromptSubmit",prompt="question",cwd=str(path))
             return json.loads(subprocess.check_output([binary,"--codex-hook"],input=json.dumps(e).encode(),env=env))
+        def outdated_marker(agent, key):
+            path=home/"conversations"/agent/key/"AGENTS.md"
+            current=path.read_text()
+            assert "save_markdown" in current
+            path.write_text("# KuroMimi theory (read-only)\n"+current.splitlines()[1]+"\nNever use other tools, run commands, modify files, delegate or execute experiments.\n")
+            return path,current
         assert not submit(root)
         update=submit((root/"cwd").read_text())["hookSpecificOutput"]["additionalContext"]
         assert update.count("Current causal context")==1 and "history-item" in update
@@ -408,6 +414,10 @@ for raw in sys.stdin:
         assert db.execute("SELECT source FROM reference WHERE id=? AND kind='manual'",[theory["binding"]]).fetchall()==[("f:"+evidence,)]
         assert db.execute("SELECT origin FROM context_event WHERE id=? AND source=?",[theory["binding"],"f:"+evidence]).fetchone()==("user",)
         assert not submit((root/"cwd").read_text())
+        old,current=outdated_marker("codex",local)
+        direct=submit((root/"cwd").read_text())["hookSpecificOutput"]["additionalContext"]
+        assert "save_markdown" in direct and "quoted text only" not in direct
+        old.write_text(current)
         assert host("chat_cite",**theory,path=evidence)["deferred"]
         (workspace/evidence).write_text("not the selected revision")
         assert not submit((root/"cwd").read_text())
@@ -439,6 +449,14 @@ for raw in sys.stdin:
         assert host("chat_open",**theory)["opened"]
         assert len(deliveries.read_text().splitlines())==before+1
         assert not submit((root/"cwd").read_text())
+        def drop_old_context(agent,key,db):
+            with db:
+                db.execute(f"DELETE FROM {agent}_chat_context WHERE binding=?",[key])
+                db.execute("UPDATE conversation SET edition=NULL,registration=NULL WHERE id=(SELECT id FROM binding WHERE local=? AND agent=?)",[key,agent])
+        drop_old_context("codex",local,db)
+        assert "Reopen" in str(submit((root/"cwd").read_text()))
+        assert host("chat_open",**theory)["opened"]
+        assert db.execute("SELECT edition FROM conversation WHERE id=?",[theory["binding"]]).fetchone()==(1,)
         db.close()
         writer.write_text("some other failure")
         host("chat_open",fail=True,**theory)
@@ -518,6 +536,28 @@ for raw in sys.stdin:
                 updated=str(flush())
                 assert updated.count("Current causal context")==1 and "obsolete purpose" not in updated
                 assert "测试目的" in updated and flush()=={}
+                with sqlite3.connect(home/"conversations/chats.sqlite3") as db:
+                    key=db.execute("SELECT binding FROM antigravity_chats WHERE thread='native'").fetchone()[0]
+                db.close()
+                old,current=outdated_marker("antigravity",key)
+                assert "save_markdown" in str(flush())
+                with sqlite3.connect(home/"conversations/chats.sqlite3") as db:
+                    drop_old_context("antigravity",key,db)
+                db.close()
+                assert "Reopen" in str(flush())
+                note=root/"Documents/CPT/推导.md"
+                chat("theory_manage",operation="save_markdown",path=str(note),content="unbound",fail=True)
+                assert chat("chat_open",**args,binding=opened["binding"])["conversationId"]=="native"
+                assert "save_markdown" in str(flush())
+                assert old.read_text()==current
+                print("PASS missing edition restored by Explore on both clients")
+                note.parent.mkdir(parents=True,exist_ok=True)
+                chat("theory_manage",operation="save_markdown",path=str(note),content="$$x$$")
+                first=chat("theory_manage",operation="read_markdown",path=str(note))
+                assert first["content"]==note.read_text()=="$$x$$"
+                chat("theory_manage",operation="save_markdown",path=str(note),content="$x$",expectedRevision=first["revision"])
+                assert note.read_text()=="$x$"
+                print("PASS legacy sidebar policy on both hosts and AGY local Markdown edits")
                 print("PASS AGY initial and subsequent context revisions coalesced")
             api.shutdown()
         print("PASS AGY theory open and reopen, rejected experiment environment and revoked workspace access")

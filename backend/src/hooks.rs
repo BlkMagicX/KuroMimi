@@ -41,7 +41,7 @@ fn guard(root: &Path, e: &Value) -> Result<Value> {
             if tool || public_url || matches!(name,"search_web"|"web_search"|"view_content_chunk"){
                 return Ok(json!({"decision":"allow"}));
             }
-            return Ok(json!({"decision":"deny","reason":"主线对话可规划科研工作，执行请前往实验对话。"}))
+            return Ok(json!({"decision":"deny","reason":"独立 Markdown 请用 theory_manage 的 read_markdown 或 save_markdown，运行实验请前往实验对话。"}))
         }
     }
     if matches!(
@@ -262,6 +262,9 @@ fn agy(root: &Path, e: &Value) -> Result<Value> {
     }
     if let Some(history) = memory::pending(&tx, "antigravity", &id, &local)? {
         steps.push(json!({"systemMessage":{"systemMessage":history}}));
+    }
+    if let Ok(Some(policy)) = crate::chats::resumed_policy(root, &tx, "antigravity", &id, &local) {
+        steps.push(json!({"systemMessage":{"systemMessage":policy}}));
     }
     tx.commit()?;
     Ok(if steps.is_empty() {

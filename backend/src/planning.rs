@@ -104,6 +104,9 @@ impl Connection {
         let op = field(a, "operation")?;
         let scope = json!({"server":server,"workspace":ws,"id":id});
         let state = self.current(h, &scope, k)?;
+        if matches!(op, "read_markdown" | "save_markdown") {
+            return crate::markdown::local(h, a);
+        }
         let mut req = scope.clone();
         req["planningEdition"] = json!(k);
         let main = format!("@mainline-{k}");

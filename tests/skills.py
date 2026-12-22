@@ -28,6 +28,8 @@ def check_bundle(root, agy, catalogue):
     skills = plugin / "skills"
     km = skills / "kuromimi"
     guide = (km / "SKILL.md").read_text(encoding="utf8")
+    if agy:
+        require(len(guide.encode("utf8")) <= 24000, "Antigravity would truncate the KuroMimi skill")
     occam = (skills / "occam-code-skill/SKILL.md").read_text(encoding="utf8")
     for path in [root / "AGENTS.md", *plugin.rglob("*.md")]:
         if "vendor" in path.parts:
@@ -61,6 +63,9 @@ def check_bundle(root, agy, catalogue):
             documented[op] = effect
     expected = set(tools["theory_manage"]["inputSchema"]["properties"]["operation"]["enum"])
     require(expected == documented.keys(), f"planning operation mismatch: {expected ^ documented.keys()}")
+    for op in ("read_markdown", "save_markdown"):
+        require("local Markdown" in documented[op] and op in instructions and
+                op in tools["theory_manage"]["description"], f"missing local document rule for {op}")
     for op in ("purpose", "conclusion", "summary", "evidence"):
         require("directly" in documented[op], f"{op} saves directly")
     for op in ("suggest_verdict", "rename_experiment", "archive_experiment", "restore_experiment",

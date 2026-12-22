@@ -10,6 +10,7 @@ mod hooks;
 mod host;
 mod layout;
 mod lifecycle;
+mod markdown;
 mod memory;
 mod planning;
 mod panel;

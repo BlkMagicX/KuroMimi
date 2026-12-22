@@ -325,13 +325,13 @@ impl Host {
                 .optional()?
                 .is_some_and(|exp| theory(&exp))
         {
-            return Err("主线对话请用 theory_manage 规划工作，执行请前往实验对话。".into());
+            return Err("主线对话请用 theory_manage 规划工作或用 save_markdown 保存独立文稿，执行请前往实验对话。".into());
         }
         let Some((experiment, server, workspace, binding, state)) = candidate else {
             return Ok(false);
         };
         if theory(&experiment) && !matches!(op, "theory_read" | "theory_manage") {
-            return Err("主线对话请用 theory_manage 规划工作，执行请前往实验对话。".into());
+            return Err("主线对话请用 theory_manage 规划工作或用 save_markdown 保存独立文稿，执行请前往实验对话。".into());
         }
         if op == "panel_only" {
             return Ok(false);
