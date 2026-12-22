@@ -515,6 +515,45 @@ for raw in sys.stdin:
                 chat("chat_open",**args,binding=opened["binding"],fail=True)
                 access.write_text(json.dumps(dict(acl,admin=public)))
                 assert methods==["CreateConversation","GetConversation"]
+                # A lazy Antigravity invocation reads the host schema, passes
+                # through PreToolUse, then dispatches the inner MCP call.
+                server="kuromimi_kuromimi"
+                schema_dir=root/".gemini/antigravity/mcp"/server
+                schema_dir.mkdir(parents=True)
+                def guard(name,fields,decision="allow",**extra):
+                    event=dict(hookEventName="PreToolUse",conversationId="native",toolCall=dict(name=name,args=fields))
+                    outcome=json.loads(subprocess.check_output([exe,"--agy-hook"],env=dict(mock,**extra),input=json.dumps(event).encode()))
+                    assert outcome["decision"]==decision,(name,outcome)
+                def lazy(**params):
+                    fields=dict(ServerName=json.dumps(server),ToolName=json.dumps("theory_manage"),
+                                Arguments=json.dumps({**area,**params}))
+                    guard("call_mcp_tool",fields)
+                    return chat(json.loads(fields["ToolName"]),**json.loads(fields["Arguments"]))
+                for tool in ("theory_manage","theory_read","math_check"):
+                    schema=schema_dir/(tool+".json")
+                    schema.write_text(json.dumps({"name":tool}))
+                    guard("read_file",dict(Path=json.dumps(str(schema))))
+                    guard("call_mcp_tool",dict(ServerName=server,ToolName=tool,Arguments={}))
+                    guard("call_mcp_tool",dict(ServerName=json.dumps(server),ToolName=json.dumps(tool),Arguments="{}"))
+                    guard("mcp__kuromimi__"+tool,{})
+                for target in ("workspace_status","run_command","call_mcp_tool","theory_manage_extra"):
+                    guard("call_mcp_tool",dict(ServerName=server,ToolName=target,Arguments={"ToolName":"theory_manage"}),"deny")
+                for fields in (dict(ToolName="theory_manage"),dict(ServerName=server),
+                               dict(ServerName=server,ToolName=['theory_manage']),
+                               dict(ServerName=server,ToolName='"theory_manage'),
+                               dict(ServerName="elsewhere",ToolName="theory_manage"),
+                               dict(ServerName=server,ToolName="theory_manage",toolName="run_command")):
+                    guard("call_mcp_tool",fields,"deny")
+                guard("call_mcp_tool",dict(ServerName=server,ToolName="theory_manage"),"deny",KUROMIMI_ANALYSIS_ONLY="1",KUROMIMI_DRAFT_IMAGES="[]")
+                for path in (root/"theory_manage.json",schema_dir/"run_command.json",schema_dir.parent/"other/theory_manage.json"):
+                    path.parent.mkdir(exist_ok=True)
+                    path.write_text("{}")
+                    guard("read_file",dict(Path=str(path)),"deny")
+                (schema_dir/"math_check.json").unlink()
+                (schema_dir/"math_check.json").symlink_to(root/"theory_manage.json")
+                guard("read_file",dict(Path=str(schema_dir/"math_check.json")),"deny")
+                guard("read_file",dict(Path=str(schema_dir/"theory_manage.json"),path=str(root/"theory_manage.json")),"deny")
+                print("PASS AGY lazy tools, encoded selectors, schema reads, scope and analysis restrictions")
                 staged=chat("theory_manage",operation="create_chat",note="AGY planning",task="Task only")
                 assert any(c["binding"]==staged["binding"] for c in chat("theory_manage",operation="list")["chats"])
                 chat("theory_manage",operation="run_command",fail=True)
@@ -552,10 +591,10 @@ for raw in sys.stdin:
                 assert old.read_text()==current
                 print("PASS missing edition restored by Explore on both clients")
                 note.parent.mkdir(parents=True,exist_ok=True)
-                chat("theory_manage",operation="save_markdown",path=str(note),content="$$x$$")
-                first=chat("theory_manage",operation="read_markdown",path=str(note))
+                lazy(operation="save_markdown",path=str(note),content="$$x$$")
+                first=lazy(operation="read_markdown",path=str(note))
                 assert first["content"]==note.read_text()=="$$x$$"
-                chat("theory_manage",operation="save_markdown",path=str(note),content="$x$",expectedRevision=first["revision"])
+                lazy(operation="save_markdown",path=str(note),content="$x$",expectedRevision=first["revision"])
                 assert note.read_text()=="$x$"
                 print("PASS legacy sidebar policy on both hosts and AGY local Markdown edits")
                 print("PASS AGY initial and subsequent context revisions coalesced")

@@ -6,6 +6,88 @@ use std::{
     path::Path,
 };
 
+// The host may supply a decoded string or a JSON string literal. Decode
+// only routing fields, never look for tool names inside the model's payload.
+fn selector(value: &Value) -> Option<std::borrow::Cow<'_, str>> {
+    let raw = value.as_str()?;
+    if raw.starts_with('"') {
+        serde_json::from_str::<String>(raw).ok().map(Into::into)
+    } else {
+        Some(raw.into())
+    }
+}
+
+fn mainline_tool(name: &str) -> bool {
+    matches!(name, "theory_read" | "math_check" | "theory_manage")
+}
+
+fn kuromimi_server(name: &str) -> bool {
+    matches!(name, "kuromimi_kuromimi" | "kuromimi")
+}
+
+// Antigravity loads a lazy tool's schema with read_file before calling it.
+// Only the three host-generated schema files are eligible for this exception.
+fn mainline_schema(args: &Value) -> bool {
+    let Some(home) = std::env::home_dir() else {
+        return false;
+    };
+    let Some(raw) = selector(&args["Path"]) else {
+        return false;
+    };
+    let path = Path::new(raw.as_ref());
+    let Ok(rel) = path.strip_prefix(home.join(".gemini")) else {
+        return false;
+    };
+    let mut parts = rel.iter().map(|s| s.to_str().unwrap_or_default());
+    let (Some(client), Some("mcp"), Some(server), Some(file), None) = (
+        parts.next(),
+        parts.next(),
+        parts.next(),
+        parts.next(),
+        parts.next(),
+    ) else {
+        return false;
+    };
+    matches!(
+        client,
+        "antigravity" | "antigravity-cli" | "antigravity-ide"
+    ) && kuromimi_server(server)
+        && file.strip_suffix(".json").is_some_and(mainline_tool)
+        && args.as_object().is_some_and(|o| {
+            o.keys()
+                .all(|k| matches!(k.as_str(), "Path" | "StartLine" | "EndLine"))
+        })
+        && crate::reader::checked(&home, path).is_ok()
+        && path.is_file()
+}
+
+fn mainline_call(name: &str, args: &Value) -> bool {
+    match name {
+        "call_mcp_tool" => {
+            args.as_object().is_some_and(|o| {
+                o.keys()
+                    .all(|k| matches!(k.as_str(), "ServerName" | "ToolName" | "Arguments"))
+            }) && selector(&args["ServerName"])
+                .as_deref()
+                .is_some_and(kuromimi_server)
+                && selector(&args["ToolName"])
+                    .as_deref()
+                    .is_some_and(mainline_tool)
+        }
+        "read_file" => mainline_schema(args),
+        _ => [
+            "",
+            "mcp_kuromimi_",
+            "mcp__kuromimi__",
+            "kuromimi.",
+            "mcp_kuromimi_kuromimi_",
+            "mcp__kuromimi_kuromimi__",
+        ]
+        .iter()
+        .any(|prefix| name.strip_prefix(prefix).is_some_and(mainline_tool)),
+    }
+}
+
 fn guard(root: &Path, e: &Value) -> Result<Value> {
     let call = &e["toolCall"];
     let args = &call["args"];
@@ -34,12 +116,13 @@ fn guard(root: &Path, e: &Value) -> Result<Value> {
     }
     if let Some(tid) = e["conversationId"].as_str().filter(|s| !s.is_empty()) {
         if has_db(root) && memory::open(root)?.query_row("SELECT EXISTS(SELECT 1 FROM antigravity_chats WHERE thread=? AND experiment LIKE '@mainline-%')",[tid],|r|r.get::<_,bool>(0))?{
-            let tool=["","mcp_kuromimi_","mcp__kuromimi__","kuromimi."].iter()
-                .any(|prefix| matches!(name.strip_prefix(prefix),Some("theory_read"|"math_check"|"theory_manage")));
             let public_url=name=="read_url_content" && ["Url","URL","url"].iter().find_map(|&k|args[k].as_str())
                 .is_some_and(|s|s.starts_with("https://")||s.starts_with("http://"));
-            if tool || public_url || matches!(name,"search_web"|"web_search"|"view_content_chunk"){
+            if mainline_call(name, args) || public_url || matches!(name,"search_web"|"web_search"|"view_content_chunk"){
                 return Ok(json!({"decision":"allow"}));
+            }
+            if name == "call_mcp_tool" {
+                return Ok(json!({"decision":"deny","reason":"主线仅可调用 KuroMimi 的 theory_read、math_check 和 theory_manage。请核对 ServerName 与 ToolName。"}));
             }
             return Ok(json!({"decision":"deny","reason":"独立 Markdown 请用 theory_manage 的 read_markdown 或 save_markdown，运行实验请前往实验对话。"}))
         }
