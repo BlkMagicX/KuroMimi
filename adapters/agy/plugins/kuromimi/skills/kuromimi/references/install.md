@@ -8,7 +8,7 @@ After installing the plugin, connect to the team's private network. Open a trust
 
 The workspace administrator uses Explore → … → Collaboration to create, review or withdraw invitations. Each invitation is valid for 24 hours and one device. Every application requires administrator approval, including read-only requests. Withdrawing an invitation does not revoke an existing device. Revoke the device separately to stop future access. Editing and monitoring require independent SSH authorization. Use Settings → Connect development environment after login access is ready.
 
-Only one panel per client is active on a device. Choose Take over here in a second panel to move control. AI Agent clients share the approval queue and sync watcher. Taking over does not stop experiments.
+The most recently opened or refocused panel automatically takes control in that client. Inactive panels stop polling. Codex and Antigravity have independent panel sessions. Changing panels leaves running experiments and sync settings intact.
 
 ## Install from a trusted team configuration
 
@@ -31,7 +31,7 @@ Use remote `tmux` for persistent runs. The optional native GPU layout needs `nvi
 
 Opening a registered workspace in KuroMimi prepares the local sync root at `~/kuromimi/workspaces/<server>/<workspace-id>/` with shared instructions in `AGENTS.md` and local results in `outputs/`, plus a directory alias under `~/kuromimi/workspaces/.projects/<server>/agy-<workspace-id>`.
 
-Managed chats are tracked in `~/kuromimi/conversations/chats.sqlite3`. When Antigravity's `ConversationService` is available, creating/renaming/archiving/deleting a chat in KuroMimi synchronizes directly with Antigravity conversations. Bundled `hooks.json` (`kuromimi-mcp --agy-hook`) automatically injects experiment binding context, mainline theory documents, experiment rename updates, and cited evidence on the next turn, and hard-blocks all tool calls in read-only mainline theory conversations (`@mainline-*`) as well as direct edits to `core/mainline.md` and `.explore/`.
+Managed chats are tracked in `~/kuromimi/conversations/chats.sqlite3`. When Antigravity's `ConversationService` is available, creating/renaming/archiving/deleting a chat in KuroMimi synchronizes directly with Antigravity conversations. Bundled `hooks.json` (`kuromimi-mcp --agy-hook`) automatically injects experiment binding context, mainline theory documents, experiment rename updates, and cited evidence on the next turn, and restricts mainline tools as described in the [KuroMimi skill](../SKILL.md). Direct edits to `core/mainline.md` and `.explore/` are blocked.
 
 ## Full-page conversations
 
@@ -51,7 +51,7 @@ If an older MCP server instance was already running, restart it in Antigravity's
 
 Install the matching package for each client. Codex uses `~/kuromimi/clients/codex` and Antigravity uses `~/kuromimi/clients/antigravity`. Both read the same server profiles, workspace selection and sync state under `~/kuromimi`. Bindings stay in separate databases. Leave sync paused until explicitly requested.
 
-Sign in to the corresponding native CLI for automatic Occam proposals. Eligible new files can use model quota. No extra API key is required. If the client fails, return to the Experiments menu after resolving the CLI issue and explicitly request reanalysis. Checks and proposals never move files. Confirmation uses current server state. Undo is stored beside the server registry, outside the workspace.
+Sign in to the corresponding native CLI for automatic Occam proposals. Eligible new files can use model quota. No extra API key is required. If the client fails, return to the experiment menu in Explore after resolving the CLI issue and explicitly request reanalysis. Checks and proposals never move files. Confirmation uses current server state. Undo is stored beside the server registry, outside the workspace.
 
 ## Desktop updates
 

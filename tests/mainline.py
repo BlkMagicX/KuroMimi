@@ -16,18 +16,25 @@ def verify(request,home,area,send,workspace):
         token="1"*32
         send("","panel_session",dict(panelSession=token,action="claim"),False)
         return request("theory_review",ticket=p["ticket"],panelSession=token,action=action,fail=fail)
+    # Mainline planning checks the live role internally. Generic checks are forbidden.
+    send(tid, "workspace_status", dict(**area), True)
     plan("delete",fail=True)
+    plan("create_experiment", experiment="pilot", task="Missing note", fail=True)
     send(tid,"explore_leaf_save",dict(**area,id="demo",experiment="study",verdict="pruned"),True)
     plan("purpose",experiment="study",content="bad",included=True,fail=True)
     send("unknown","theory_manage",dict(**area,operation="list"),True)
     send(tid,"theory_manage",dict(area,workspace="/other",operation="list"),True)
     new=plan("create_experiment",experiment="pilot",content="Purpose",note="reason",task="Private task")
     assert (workspace/"experiments/pilot").is_dir()
+    assert list((workspace/"outputs/pilot").iterdir()) == []
     plan("create_child",experiment="pilot",target="second")
     assert (workspace/"outputs/pilot/second").is_dir()
     plan("create_child",experiment="pilot",target="second/third",fail=True)
     plan("purpose",experiment="pilot",content="Updated")
-    plan("conclusion",experiment="pilot",content="Result")
+    assert plan("conclusion",experiment="pilot",content="Result")["saved"] == "conclusion"
+    assert (workspace/"outputs/pilot/conclusion.md").read_text() == "Result"
+    saved = request("explore_state")["leaves"]["pilot"]
+    assert saved.get("verdict","active") == "active" and not saved.get("included")
     plan("summary",experiment="pilot",content="Cannot include",fail=True)
     plan("summary",experiment="study",content="Short summary")
     assert request("explore_state")["leaves"]["study"]["summary"]=="Short summary"

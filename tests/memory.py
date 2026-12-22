@@ -33,9 +33,9 @@ with tempfile.TemporaryDirectory() as tmp:
         assert db.execute("SELECT count(*) FROM conversation").fetchone()[0]==4
         with db:
             db.execute("INSERT INTO antigravity_chats VALUES('s','/theory','@mainline-1','note:test','test-theory','theory-t','env','ready')")
-        for name in ("math_check","mcp__kuromimi__theory_read","mcp__kuromimi__theory_manage","search_web","run_command","read_file"):
+        for name in ("math_check","mcp__kuromimi__theory_read","mcp__kuromimi__theory_manage","search_web","run_command","read_file","workspace_status"):
             result=handle(dict(hookEventName="PreToolUse",conversationId="theory-t",toolCall=dict(name=name,args={})))
-            assert result["decision"]==("deny" if name in ("run_command","read_file") else "allow")
+            assert result["decision"]==("deny" if name in ("run_command","read_file","workspace_status") else "allow")
         with db:
             db.execute("DELETE FROM antigravity_chats WHERE binding='test-theory'")
         assert db.execute("SELECT count(*) FROM panel_pins").fetchone()[0]==2

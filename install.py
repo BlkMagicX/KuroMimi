@@ -98,6 +98,7 @@ def common_files():
         "kuromimi/agents/openai.yaml",
         "kuromimi/assets/kuromimi.png",
         "kuromimi/references/commands.md",
+        "kuromimi/references/desktop.md",
         "kuromimi/references/install.md",
         "occam-code-skill/LICENSE",
         "occam-code-skill/SKILL.md",

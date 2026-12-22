@@ -1,6 +1,6 @@
 {
   "name": "kuromimi_conversations",
-  "version": "0.2.9+0",
+  "version": "0.2.9+1",
   "type": "module",
   "description": "KuroMimi Sidecar Web UI and conversation bridge for Antigravity"
 }

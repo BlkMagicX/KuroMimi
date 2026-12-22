@@ -15,8 +15,8 @@ PLUGIN = Path("plugins/kuromimi")
 OVERLAY = HERE / "adapters/agy"
 VERSION = json.loads((HERE/PLUGIN/"plugin.json").read_bytes())["version"]
 HOST = {Path("AGENTS.md"), *(PLUGIN/n for n in (
-    "plugin.json","skills/kuromimi/SKILL.md",
-    "skills/kuromimi/references/commands.md","skills/kuromimi/references/install.md"))}
+    "plugin.json","skills/kuromimi/references/desktop.md",
+    "skills/kuromimi/references/install.md"))}
 
 
 def check_version():
@@ -40,9 +40,13 @@ def compose(stage, agy):
             raise ValueError(str(rel))
         dest = stage/rel
         copy(source,dest)
-        if agy and rel.name=="SKILL.md":
-            dest.write_text(dest.read_text(encoding="utf-8").replace("$cube-plot-style","/cube-plot-style")
-                .replace("$occam-code-skill","/occam-code-skill").replace("~/kuromimi/kuromimi ","~/kuromimi/kuromimi-agy "),encoding="utf-8")
+        if agy and (rel.name == "SKILL.md" or rel.name == "commands.md"):
+            # Only invocation syntax differs. Both clients use the same permission rules.
+            text = dest.read_text(encoding="utf-8")
+            for name in ("kuromimi", "cube-plot-style", "occam-code-skill"):
+                text = text.replace("$" + name, "/" + name)
+            text = text.replace("/kuromimi/kuromimi", "/kuromimi/kuromimi-agy")
+            dest.write_text(text, encoding="utf-8")
         if rel.name=="plugin.json":
             assert json.loads(dest.read_bytes())["version"]==VERSION
     return selected
@@ -151,6 +155,8 @@ if __name__ == "__main__":
     mode.add_argument("--build", action="store_true", help="Explicitly rebuild and replace local packages.")
     args = parser.parse_args()
     check_version()
+    # Exercise both staged packages before building or uploading any assets.
+    subprocess.run([sys.executable, "-B", str(HERE / "tests/skills.py")], cwd=HERE, check=True)
     if args.publish:
         publish()
     elif args.build or not any(p.exists() for p in installers()):

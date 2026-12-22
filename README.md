@@ -4,7 +4,7 @@
 
 KuroMimi is a remote research plugin for **Codex** and **Antigravity**. It helps you follow one question from the first hypothesis to the argument of a paper.
 
-[Download 0.2.9.0](https://github.com/BlkMagicX/KuroMimi/releases/tag/v0.2.9.0) · [Get started](#get-started)
+[Download 0.2.9.1](https://github.com/BlkMagicX/KuroMimi/releases/tag/v0.2.9.1) · [Get started](#get-started)
 
 ## One question, many experiments
 
