@@ -78,7 +78,7 @@ pub fn limits(info: &Value) -> Result<Value> {
             let previous: HashSet<_> = leaves
                 .iter()
                 .rev()
-                .take_while(|x| num(&x.value) + 1 == version)
+                .filter(|x| num(&x.value) < version)
                 .map(|x| name(&x.value))
                 .collect();
             let selected = list(&row["basis"])
@@ -233,7 +233,7 @@ impl Host {
                 data["revision"]
             ]));
             data["draft"] = json!(db
-                .query_row("SELECT ticket FROM drafts WHERE scope=?", [key], |r| r
+                .query_row("SELECT ticket FROM drafts WHERE substr(scope,1,length(?1))=?1 ORDER BY scope=?2 DESC,created,rowid LIMIT 1", rusqlite::params![crate::publication::draft_prefix(a,p),key], |r| r
                     .get::<_, String>(
                     0
                 ))
@@ -298,9 +298,13 @@ pub fn snapshot(mut data: Value, focus: &str) -> Result<(Value, Value)> {
         l1["activeExperiments"] = data["activeExperiments"].take();
     }
     let cursor = json!({"goal":l0["goal"],"spine":spine,"valid":valid,"documents":l1["documentTimes"],"focus":l1["experimentFocus"],"active":l1["activeExperiments"]});
-    let snap = json!({"version":k,"current":data["current"],"revision":data["revision"],"l0":l0,"l1":l1,"l2":{"historicalEditions":(1..k).map(|i|format!(".explore/{i}/")).collect::<Vec<_>>(),"outputsRoot":"outputs/<experiment>/","onDemandTools":if focus.is_empty(){json!(["theory_read"])}else{json!(["mainline_read","read_file"])}}});
+    let mut snap = json!({"version":k,"current":data["current"],"revision":data["revision"],"l0":l0,"l1":l1,"l2":{"historicalEditions":(1..k).map(|i|format!(".explore/{i}/")).collect::<Vec<_>>(),"outputsRoot":"outputs/<experiment>/","onDemandTools":if focus.is_empty(){json!(["theory_read"])}else{json!(["mainline_read","read_file"])}}});
     if length(&snap) > 160000 {
-        return Err("主线文档与实验结论过长，无法完整加入对话。".into());
+        snap["l1"] = json!({"version":k,"deferred":true,"view":"documents"});
+        if length(&snap["l0"]) > 24000 {
+            snap["l0"] = json!({"deferred":true});
+        }
+        return Ok((snap, json!({"deferred":true})));
     }
     Ok((snap, cursor))
 }
@@ -451,7 +455,13 @@ fn v2_snapshot(mut data: Value, focus: &str) -> Result<(Value, Value)> {
         snap["l1"]["continue"][key] = json!({"view":"section","document":key,"start":head.lines().count()+1,"expectedRevision":format!("{:x}",Sha256::digest(doc.as_bytes()))});
     }
     if length(&snap) > 160000 || length(&snap["l0"]) > 24000 {
-        return Err("上下文超出预算，请精简当前任务。".into());
+        if length(&snap["l0"]) > 24000 {
+            snap["l0"] = json!({"deferred":true,"catalog":{"view":"catalog","detail":"card"}});
+        }
+        if length(&snap) > 160000 {
+            snap["l1"] = json!({"version":k,"deferred":true,"view":"documents"});
+        }
+        return Ok((snap, json!({"policy":2,"deferred":true})));
     }
     let cursor = json!({"policy":2,"goal":snap["l0"]["goal"],"spine":picked.spine,"valid":valid,"documents":snap["l1"]["documentTimes"],"focus":snap["l1"]["experimentFocus"],"active":snap["l1"]["activeExperiments"],"catalog":snap["l0"]["catalog"],"continue":snap["l1"]["continue"]});
     Ok((snap, cursor))

@@ -10,7 +10,7 @@ use std::{
     time::Duration,
 };
 #[derive(Debug)]
-struct ActiveWriter;
+pub(crate) struct ActiveWriter;
 impl std::fmt::Display for ActiveWriter {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("Codex 正在使用此对话，请关闭该对话后再修改。")
@@ -96,7 +96,13 @@ impl Codex {
             "{}",
             json!({"id":self.number,"method":method,"params":params})
         )?;
-        let msg = self.rx.recv_timeout(Duration::from_secs(23))?;
+        // Retry the wait, not the command. A late reply may acknowledge a committed write.
+        let msg = match self.rx.recv_timeout(Duration::from_secs(23)) {
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                self.rx.recv_timeout(Duration::from_secs(67))?
+            }
+            reply => reply?,
+        };
         if msg["id"] != self.number {
             return Err(format!("Codex 返回了不匹配的响应（{method}）。").into());
         }
@@ -237,19 +243,28 @@ pub fn agy(method: &str, body: Value) -> Result<Value> {
         return Err("请选择本机 Antigravity 服务。".into());
     }
     let token = std::env::var("ANTIGRAVITY_CSRF_TOKEN")?;
-    let api = ureq::AgentBuilder::new()
-        .redirects(0)
-        .timeout(Duration::from_secs(14))
-        .build();
-    let response = api
-        .post(&format!(
-            "http://{host}/product.v1.ConversationService/{method}"
-        ))
-        .set("Connect-Protocol-Version", "1")
-        .set("x-antigravity-csrf-token", &token)
-        .send_json(body)
-        .map_err(|_| format!("Antigravity 未确认操作 {method}。"))?
-        .into_string()?;
+    let send = |seconds| {
+        ureq::AgentBuilder::new()
+            .redirects(0)
+            .timeout(Duration::from_secs(seconds))
+            .build()
+            .post(&format!(
+                "http://{host}/product.v1.ConversationService/{method}"
+            ))
+            .set("Connect-Protocol-Version", "1")
+            .set("x-antigravity-csrf-token", &token)
+            .send_json(&body)
+    };
+    let response = if method == "GetConversation" {
+        match send(14) {
+            Err(ureq::Error::Transport(_)) | Err(ureq::Error::Status(502..=504, _)) => send(46),
+            first => first,
+        }
+    } else {
+        send(60)
+    }
+    .map_err(|_| format!("Antigravity 未确认操作 {method}。"))?
+    .into_string()?;
     let mut result: Value = if response.is_empty() {
         json!({})
     } else {

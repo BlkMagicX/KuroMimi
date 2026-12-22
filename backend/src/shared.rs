@@ -134,7 +134,7 @@ fn conclusion(client: &Client, a: &Value) -> Result<Value> {
                         ("mtime", &meta[1].to_string()),
                         ("version", version),
                     ],
-                    24004,
+                    24 << 20,
                 )?;
                 if meta[0].as_u64() != Some(bytes.len() as u64) {
                     return Err("文件已更新，请刷新。".into());
@@ -145,7 +145,7 @@ fn conclusion(client: &Client, a: &Value) -> Result<Value> {
         }
         text
     };
-    if text.len() > 24004 {
+    if text.len() > 24 << 20 {
         return Err("实验结论超过预览上限。".into());
     }
     Ok(json!({"text":text.strip_prefix('\u{feff}').unwrap_or(&text),"revision":"readonly"}))

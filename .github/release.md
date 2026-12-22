@@ -1,8 +1,9 @@
-KuroMimi 0.2.9.1 aligns the research instructions in Codex and Antigravity.
+KuroMimi 0.3.0.0 updates the research workflow and fixes live monitoring in Codex and Antigravity.
 
-- Both clients now use the same KuroMimi skill and command guide. Separate desktop guides cover each client's controls, hooks and installation.
-- The mainline guide distinguishes direct saves, proposals reviewed in Explore and one-time approval for private history. Saving a conclusion leaves the verdict and inclusion unchanged. Runtime permissions are unchanged.
-- Occam and the workspace instructions now follow the same rules for experiment work, chat management and conclusions. The command examples match the current CLI.
-- Release checks compare both packaged skill layouts with the MCP operation list and flag outdated instructions and missing references.
+- Monitor now falls back to the system process name when the GPU driver reports a placeholder. It shows individual task panes and automatically looks for output in another pane of the same experiment when the default pane is empty. Manual selection stays on the chosen pane.
+- Mainline drafts can inherit unchanged documents and be reviewed together. Independent local writing works offline. Opening a chat no longer depends on the original Python environment being available.
+- New experiment archives retain raw data. The update cannot recover data discarded by older archives. File operations check the affected paths, and managed jobs can share an experiment.
+- Conclusions, evidence, knowledge cards and summaries support longer research records. Search, history, preview and synchronization support more granular reading and selection.
+- Workspace access, local documents, Occam organization and Cube plotting have new configuration options. Publication, verdicts, inclusion and destructive actions still require the appropriate user decisions.
 
-Download the ZIP for your client and platform, run the installer and restart the desktop app.
+Choose the ZIP for your client and operating system, run the installer and restart the desktop app. The Linux workspace helper updates automatically on connection. Administrators running a separate Windows sync service should update it from the matching syncd source. Back up existing data before upgrading.

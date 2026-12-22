@@ -1,3 +1,4 @@
+import { experimentKey } from './experimentIdentity';
 import {
   ChatItem,
   EditionInfo,
@@ -228,7 +229,9 @@ export function computeTreeGeometry(
       const pruned = item.meta.verdict === 'pruned';
       const side = pruned === prunedOnLeft ? 'left' : 'right';
       const w = pruned ? PRUNED_W : LEAF_W;
-      const titleLines = nameLines(item.name, w - 24);
+      const priorLabel=item.name.replace(/--KM[0-9]+$/, '');
+      const visible=experimentKey(priorLabel,data.versions.slice(0,group.version))===item.name ? priorLabel : item.name;
+      const titleLines = nameLines(visible, w - 24);
       const fileCount = expanded.has(item.name) ? item.meta.evidence.length : 0;
       const card = (pruned ? 50 : [56, 82, 124][item.recent.length]) + (titleLines.length - 1) * 18;
       // Reserve distinct file ports and room for two returns above and below them.
@@ -424,7 +427,7 @@ export function contextFlow(
     if (refs) {
       if (!refs.has('e:' + leaf.experiment) && !leaf.evidence.some((p) => refs.has('f:' + p))) continue;
     } else if (!leaf.included || !data.conclusions?.[leaf.experiment]?.trim()) continue;
-    if (evolution && leaf.version !== last - 1) continue;
+    if (evolution && leaf.version >= last) continue;
     if (!refs && allowed && !allowed.has(leaf.experiment)) continue;
     if (target && leaf.version === last) peers.push(leaf);
     else {

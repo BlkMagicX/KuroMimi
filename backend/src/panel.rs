@@ -28,7 +28,7 @@ impl Host {
         let client = if shared {
             "pending-applications".to_owned()
         } else {
-            self.client.to_owned()
+            format!("{}:{token}", self.client)
         };
         let mut db = database(&self.root.join("cache/panels.sqlite3"))?;
         db.execute_batch(
@@ -64,16 +64,8 @@ impl Host {
             "claim" if shared && fresh && !mine => false,
             "claim" | "renew" | "take" => {
                 if !shared && op != "renew" {
-                    // Retire previous per-module owners, including their pending inbox lease.
-                    tx.execute(
-                        "DELETE FROM panels WHERE client='pending-applications' AND owner IN
-                         (SELECT owner FROM panels WHERE client IN (?1, ?1 || '-Monitor', ?1 || '-Sync'))",
-                        [&client],
-                    )?;
-                    tx.execute(
-                        "DELETE FROM panels WHERE client IN (?1 || '-Monitor', ?1 || '-Sync')",
-                        [&client],
-                    )?;
+                    // Each visible window owns its lease. Only the invitation inbox is exclusive.
+                    tx.execute("DELETE FROM panels WHERE seen < ?", [now - 120.])?;
                 }
                 tx.execute(
                     "INSERT OR REPLACE INTO panels VALUES(?,?,?)",
@@ -107,7 +99,7 @@ impl Host {
             if queue.is_symlink() {
                 return Err("请检查邀请目录。".into());
             }
-            let link = if queue.is_file() && queue.metadata()?.len() <= 380 {
+            let mut link = if queue.is_file() && queue.metadata()?.len() <= 380 {
                 fs::read_to_string(queue)?
             } else {
                 String::new()
@@ -119,7 +111,10 @@ impl Host {
                 .iter()
                 .map(|(id, v)| json!({"id":id,"workspace":v["workspace"],"expires":v["expires"]}))
                 .collect();
-            if !pending.is_empty() && !self.lease("claim", token, module, true)? {
+            if (!link.is_empty() || !pending.is_empty())
+                && !self.lease("claim", token, module, true)?
+            {
+                link.clear();
                 pending.clear()
             }
             inbox = json!({"link":link,"pending":pending});
@@ -249,18 +244,12 @@ impl Host {
         Ok(result(pins))
     }
     fn transferring(&self, a: &Value) -> Result<bool> {
-        let d = self.root.join("private");
-        if optional(&d.join("transfer.json"))? != *a {
+        if optional(&self.transfer_file(a, "json")?)?
+            != json!({"server":a["server"],"workspace":a["workspace"]})
+        {
             return Ok(false);
         }
-        let file = if cfg!(windows) {
-            fs::OpenOptions::new()
-                .read(true)
-                .write(true)
-                .open(d.join("sync.lock"))?
-        } else {
-            fs::File::open(d)?
-        };
+        let file = crate::sync::lock(&self.transfer_file(a, "lock")?)?;
         Ok(matches!(file.try_lock(), Err(fs::TryLockError::WouldBlock)))
     }
     pub fn managed(&self, params: &Value, op: &str, a: &mut Value) -> Result<bool> {
@@ -330,7 +319,7 @@ impl Host {
         let Some((experiment, server, workspace, binding, state)) = candidate else {
             return Ok(false);
         };
-        if theory(&experiment) && !matches!(op, "theory_read" | "theory_manage") {
+        if theory(&experiment) && !crate::hooks::mainline_tool(op) {
             return Err("主线对话请用 theory_manage 规划工作或用 save_markdown 保存独立文稿，执行请前往实验对话。".into());
         }
         if op == "panel_only" {
@@ -353,12 +342,18 @@ impl Host {
         {
             return Err("对话绑定的工作区不匹配。".into());
         }
-        if matches!(op, "theory_read" | "theory_manage")
+        if (theory(&experiment) || matches!(op, "theory_read" | "theory_manage"))
             && (state != "ready"
                 || experiment != format!("@mainline-{}", context.0)
                 || context.0 == 0)
         {
             return Err("请从 KuroMimi 打开已绑定的主线对话。".into());
+        }
+        if op == "workspace_status" && theory(&experiment) {
+            // Do not enumerate experiments from a later edition.
+            a["registration"] = json!(context.1);
+            a["ceiling"] = json!(context.0);
+            return Ok(false);
         }
         if op == "theory_manage" {
             a["owner"]=json!(db.query_row("SELECT c.id FROM conversation c JOIN binding b USING(id) WHERE b.agent=? AND b.local=? AND c.server=? AND c.workspace=? AND c.experiment=? AND c.edition=? AND c.registration=? AND c.state='ready'",rusqlite::params![self.client,binding,server,workspace,experiment,context.0,context.1],|r|r.get::<_,String>(0))?);
@@ -452,7 +447,18 @@ impl Host {
                 }
             }
         }
+        if name == "workspace_status"
+            && a.get("ceiling").is_some()
+            && a.get("boundExperiment").is_none()
+        {
+            return Ok(Some(text_result(
+                json!({"server":a["server"],"workspace":a["workspace"],"id":a["registration"],"edition":a["ceiling"],"scope":"bound_mainline"}),
+            )));
+        }
         if name == "register_workspace" {
+            if a.get("succession").is_some() && !panel_request {
+                return Err("管理员授权与接管需在面板中确认。".into());
+            }
             crate::settings::identity(self)?;
         }
         match name {
@@ -542,6 +548,7 @@ impl Host {
                     &bytes,
                 )?)))
             }
+            "published_policy" if panel_request => self.published(name, &a),
             "published_files" | "published_read" | "native_preview" => self.published(name, &a),
             "explore_state" | "list_workspaces" | "list_experiments" | "workspace_status"
             | "list_environments" | "panel_start" => {
@@ -578,15 +585,56 @@ impl Host {
                 let Some(s) = Scope::load(self, &a)? else {
                     return remote.read(self, name, &a);
                 };
-                let data = self.pool.connect(s)?.bytes(
-                    "document",
-                    &[
-                        ("version", field(&a, "version")?),
-                        ("path", field(&a, "path")?),
-                    ],
-                    24 << 20,
-                )?;
                 use base64::Engine;
+                use std::io::Read;
+                let client = self.pool.connect(s)?;
+                let params = [
+                    ("version", field(&a, "version")?),
+                    ("path", field(&a, "path")?),
+                ];
+                if let Some(start) = a["offset"].as_u64() {
+                    const CHUNK: u64 = 768 << 10;
+                    if start >= 128 << 20 {
+                        return Err("请重新打开文档。".into());
+                    }
+                    let reply = client.request_range(
+                        "document",
+                        &params,
+                        None,
+                        Some((start, start + CHUNK - 1)),
+                    )?;
+                    if let Some(stamp) = reply.header("ETag").map(str::to_owned) {
+                        let range = reply.header("Content-Range").ok_or("缺少文档范围。")?;
+                        let size = range
+                            .split_once('/')
+                            .ok_or("文档范围异常。")?
+                            .1
+                            .parse::<u64>()?;
+                        if size > 128 << 20
+                            || size <= start
+                            || (start > 0 && a["sourceStamp"] != stamp)
+                            || range
+                                != format!("bytes {start}-{}/{size}", (start + CHUNK).min(size) - 1)
+                        {
+                            return Err("文档已变化，请重新打开。".into());
+                        }
+                        let mut bytes = vec![];
+                        reply
+                            .into_reader()
+                            .take(CHUNK + 1)
+                            .read_to_end(&mut bytes)?;
+                        if bytes.len() as u64 != CHUNK.min(size - start) {
+                            return Err("文档读取不完整。".into());
+                        }
+                        return Ok(Some(result(json!({"size":size,"sourceStamp":stamp,
+                            "data":base64::engine::general_purpose::STANDARD.encode(bytes)}))));
+                    }
+                    if start > 0 {
+                        return Err("文档读取服务已变化，请重新打开。".into());
+                    }
+                }
+                // Legacy servers expose no entity tag. Never splice different revisions.
+                let data = client.bytes("document", &params, 128 << 20)?;
                 Ok(Some(result(
                     json!({"data":base64::engine::general_purpose::STANDARD.encode(data)}),
                 )))

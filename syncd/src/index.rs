@@ -6,12 +6,14 @@ pub type Meta = [i64; 4];
 #[derive(Default, Clone, PartialEq)]
 pub struct Unit {
     pub files: Map<Meta>,
+    manual: Map<Meta>,
     pub dirs: Map<u64>,
     pub stages: Map<u64>,
 }
 #[derive(Default)]
 pub struct Index {
     pub units: Map<Unit>,
+    formats: Set<String>,
     pub history: Vec<Value>,
     pub revision: String,
     prev: String,
@@ -50,9 +52,20 @@ fn allowed(name: &str, group: &str) -> bool {
     };
     let fig = matches!(
         ext,
-        "pdf" | "png" | "svg" | "jpg" | "jpeg" | "eps" | "tif" | "tiff" | "webp"
+        "pdf"
+            | "png"
+            | "svg"
+            | "jpg"
+            | "jpeg"
+            | "eps"
+            | "tif"
+            | "tiff"
+            | "webp"
+            | "gif"
+            | "mp4"
+            | "webm"
     );
-    let tab = matches!(ext, "csv" | "json" | "jsonl");
+    let tab = matches!(ext, "csv" | "tsv" | "xlsx" | "parquet" | "json" | "jsonl");
     let report = matches!(
         ext,
         "json"
@@ -67,6 +80,16 @@ fn allowed(name: &str, group: &str) -> bool {
             | "tex"
             | "rst"
             | "ipynb"
+            | "py"
+            | "rs"
+            | "cpp"
+            | "js"
+            | "ts"
+            | "yaml"
+            | "yml"
+            | "toml"
+            | "xml"
+            | "log"
     );
     match group {
         "fig" => fig,
@@ -109,16 +132,28 @@ fn directory(p: &Path) -> io::Result<bool> {
     }
 }
 pub fn open(root: &Path, name: &str) -> Result<fs::File> {
+    open_checked(root, name, false)
+}
+fn component(k: &str) -> bool {
+    !k.is_empty()
+        && !matches!(k, "." | "..")
+        && !k.contains(['/', ':', '\\'])
+        && !k.chars().any(char::is_control)
+}
+fn open_checked(root: &Path, name: &str, published: bool) -> Result<fs::File> {
     let dir = Dir::open_ambient_dir(root, ambient_authority()).map_err(|_| STALE)?;
     let mut p = PathBuf::new();
     for n in name.split('/') {
-        if n != ".explore" && !safe(n) {
+        if !component(n) || (!published && n != ".explore" && !safe(n)) {
             return Err(MISSING);
         }
         p.push(n);
         if !regular(&fs::symlink_metadata(root.join(&p)).map_err(|_| MISSING)?) {
             return Err(MISSING);
         }
+    }
+    if !fs::symlink_metadata(root.join(&p)).is_ok_and(|m| m.is_file()) {
+        return Err(MISSING);
     }
     let file = dir.open(&p).map_err(|_| MISSING)?.into_std();
     if !file.metadata().is_ok_and(|m| m.is_file()) {
@@ -141,7 +176,108 @@ fn history(root: &Path) -> Result<Value> {
     }
     Ok(v)
 }
+// Only an administrator can opt files into publication. The policy lives
+// outside the workspace so experiment output cannot expand its own scope.
+#[derive(Serialize, Deserialize, Clone, Default)]
+#[serde(default, deny_unknown_fields)]
+struct Outputs {
+    extensions: Set<String>,
+    manual: Set<String>,
+}
+impl Outputs {
+    fn load(a: &Access) -> io::Result<Self> {
+        let p = a.dir().join("outputs.json");
+        if !p.try_exists()? {
+            return Ok(Self::default());
+        }
+        if !regular(&fs::symlink_metadata(&p)?) {
+            return Err(io::Error::other("linked policy"));
+        }
+        let mut config: Self =
+            serde_json::from_reader(fs::File::open(p)?).map_err(io::Error::other)?;
+        config.extensions = config
+            .extensions
+            .into_iter()
+            .map(|s| s.trim_start_matches('.').to_ascii_lowercase())
+            .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric()))
+            .collect();
+        Ok(config)
+    }
+    fn format(&self, n: &str) -> bool {
+        n.rsplit_once('.')
+            .is_some_and(|(_, ext)| self.extensions.contains(&ext.to_ascii_lowercase()))
+    }
+    fn requested(&self, path: &str) -> bool {
+        let prefix = format!("{path}/");
+        self.manual.contains(path)
+            || self
+                .manual
+                .range(prefix.clone()..)
+                .next()
+                .is_some_and(|s| s.starts_with(&prefix))
+    }
+}
+// Policy changes are made through the leased desktop panel by the device
+// administrator. Compare the previous policy under the same lock as ACL edits.
+pub fn policy(a: &Access, key: &str, changes: Option<&[u8]>) -> Result<Value> {
+    if a.admin != key {
+        return Err(DENIED);
+    }
+    let revision = |p: &Outputs| digest(&json!(p).to_string());
+    struct Guard(PathBuf);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir(&self.0);
+        }
+    }
+    let _guard = if changes.is_some() {
+        let lock = PathBuf::from(format!("access/.{}.lock", a.id));
+        fs::create_dir(&lock).map_err(|_| STALE)?;
+        let guard = Guard(lock);
+        let current = Access::load(&a.id)?;
+        if current.access_revision != a.access_revision
+            || current.admin != key
+            || current.root != a.root
+            || current.workspace != a.workspace
+        {
+            return Err(STALE);
+        }
+        Some(guard)
+    } else {
+        None
+    };
+    let mut config = Outputs::load(a).map_err(|_| BUSY)?;
+    if let Some(data) = changes {
+        let request: Value = serde_json::from_slice(data).map_err(|_| BAD)?;
+        if request["revision"] != revision(&config) {
+            return Err(STALE);
+        }
+        let next: Outputs = serde_json::from_value(request["policy"].clone()).map_err(|_| BAD)?;
+        if next.extensions.iter().any(|ext| {
+            ext.is_empty()
+                || !ext
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        }) {
+            return Err(BAD);
+        }
+        for path in &next.manual {
+            if !path.split_once('/').is_some_and(|(exp, _)| safe(exp))
+                || !path.split('/').all(component)
+            {
+                return Err(BAD);
+            }
+            if !config.manual.contains(path) {
+                open_checked(&a.root, &format!("outputs/{path}"), true)?;
+            }
+        }
+        save(&a.dir().join("outputs.json"), &next)?;
+        config = next;
+    }
+    Ok(json!({"id":a.id,"workspace":a.workspace,"revision":revision(&config),"policy":config}))
+}
 struct Scan {
+    config: Outputs,
     watcher: notify::RecommendedWatcher,
     dirs: Set<PathBuf>,
 }
@@ -169,18 +305,35 @@ impl Scan {
             let Some(n) = e.file_name().to_str().map(str::to_owned) else {
                 continue;
             };
-            if !safe(&n) {
+            let name = format!("{key}/{n}");
+            if !component(&n) {
+                continue;
+            }
+            let ordinary = name.split('/').all(safe);
+            if !ordinary && !self.config.requested(&name) {
                 continue;
             }
             let m = fs::symlink_metadata(e.path())?;
             if !regular(&m) {
                 continue;
             }
-            let name = format!("{key}/{n}");
             if m.is_dir() {
                 self.outputs(root, &name, u)?
-            } else if m.is_file() && allowed(&n, "") {
-                u.files.insert(name, meta(&m)?);
+            } else if m.is_file() {
+                let lower = n.to_ascii_lowercase();
+                let temporary = lower.ends_with(".partial.csv") || lower.ends_with(".tmp.csv");
+                let explicit = self.config.manual.contains(&name);
+                if !ordinary && !explicit {
+                    continue;
+                }
+                if !temporary && !explicit && !allowed(&n, "") && !self.config.format(&n) {
+                    continue;
+                }
+                if temporary || explicit {
+                    u.manual.insert(name, meta(&m)?);
+                } else {
+                    u.files.insert(name, meta(&m)?);
+                }
             }
         }
         Ok(())
@@ -210,7 +363,9 @@ impl Scan {
     }
     fn load(&mut self, a: &Access) -> io::Result<Index> {
         let root = &a.root;
+        self.config = Outputs::load(a)?;
         let mut x = Index {
+            formats: self.config.extensions.clone(),
             revision: random(),
             ..Default::default()
         };
@@ -227,7 +382,7 @@ impl Scan {
             for e in fs::read_dir(d)? {
                 let e = e?;
                 let n = e.file_name().to_string_lossy().into_owned();
-                if safe(&n) && !n.starts_with("__") && directory(&e.path())? {
+                if safe(&n) && directory(&e.path())? {
                     x.units.insert(n.clone(), self.unit(root, &n)?);
                 }
             }
@@ -239,6 +394,7 @@ impl Project {
     pub fn start(a: Access) -> Result<Arc<Self>> {
         let (tx, rx) = mpsc::channel();
         let mut scan = Scan {
+            config: Outputs::default(),
             watcher: notify::recommended_watcher(move |e| {
                 let _ = tx.send(e);
             })
@@ -251,6 +407,8 @@ impl Project {
             .join("inbox");
         fs::create_dir_all(&inbox).map_err(|_| BUSY)?;
         scan.watch(&inbox).map_err(|_| BUSY)?;
+        let policy = inbox.parent().unwrap().join("outputs.json");
+        scan.watch(policy.parent().unwrap()).map_err(|_| BUSY)?;
         let x = scan.load(&a).map_err(|_| BUSY)?;
         let p = Arc::new(Self {
             files: tokio::sync::watch::channel(x.revision.clone()).0,
@@ -282,6 +440,10 @@ impl Project {
                     continue;
                 }
                 for path in ev.paths {
+                    if path == policy {
+                        full = true;
+                        continue;
+                    }
                     if path.starts_with(&inbox) {
                         if path.extension().is_some_and(|e| e == "json") && path.exists() {
                             receipts = true
@@ -297,7 +459,9 @@ impl Project {
                     let parts: Vec<_> = rel.iter().filter_map(|c| c.to_str()).collect();
                     match parts.as_slice() {
                         ["outputs", name, rest @ ..]
-                            if safe(name) && rest.iter().all(|n| safe(n)) =>
+                            if safe(name)
+                                && (rest.iter().all(|n| safe(n))
+                                    || scan.config.requested(&parts[1..].join("/"))) =>
                         {
                             dirty.insert(name.to_string());
                         }
@@ -418,6 +582,7 @@ impl Index {
             !self.prev.is_empty() && !self.changed.is_empty() && self.prev == param(q, "since");
         let names = self.names(v);
         let mut units = Map::new();
+        let mut manual = Vec::new();
         for n in &names {
             if param(q, "names") == "1" {
                 break;
@@ -432,9 +597,14 @@ impl Index {
             if unit.dirs.is_empty() {
                 continue;
             }
+            let show_manual = param(q, "manual") == "1" && param(q, "experiment") == n.as_str();
+            if show_manual {
+                manual.extend(unit.manual.keys().cloned());
+            }
             let entries: Map<_> = unit
                 .files
                 .iter()
+                .chain(unit.manual.iter().filter(|_| show_manual))
                 .filter(|(k, _)| group.is_empty() || allowed(k.rsplit('/').next().unwrap(), group))
                 .map(|(k, v)| (k.clone(), v))
                 .collect();
@@ -446,7 +616,7 @@ impl Index {
             .filter(|k| partial && !units.contains_key(*k))
             .collect();
         Ok(
-            json!({"id":a.id,"workspace":a.workspace,"versionCount":self.history.len(),"experiments":names,"units":units,"rev":self.revision,"partial":partial,"removed":removed}),
+            json!({"id":a.id,"workspace":a.workspace,"versionCount":self.history.len(),"experiments":names,"units":units,"manual":manual,"extensions":self.formats,"rev":self.revision,"partial":partial,"removed":removed}),
         )
     }
     pub fn file(&self, a: &Access, name: &str, v: usize, mtime: i64) -> Result<(fs::File, Meta)> {
@@ -454,11 +624,15 @@ impl Index {
         if !self.matches(exp, v) {
             return Err(MISSING);
         }
-        let m = *self.units[exp].files.get(name).ok_or(MISSING)?;
+        let m = *self.units[exp]
+            .files
+            .get(name)
+            .or_else(|| self.units[exp].manual.get(name))
+            .ok_or(MISSING)?;
         if m[1] != mtime {
             return Err(STALE);
         }
-        let file = open(&a.root, &format!("outputs/{name}"))?;
+        let file = open_checked(&a.root, &format!("outputs/{name}"), true)?;
         check(&file, m)?;
         Ok((file, m))
     }
@@ -535,6 +709,60 @@ pub fn check(f: &fs::File, m: Meta) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn manual_files_never_enter_automatic_inventory() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        let access: Access =
+            serde_json::from_value(json!({"id":"study","workspace":root,"root":root,"admin":"a"}))
+                .unwrap();
+        fs::create_dir_all(root.join("experiments/demo")).unwrap();
+        fs::create_dir_all(root.join("outputs/demo/raw")).unwrap();
+        for name in [
+            "raw/authorized.csv",
+            "raw/private.csv",
+            "~trace.json",
+            "data.tmp.csv",
+            "result.abc",
+            "hidden.xyz",
+            ".notes.md",
+        ] {
+            fs::write(root.join("outputs/demo").join(name), b"data").unwrap();
+        }
+        let mut scan=Scan{
+            watcher:notify::recommended_watcher(|_|{}).unwrap(),
+            dirs:Set::new(),
+            config:serde_json::from_value(json!({"extensions":["abc"],"manual":["demo/raw/authorized.csv","demo/~trace.json"]})).unwrap()
+        };
+        let mut x = Index::default();
+        let unit = scan.unit(root, "demo").unwrap();
+        assert_eq!(unit.files.len(), 1);
+        assert!(unit.files.contains_key("demo/result.abc"));
+        assert_eq!(unit.manual.len(), 3);
+        x.units.insert("demo".into(), unit);
+        let q = Map::from([("experiment".to_owned(), "demo".to_owned())]);
+        assert_eq!(
+            x.list(&access, &q, 0).unwrap()["units"]["demo"]
+                .as_object()
+                .unwrap()
+                .len(),
+            1
+        );
+        let mut manual = q;
+        manual.insert("manual".into(), "1".into());
+        let listing = x.list(&access, &manual, 0).unwrap();
+        assert_eq!(listing["manual"].as_array().unwrap().len(), 3);
+        let meta = &listing["units"]["demo"]["demo/raw/authorized.csv"];
+        assert!(x
+            .file(
+                &access,
+                "demo/raw/authorized.csv",
+                0,
+                meta[1].as_i64().unwrap()
+            )
+            .is_ok());
+        assert!(x.file(&access, "demo/raw/private.csv", 0, 0).is_err());
+    }
     #[test]
     fn frozen_and_current_files_never_mix() {
         let mut x = Index::default();

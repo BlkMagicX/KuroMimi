@@ -80,7 +80,14 @@ impl Plan {
                         .contains(k.split('/').take(2).collect::<Vec<_>>().join("/").as_str())
             });
         }
-        let mut seen = HashSet::new();
+        // Isolate every spelling of a collision, including the first entry.
+        let mut total = 0;
+        let mut counts = std::collections::HashMap::new();
+        for entries in units.values().filter_map(Value::as_object) {
+            for name in entries.keys() {
+                *counts.entry(normal(name)).or_insert(0usize) += 1;
+            }
+        }
         let mut folders = vec![];
         let mut changes = vec![];
         let mut skipped = 0;
@@ -102,18 +109,21 @@ impl Plan {
             folders.push(folder);
             for (name, meta) in entries.as_object().ok_or("Invalid inventory")? {
                 if !name.starts_with(&format!("{unit}/"))
-                    || !valid_file(
+                    || !published_format(
                         name,
                         experiment,
                         if module.is_empty() { group } else { module },
+                        p,
                     )
                 {
                     skipped += 1;
                     continue;
                 }
-                if !seen.insert(normal(name)) {
-                    return Err("文件名冲突。".into());
+                if counts[&normal(name)] > 1 {
+                    skipped += 1;
+                    continue;
                 }
+                total += 1;
                 let size = meta[0].as_u64().ok_or("Invalid file size")?;
                 meta[1].as_u64().ok_or("Invalid file time")?;
                 let path = l.base.join(name);
@@ -131,8 +141,7 @@ impl Plan {
                 } else {
                     None
                 };
-                let text = TEXT.contains(&ext(name).as_str())
-                    && before.unwrap_or_default().max(size) <= 1 << 20;
+                let text = TEXT.contains(&ext(name).as_str());
                 changes.push(json!({"path":name,"before":before,"after":size,"local":before.map(|_|path),"text":text}));
             }
         }
@@ -140,7 +149,7 @@ impl Plan {
             folders,
             changes,
             files,
-            total: seen.len(),
+            total,
             skipped,
         })
     }
@@ -203,7 +212,7 @@ impl Plan {
             fs::create_dir_all(path)?;
         }
         if !self.changes.is_empty() {
-            let path = h.root.join("private/transfer.json");
+            let path = h.transfer_file(&l.identity, "json")?;
             save(&path, &l.identity)?;
             let _active = Recording(path);
             let mut groups = vec![];
@@ -255,13 +264,69 @@ impl Plan {
         Ok(())
     }
 }
+// Route each active workspace to one FIFO worker. Bound worker count even
+// when many workspaces are active and drop queue metadata after completion.
+#[derive(Default)]
+pub(crate) struct TransferQueue {
+    workers: [usize; 8],
+    assigned: std::collections::HashMap<uuid::Uuid, (usize, usize)>,
+}
+impl TransferQueue {
+    pub fn acquire(&mut self, id: uuid::Uuid) -> usize {
+        let (worker, count) = self.assigned.entry(id).or_insert_with(|| {
+            (
+                self.workers
+                    .iter()
+                    .enumerate()
+                    .min_by_key(|(_, count)| *count)
+                    .unwrap()
+                    .0,
+                0,
+            )
+        });
+        *count += 1;
+        self.workers[*worker] += 1;
+        *worker
+    }
+    pub fn release(&mut self, id: uuid::Uuid) {
+        if let Some((worker, count)) = self.assigned.get_mut(&id) {
+            self.workers[*worker] -= 1;
+            *count -= 1;
+            if *count == 0 {
+                self.assigned.remove(&id);
+            }
+        }
+    }
+}
+pub fn transfer_id(a: &Value) -> Result<uuid::Uuid> {
+    Ok(uuid::Uuid::new_v5(
+        &uuid::Uuid::NAMESPACE_URL,
+        format!("{}:{}", field(a, "server")?, field(a, "workspace")?).as_bytes(),
+    ))
+}
 impl Host {
-    pub fn shared_lock(&self) -> Result<File> {
-        let shared = if cfg!(windows) {
+    pub fn transfer_file(&self, a: &Value, ext: &str) -> Result<PathBuf> {
+        let key = transfer_id(a)?.simple();
+        Ok(self.root.join(format!("private/transfer-{key}.{ext}")))
+    }
+    // Multiple workspace transfers may run together. Configuration changes
+    // and lifecycle transactions retain exclusive access to the global lock.
+    fn transfer_lock(&self, a: &Value) -> Result<(File, File)> {
+        let active = lock(&self.transfer_file(a, "lock")?)?;
+        active.try_lock()?;
+        let global = self.global_lock()?;
+        global.lock_shared()?;
+        Ok((global, active))
+    }
+    fn global_lock(&self) -> Result<File> {
+        Ok(if cfg!(windows) {
             lock(&self.root.join("private/sync.lock"))?
         } else {
             File::open(self.root.join("private"))?
-        };
+        })
+    }
+    pub fn shared_lock(&self) -> Result<File> {
+        let shared = self.global_lock()?;
         shared.lock()?;
         Ok(shared)
     }
@@ -269,15 +334,32 @@ impl Host {
         use std::io::BufRead;
         let client = self.pool.connect(scope.clone())?;
         let apply = |since: &str| -> Result<String> {
-            let _guard = self.shared_lock()?;
+            let _guard = self.transfer_lock(a)?;
             let current = Scope::load(self, a)?.ok_or("同步未配置。")?;
             if current != client.scope {
                 return Err("请重新选择工作区。".into());
             }
             let local = Local::load(self, field(a, "server")?, &client.scope)?;
             let params = [("since", since)];
-            let packet =
+            let mut packet =
                 client.packet("index", if since.is_empty() { &[] } else { &params }, None)?;
+            let selected = local.automatic()?;
+            if !selected.is_empty() {
+                let included = |name: &str| {
+                    selected
+                        .iter()
+                        .any(|n| n == name.split('/').next().unwrap_or_default())
+                };
+                packet["units"]
+                    .as_object_mut()
+                    .ok_or("Missing inventory")?
+                    .retain(|k, _| included(k));
+                if let Some(removed) = packet["removed"].as_array_mut() {
+                    removed.retain(|s| s.as_str().is_some_and(included));
+                }
+                // Preserve local revision records of unselected experiments.
+                packet["partial"] = json!(true);
+            }
             let revision = field(&packet, "rev")?;
             Plan::build(self, a, &local, &packet)?.apply(self, &client, &local)?;
             Ok(revision.into())
@@ -379,7 +461,7 @@ impl Host {
                 .0
         }
         if !module.is_empty() && (exp.is_empty() || !matches!(module, "fig" | "report" | "tab"))
-            || !exp.is_empty() && (!windows_part(exp) || exp.starts_with('-'))
+            || !exp.is_empty() && !windows_part(exp)
         {
             return Err("请选择有效的实验和范围。".into());
         }
@@ -395,7 +477,7 @@ impl Host {
         }
         let transfer = op == "sync_outputs";
         let _locks = if transfer {
-            let active = lock(&self.root.join("cache/active-shared-sync.lock"))?;
+            let active = lock(&self.transfer_file(a, "lock")?)?;
             match active.try_lock() {
                 Err(fs::TryLockError::WouldBlock) => {
                     let mut msg = fail("已有相同操作正在进行。");
@@ -405,7 +487,9 @@ impl Host {
                 Err(e) => return Err(e.into()),
                 Ok(()) => (),
             }
-            Some((active, self.shared_lock()?))
+            let global = self.global_lock()?;
+            global.lock_shared()?;
+            Some((active, global))
         } else {
             None
         };
@@ -434,9 +518,9 @@ impl Host {
                     .iter()
                     .any(|item| item["path"] == name && item["text"] == true)
                 {
-                    return Err("请选择待同步的文本文件，最大 1 MiB".into());
+                    return Err("请选择待同步的文本文件。".into());
                 }
-                diff(self, &c, &local, name, &plan.files[name])?
+                diff(self, &c, &local, name, &plan.files[name], a)?
             }
             _ => {
                 let units = packet["units"].as_object().unwrap().len();
@@ -470,10 +554,32 @@ impl Host {
         {
             return Err("请检查工作区路径。".into());
         }
-        if enable {
+        let selection = if enable {
             let scope = Scope::load(self, a)?.ok_or("请先连接同步服务。")?;
-            self.pool.connect(scope)?.packet("summary", &[], None)?;
-        }
+            let local = Local::load(self, server, &scope)?;
+            let names: Vec<String> = if let Some(v) = a.get("experiments") {
+                serde_json::from_value(v.clone())?
+            } else {
+                vec![]
+            };
+            let packet = self
+                .pool
+                .connect(scope)?
+                .packet("index", &[("names", "1")], None)?;
+            let available = packet["experiments"].as_array().ok_or("无效的实验列表。")?;
+            if names
+                .iter()
+                .any(|name| local.skips(name) || !available.iter().any(|v| v == name))
+            {
+                return Err("选择了不可同步的实验。".into());
+            }
+            Some((
+                local.source.with_extension("automatic.json"),
+                json!({"scope":local.identity,"names":names}),
+            ))
+        } else {
+            None
+        };
         let _guard = self.shared_lock()?;
         let binary = ["codex", "antigravity"]
             .iter()
@@ -490,7 +596,27 @@ impl Host {
             })
             .find(|p| p.is_file())
             .unwrap_or(std::env::current_exe()?);
-        schedule(&self.root, &binary, server, workspace, enable)?;
+        let previous = if let Some((path, config)) = &selection {
+            let old = if path.try_exists()? {
+                Some(read(path)?)
+            } else {
+                None
+            };
+            save(path, config)?;
+            old
+        } else {
+            None
+        };
+        if let Err(error) = schedule(&self.root, &binary, server, workspace, enable) {
+            if let Some((path, _)) = selection {
+                if let Some(config) = previous {
+                    save(&path, &config)?;
+                } else {
+                    fs::remove_file(path)?;
+                }
+            }
+            return Err(error);
+        }
         Ok(text_result(
             json!({"enabled":enable,"output":if enable{"Automatic sync enabled"}else{"Automatic sync disabled"},"exit":0,"truncated":false}),
         ))
@@ -635,7 +761,167 @@ Start-ScheduledTask -TaskName $env:KM_NAME
     }
     Ok(())
 }
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(target_os = "linux")]
+pub(crate) fn linux_unit_dir() -> Option<PathBuf> {
+    std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| std::env::home_dir().map(|p| p.join(".config")))
+        .map(|dir| dir.join("systemd/user"))
+}
+#[cfg(target_os = "linux")]
+fn schedule(root: &Path, binary: &Path, server: &str, workspace: &str, enable: bool) -> Result<()> {
+    let dir = linux_unit_dir().ok_or("找不到用户配置目录。")?;
+    linux_schedule(&dir, root, binary, server, workspace, enable, |args| {
+        let res = std::process::Command::new("systemctl")
+            .arg("--user")
+            .args(args)
+            .output()?;
+        if !res.status.success() {
+            return Err(format!(
+                "用户级 systemd 操作失败 {}",
+                String::from_utf8_lossy(&res.stderr)
+            )
+            .into());
+        }
+        Ok(())
+    })
+}
+#[cfg(any(target_os = "linux", test))]
+fn linux_schedule(
+    dir: &Path,
+    root: &Path,
+    binary: &Path,
+    server: &str,
+    workspace: &str,
+    enable: bool,
+    mut run: impl FnMut(&[&str]) -> Result<()>,
+) -> Result<()> {
+    let name = linux_unit(server, workspace);
+    let unit = dir.join(&name);
+    if unit.is_symlink() {
+        return Err("同步服务路径异常。".into());
+    }
+    let previous = if unit.try_exists()? {
+        Some(fs::read(&unit)?)
+    } else {
+        None
+    };
+    let active = dir.join("default.target.wants").join(&name).is_file();
+    let replace = |bytes: &[u8]| -> Result<()> {
+        let tmp = NamedTempFile::new_in(dir)?;
+        fs::write(tmp.path(), bytes)?;
+        tmp.persist(&unit)?;
+        Ok(())
+    };
+    if enable {
+        let quote = |s: &str| {
+            format!(
+                "\"{}\"",
+                s.replace('\\', "\\\\")
+                    .replace('"', "\\\"")
+                    .replace('%', "%%")
+                    .replace('\n', "\\n")
+                    .replace('\r', "\\r")
+            )
+        };
+        fs::create_dir_all(dir)?;
+        let binary = binary.to_str().ok_or("无效程序路径。")?;
+        let body=format!("[Unit]\nDescription=KuroMimi output sync\n[Service]\nEnvironment={}\nExecStart={} --sync {} {} --watch\nRestart=on-failure\nRestartSec=15\n[Install]\nWantedBy=default.target\n",
+            quote(&format!("KUROMIMI_HOME={}",root.display())),quote(&format!(":{binary}")),quote(server),quote(workspace));
+        replace(body.as_bytes())?;
+        let result = (|| {
+            run(&["daemon-reload"])?;
+            run(&["enable", &name])?;
+            run(&["restart", &name])
+        })();
+        if let Err(error) = result {
+            if !active {
+                let _ = run(&["disable", "--now", &name]);
+            }
+            if let Some(bytes) = previous {
+                replace(&bytes)?;
+            } else {
+                fs::remove_file(&unit)?;
+            }
+            let _ = run(&["daemon-reload"]);
+            if active {
+                let _ = run(&["restart", &name]);
+            }
+            return Err(error);
+        }
+    } else if previous.is_some() {
+        run(&["disable", "--now", &name])?;
+        fs::remove_file(unit)?;
+        run(&["daemon-reload"])?;
+    }
+    Ok(())
+}
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn linux_unit(server: &str, workspace: &str) -> String {
+    let id = uuid::Uuid::new_v5(
+        &uuid::Uuid::NAMESPACE_URL,
+        format!("{server}:{workspace}").as_bytes(),
+    );
+    format!("kuromimi-{id}.service")
+}
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 fn schedule(_: &Path, _: &Path, _: &str, _: &str, _: bool) -> Result<()> {
     Err("当前系统不支持桌面自动同步。".into())
+}
+
+#[cfg(test)]
+mod sync_tests {
+    use super::*;
+    #[test]
+    fn transfer_queues_and_file_locks_are_workspace_scoped() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut host = Host::delivery_check("codex")?;
+        host.root = root.path().to_owned();
+        fs::create_dir(host.root.join("private"))?;
+        let a = json!({"server":"test","workspace":"/a"});
+        let b = json!({"server":"test","workspace":"/b"});
+        let mut queue = TransferQueue::default();
+        let first = queue.acquire(transfer_id(&a)?);
+        assert_ne!(first, queue.acquire(transfer_id(&b)?));
+        assert_eq!(first, queue.acquire(transfer_id(&a)?));
+        for item in [&a, &a, &b] {
+            queue.release(transfer_id(item)?);
+        }
+        assert!(queue.assigned.is_empty());
+        let guard = host.transfer_lock(&a)?;
+        assert!(host.transfer_lock(&a).is_err());
+        let other = host.transfer_lock(&b)?;
+        assert!(host.global_lock()?.try_lock().is_err());
+        drop((guard, other));
+        host.global_lock()?.try_lock()?;
+        Ok(())
+    }
+    #[test]
+    fn linux_unit_escapes_paths_and_rolls_back_failed_reload() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let home = root.path().join("profile %u");
+        let binary = home.join("path with spaces/mcp");
+        let ws = "/research/$ROOT/one %n";
+        let unit = root.path().join(linux_unit("demo", ws));
+        let run = |enable, fail| {
+            linux_schedule(root.path(), &home, &binary, "demo", ws, enable, |args| {
+                if fail && args[0] == "restart" {
+                    return Err("fixture failure".into());
+                }
+                Ok(())
+            })
+        };
+        assert!(run(true, true).is_err());
+        assert!(!unit.exists());
+        run(true, false)?;
+        let body = fs::read_to_string(&unit)?;
+        assert!(body.contains("profile %%u/path with spaces/mcp\" --sync \"demo\" \"/research/$ROOT/one %%n\" --watch"));
+        assert!(body.contains("ExecStart=\":/"));
+        assert!(run(true, true).is_err());
+        assert_eq!(body, fs::read_to_string(&unit)?);
+        run(false, false)?;
+        assert!(!unit.exists());
+        Ok(())
+    }
 }

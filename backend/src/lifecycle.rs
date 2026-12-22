@@ -27,6 +27,7 @@ pub struct Operation {
     profile: Value,
     revision: Value,
     local: Vec<Target>,
+    related: Vec<String>,
 }
 fn recycle(p: &Path) -> Result<()> {
     let out = if cfg!(target_os = "macos") {
@@ -50,8 +51,10 @@ Add-Type -AssemblyName Microsoft.VisualBasic
             .args(["-NoProfile", "-NonInteractive", "-Command", script])
             .env("KUROMIMI_FOLDER", p)
             .output()?
+    } else if cfg!(target_os = "linux") {
+        Command::new("gio").args(["trash", "--"]).arg(p).output()?
     } else {
-        return Err("本地副本仅适用于 macOS 和 Windows".into());
+        return Err("当前系统不支持移入回收站。".into());
     };
     if !out.status.success() || p.try_exists()? || p.is_symlink() {
         return Err("无法移至废纸篓。".into());
@@ -63,7 +66,39 @@ struct Mirror {
     targets: Vec<Target>,
     prefixes: Vec<String>,
 }
+fn related_chats(db: &rusqlite::Connection, a: &Value) -> Result<Vec<String>> {
+    if a["action"] != "rename" {
+        return Ok(vec![]);
+    }
+    let mut stmt=db.prepare("SELECT id FROM conversation WHERE experiment=? AND server=? AND workspace=? AND state!='deleted' ORDER BY id")?;
+    let rows = stmt.query_map(
+        [
+            field(a, "target")?,
+            field(a, "server")?,
+            field(a, "workspace")?,
+        ],
+        |r| r.get(0),
+    )?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
 impl Mirror {
+    fn clear_index(&self) -> Result<()> {
+        let cache = self.local.source.with_extension("files.json");
+        if cache.is_symlink() {
+            return Err("同步索引异常".into());
+        }
+        if !cache.try_exists()? {
+            return Ok(());
+        }
+        let mut files = optional(&cache)?;
+        let items = files.as_object_mut().ok_or("同步索引异常")?;
+        let before = items.len();
+        items.retain(|k, _| !self.prefixes.iter().any(|p| k.starts_with(p)));
+        if items.len() != before {
+            save(&cache, &files)?
+        }
+        Ok(())
+    }
     fn inspect(h: &Host, a: &Value) -> Result<Self> {
         let exp = field(a, "experiment")?;
         let ws = field(a, "workspace")?;
@@ -76,23 +111,24 @@ impl Mirror {
         if a["action"] == "delete_stage" {
             let child = field(a, "target")?;
             if !windows_part(child)
-                || child.starts_with("__")
+                || child == "__pycache__"
                 || child.starts_with('~')
-                || matches!(
-                    child.to_lowercase().as_str(),
-                    "fig" | "tab" | "report" | "raw"
-                )
+                || child.eq_ignore_ascii_case("raw")
             {
                 return Err("请指定一级子实验名。".into());
             }
-            prefixes = ["", "fig/", "tab/", "report/"]
-                .iter()
-                .map(|m| format!("{exp}/{m}{child}/"))
-                .collect();
+            prefixes = if matches!(child, "fig" | "tab" | "report") {
+                &[""][..]
+            } else {
+                &["", "fig/", "tab/", "report/"][..]
+            }
+            .iter()
+            .map(|m| format!("{exp}/{m}{child}/"))
+            .collect();
         } else if a["action"] == "rename" {
             let to = field(a, "target")?;
             if !windows_part(to)
-                || normal(to) == normal(exp)
+                || to == exp
                 || local.base.join(to).try_exists()?
                 || local.base.join(to).is_symlink()
             {
@@ -100,10 +136,6 @@ impl Mirror {
             }
         } else if a.get("target").is_some() {
             return Err("删除范围不明确。".into());
-        }
-        let cache = local.source.with_extension("files.json");
-        if cache.is_symlink() || cache.try_exists()? && !cache.is_file() {
-            return Err("同步索引异常，请先核对。".into());
         }
         'prefix: for prefix in &prefixes {
             let mut path = local.base.parent().unwrap().to_owned();
@@ -184,7 +216,13 @@ impl Mirror {
         }
         Ok(json!({"excluded":names,"trashed":!self.targets.is_empty()}))
     }
-    fn rename(self, h: &Host, a: &Value, apply: impl FnOnce() -> Result<Value>) -> Result<Value> {
+    fn rename(
+        self,
+        h: &Host,
+        a: &Value,
+        related: &[String],
+        apply: impl FnOnce() -> Result<Value>,
+    ) -> Result<Value> {
         let (old, new, server, ws) = (
             field(a, "experiment")?,
             field(a, "target")?,
@@ -195,7 +233,9 @@ impl Mirror {
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let mut markers = vec![];
         let args = rusqlite::params![new, server, ws, old];
-        if tx.query_row("SELECT EXISTS(SELECT 1 FROM conversation WHERE experiment=? AND server=? AND workspace=? AND state!='deleted')",[new,server,ws],|r|r.get::<_,bool>(0))?{return Err("目标实验已有私人对话。".into())}
+        if related_chats(&tx, a)? != related {
+            return Err("关联对话有变化，请重新确认。".into());
+        }
         for agent in crate::memory::AGENTS {
             let mut stmt=tx.prepare(&format!("SELECT binding,version,environment FROM {agent}_chats WHERE server=? AND workspace=? AND experiment=? AND state!='deleted'"))?;
             let mut rows = stmt.query([server, ws, old])?;
@@ -239,14 +279,8 @@ impl Mirror {
         if let Some(t) = self.targets.first() {
             fs::rename(&t.path, self.local.base.join(new))?;
         }
-        let cache = self.local.source.with_extension("files.json");
-        if cache.is_file() {
-            let mut files = optional(&cache)?;
-            files
-                .as_object_mut()
-                .ok_or("Invalid cache")?
-                .retain(|k, _| !k.starts_with(&format!("{old}/")));
-            save(&cache, &files)?;
+        if self.clear_index().is_err() {
+            out["localWarning"] = json!("已重命名。同步索引异常，请重新同步。");
         }
         let mut names = self.local.excluded.clone();
         for n in &mut names {
@@ -266,12 +300,6 @@ impl Mirror {
         scope: &Value,
         apply: impl FnOnce() -> Result<Value>,
     ) -> Result<Value> {
-        let cache = self.local.source.with_extension("files.json");
-        let mut files = optional(&cache)?;
-        let items = files.as_object_mut().ok_or("同步索引异常，请先核对。")?;
-        let before = items.len();
-        items.retain(|k, _| !self.prefixes.iter().any(|p| k.starts_with(p)));
-        let changed = before != items.len();
         let mut out = apply()?;
         if ["action", "experiment", "target"]
             .iter()
@@ -286,9 +314,7 @@ impl Mirror {
             for target in &self.targets {
                 recycle(&target.path)?;
             }
-            if changed {
-                save(&cache, &files)?
-            }
+            self.clear_index()?;
             let mut names = self.local.excluded.clone();
             if scope["action"] == "delete" {
                 names.retain(|n| *n != scope["experiment"]);
@@ -335,10 +361,8 @@ impl Connection {
         let direct = op == "delete_subexperiment";
         if direct {
             let exp = field(a, "experiment")?;
-            if !exp.starts_with(|c: char| c == '_' || c.is_alphanumeric())
-                || !exp
-                    .chars()
-                    .all(|c| c.is_alphanumeric() || "._ -".contains(c))
+            if !windows_part(exp)
+                || exp.starts_with('.')
                 || field(a, "target")?.contains(['[', ']'])
             {
                 return Err("请指定一级子实验名。".into());
@@ -350,7 +374,14 @@ impl Connection {
         if !deleting
             && !matches!(
                 action.as_str(),
-                "restore" | "archive" | "delete_archive" | "rename"
+                "restore"
+                    | "archive"
+                    | "delete_archive"
+                    | "rename"
+                    | "recycle"
+                    | "recycle_archive"
+                    | "recover"
+                    | "delete_recycled"
             )
         {
             return Err("无效的实验操作。".into());
@@ -383,6 +414,7 @@ impl Connection {
                 vec![]
             };
             let op = Operation {
+                related: related_chats(&h.conversations()?, &scope)?,
                 scope: scope.clone(),
                 profile: profile.clone(),
                 revision,
@@ -391,7 +423,7 @@ impl Connection {
             };
             if !direct {
                 let ticket = URL_SAFE_NO_PAD.encode(rand::random::<[u8; 24]>());
-                let mut response = json!({"ticket":ticket});
+                let mut response = json!({"ticket":ticket,"relatedChats":op.related.len()});
                 if deleting {
                     response["paths"] = Value::Array(
                         op.revision
@@ -416,7 +448,7 @@ impl Connection {
             if local.targets != record.local {
                 return Err("本地同步目录已变化，请重新确认。".into());
             }
-            return local.rename(h, &scope, apply).map(result);
+            return local.rename(h, &scope, &record.related, apply).map(result);
         }
         if deleting {
             let _guard = h.shared_lock()?;

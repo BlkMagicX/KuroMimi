@@ -6,7 +6,7 @@ Use Python 3.9+ and an OpenSSH client. For a local Codex marketplace, run `pytho
 
 After installing the plugin, connect to the team's private network. Open a trusted KuroMimi invitation link with the panel available, or paste the link or KM code in Settings → Join workspace. Confirm the destination. The panel opens the workspace after approval. No team ZIP, shared login or private key exchange is needed. Keep invitations out of prompts and logs.
 
-The workspace administrator uses Explore → … → Collaboration to create, review or withdraw invitations. Each invitation is valid for 24 hours and one device. Every application requires administrator approval, including read-only requests. Withdrawing an invitation does not revoke an existing device. Revoke the device separately to stop future access. Editing and monitoring require independent SSH authorization. Use Settings → Connect development environment after login access is ready.
+The workspace administrator uses Explore → … → Collaboration to create, review or withdraw invitations. Check the configured expiry and device count on the invitation. Every application requires administrator approval, including read-only requests. Withdrawing an invitation does not revoke an existing device. Revoke the device separately to stop future access. Editing and monitoring require independent SSH authorization. Use Settings → Connect development environment after login access is ready.
 
 The most recently opened or refocused panel automatically takes control in that client. Inactive panels stop polling. Codex and Antigravity have independent panel sessions. Changing panels leaves running experiments and sync settings intact.
 
@@ -25,7 +25,7 @@ Use your own SSH key, already authorized on the target and on both SSH hops for 
 
 Add a server through Settings or edit ~/kuromimi/config/servers.json using assets/servers.example.json. Run `~/kuromimi/kuromimi setup`, `~/kuromimi/kuromimi --server NAME bootstrap`, and for a Windows target only `~/kuromimi/kuromimi --server NAME authorize-wsl` in a trusted local terminal. Confirm host identities and perform first login interactively. For native Linux set transport to linux. Windows hosts need OpenSSH and WSL with SSH, an Ed25519 host public key and nc. VS Code requires its CLI and Remote - SSH extension. Select the remote project with `~/kuromimi/kuromimi start NAME PATH`.
 
-Use remote tmux for persistent runs. The optional native GPU layout needs nvitop and GNU tail. A registered workspace uses SSH alone for monitoring. Install tmux and nvidia-smi on the remote host for terminal snapshots and GPU data respectively. No monitoring port or daemon is needed. Use Git for reviewing text changes. The optional macOS project actions are in the plugin’s `assets/environment.toml`. Cube requires matplotlib >=3.7, pypdf and numpy. Mac sync needs rsync on both ends. Use file notifications on Linux or Windows PowerShell interop on mounted WSL drives.
+Consider remote tmux for persistent runs. The optional native GPU layout needs nvitop and GNU tail. A registered workspace uses SSH alone for monitoring. Install tmux and nvidia-smi on the remote host for terminal snapshots and GPU data respectively. No monitoring port or daemon is needed. Use Git for reviewing text changes. The optional macOS project actions are in the plugin’s `assets/environment.toml`. Use Matplotlib 3.7 or later and NumPy for Cube. Add pypdf for strict color validation. Mac sync needs rsync on both ends. Use file notifications on Linux or Windows PowerShell interop on mounted WSL drives.
 
 ## Shared Codex project
 
@@ -45,7 +45,7 @@ File Explorer opens synced folders. Local removal uses Recycle Bin. Automatic sy
 
 Install the matching package for each client. Codex uses `~/kuromimi/clients/codex` and Antigravity uses `~/kuromimi/clients/antigravity`. Both read the same server profiles, workspace selection and sync state under `~/kuromimi`. Bindings stay in separate databases. Leave sync paused until explicitly requested.
 
-Sign in to the corresponding native CLI for automatic Occam proposals. Eligible new files can use model quota. No extra API key is required. If the client fails, return to the experiment menu in Explore after resolving the CLI issue and explicitly request reanalysis. Checks and proposals never move files. Confirmation uses current server state. Undo is stored beside the server registry, outside the workspace.
+Sign in to the corresponding native CLI for optional Occam proposals. Manual review remains available independently. Eligible new files can use model quota. No extra API key is required. If the client fails, return to the experiment menu in Explore after resolving the CLI issue and explicitly request reanalysis. Checks and proposals never move files. Confirmation uses current server state. Undo is stored beside the server registry, outside the workspace.
 
 ## Desktop updates
 

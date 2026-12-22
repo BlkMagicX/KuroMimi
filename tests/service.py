@@ -281,6 +281,35 @@ def check(binary, root):
         except ValueError:
             pass
         assert next(c.changes(""))==delta["rev"]
+        # Editing a policy cannot silently overwrite a newer revision. Explicit
+        # exceptions are individually visible only through manual inventory.
+        with c.request("policy") as reply:
+            policy=json.load(reply)
+        proposed=dict(revision=policy["revision"],policy=dict(extensions=["abc"],manual=["study/raw/data.csv","study/.notes.md"]))
+        (path/"outputs/study/.notes.md").write_text("notes")
+        (path/"outputs/study/custom.abc").write_text("custom")
+        (path/"outputs/study/report.partial.csv").write_text("partial")
+        with c.request("policy",body=json.dumps(proposed)) as reply:
+            current=json.load(reply)
+            assert current["revision"]!=policy["revision"]
+        for invalid,status in [(proposed,409),
+                (dict(revision=current["revision"],policy=dict(manual=["study/../past/record.md"])),400)]:
+            try:
+                with c.request("policy",body=json.dumps(invalid)):
+                    raise AssertionError("invalid policy accepted")
+            except ValueError as exc:
+                assert exc.args[0]==status,exc
+        expected={"study/.notes.md","study/raw/data.csv","study/report.partial.csv"}
+        for _ in range(100):
+            manual=c.inventory(experiment="study",manual=1)
+            if set(manual["manual"])==expected:break
+            time.sleep(.05)
+        assert set(manual["manual"])==expected,manual
+        ordinary=c.inventory(experiment="study")
+        assert "study/custom.abc" in ordinary["units"]["study"]
+        assert not expected.intersection(ordinary["units"]["study"])
+        assert c.read("study/raw/data.csv",manual["units"]["study"]["study/raw/data.csv"])==b"private"
+        print("publication policy revision, formats, manual exceptions and automatic exclusion passed")
     finally:
         proc.terminate()
         proc.wait(5)

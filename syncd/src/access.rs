@@ -43,15 +43,17 @@ struct Invite {
     role: String,
     issued: u64,
     expires: u64,
+    limit: usize,
     applications: Map<Application>,
     profile: Value,
 }
 impl Invite {
     fn valid(&self) -> bool {
         self.issued > 0
-            && self.issued.checked_add(86400) == Some(self.expires)
+            && (3600..=365 * 86400).contains(&self.expires.saturating_sub(self.issued))
             && now() < self.expires
-            && self.applications.len() <= 1
+            && self.applications.len() <= self.limit.max(1)
+            && self.limit <= 128
     }
 }
 #[derive(Deserialize, Serialize)]
@@ -110,8 +112,14 @@ impl Access {
         missing.sort();
         self.member_order.extend(missing)
     }
+    fn activity_owner(&self) -> &str {
+        self.extra
+            .get("activityOwner")
+            .and_then(Value::as_str)
+            .unwrap_or(&self.admin)
+    }
     pub fn seat(&self, id: &str) -> Option<usize> {
-        if digest(&self.admin) == id {
+        if digest(self.activity_owner()) == id {
             Some(0)
         } else {
             self.member_order
@@ -123,7 +131,9 @@ impl Access {
     pub fn dir(&self) -> PathBuf {
         Path::new("activity").join(digest(&format!(
             "{}\n{}\n{}",
-            self.id, self.workspace, self.admin
+            self.id,
+            self.workspace,
+            self.activity_owner()
         )))
     }
     pub fn role(&self, k: &str) -> &str {
@@ -147,7 +157,7 @@ impl Access {
     fn list(&self) -> Value {
         let (mut list, mut requests) = (vec![], vec![]);
         for i in self.invitations.values().filter(|i| i.valid()) {
-            let mut show = i.applications.is_empty();
+            let mut show = i.applications.len() < i.limit.max(1);
             for (id, v) in &i.applications {
                 if v.state == "pending" && self.role(&v.device).is_empty() {
                     requests.push(json!({"invite":i.id,"request":id,"device":v.device,"role":i.role,"expires":i.expires}));
@@ -155,13 +165,16 @@ impl Access {
                 }
             }
             if show {
-                list.push(json!({"invite":i.id,"remaining":1-i.applications.len(),"role":i.role,"expires":i.expires}))
+                list.push(json!({"invite":i.id,"remaining":i.limit.max(1)-i.applications.len(),"role":i.role,"expires":i.expires}))
             }
         }
         json!({"invites":list,"requests":requests})
     }
     fn manage(&mut self, key: &str, c: &Value) -> Result<Value> {
         let field = |n: &str| c[n].as_str().unwrap_or("");
+        if self.extra.get("isolated") == Some(&Value::Bool(true)) {
+            return Err(DENIED);
+        }
         let action = field("action");
         let role = field("role");
         if matches!(action, "preview" | "apply" | "status") {
@@ -180,14 +193,13 @@ impl Access {
                 if action != "preview" {
                     result["profile"] = i.profile.clone()
                 }
-            } else if let Some(v) = i.applications.values().next() {
-                if v.device != key {
-                    return Err(STALE);
-                }
+            } else if let Some(v) = i.applications.values().find(|v| v.device == key) {
                 if v.state == "accepted" {
                     return Err(DENIED);
                 }
                 result["state"] = json!(v.state)
+            } else if i.applications.len() >= i.limit.max(1) {
+                return Err(STALE);
             } else if action == "preview" {
                 result["state"] = json!("available")
             } else if action == "apply" {
@@ -214,9 +226,14 @@ impl Access {
                 if c["approved"].as_bool().unwrap_or(false) {
                     return Err(DENIED);
                 }
+                let hours = c
+                    .get("hours")
+                    .map_or(Some(24), Value::as_u64)
+                    .ok_or(STALE)?;
+                let limit = c.get("limit").map_or(Some(1), Value::as_u64).ok_or(STALE)?;
                 if rank(role) == 0
-                    || !matches!(c["hours"].as_u64().unwrap_or(0), 0 | 24)
-                    || c["limit"].as_u64().unwrap_or(0) > 1
+                    || !(1..=8760).contains(&hours)
+                    || !(1..=128).contains(&limit)
                     || self.invitations.len() >= 128
                     || c["profile"].is_null()
                     || c["profile"].to_string().len() > 2048
@@ -226,12 +243,13 @@ impl Access {
                 let secret = URL_SAFE_NO_PAD.encode(rand::random::<[u8; 16]>());
                 let id = random();
                 let issued = now();
-                let expires = issued + 86400;
+                let expires = issued + 3600 * hours;
                 self.invitations.insert(
                     id.clone(),
                     Invite {
                         id: id.clone(),
                         issued,
+                        limit: limit as usize,
                         expires,
                         digest: digest(&secret),
                         role: role.into(),
@@ -425,5 +443,15 @@ mod tests {
         inv.issued = 1;
         inv.expires = 86401;
         assert!(!inv.valid());
+        create["hours"] = json!(2);
+        create["limit"] = json!(2);
+        let second = a.manage("owner", &create).unwrap();
+        let apply = json!({"action":"apply","secret":second["secret"]});
+        for device in ["one", "two", "one"] {
+            assert_eq!(a.manage(device, &apply).unwrap()["state"], "pending");
+        }
+        assert!(a.manage("three", &apply).is_err());
+        assert_eq!(a.list()["requests"].as_array().unwrap().len(), 2);
+        assert_eq!(a.role("one"), "");
     }
 }

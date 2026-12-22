@@ -488,7 +488,7 @@ function updateRole(role) {
   paintProject();
 }
 function paintProject() {
-  const label = state.id || state.workspace?.split('/').pop() || (state.workspace ? '/' : '');
+  const label = state.workspaceLabel || state.id || state.workspace?.split('/').pop() || (state.workspace ? '/' : '');
   $('project-name').textContent = label;
   document.title = label ? 'KuroMimi · ' + pin.server + ' / ' + label : 'KuroMimi';
   $('project-name').title = label ? [pin.server, state.workspace, state.environment].join(' · ') : '';
@@ -508,7 +508,7 @@ async function activate(server, status, view = 'Explore', experiment = '') {
   views.status.mimi.task(status.running?.includes(state.experiment));
   paintProject();
   const current = state;
-  const page = show(view, true);
+  const page = show(status.registered === false ? 'Settings' : view, true);
   if (!status.shared && status.id && status.workspace !== '/') {
     call('chat_project').catch((error) => {
       if (state === current) info(error.message, true);
@@ -595,9 +595,9 @@ async function previewServer() {
   options($('workspace'), {});
   draftBusy(true);
   try {
-    const { workspaces } = await call('list_workspaces', { server }, false);
+    const { workspaces, labels = {} } = await call('list_workspaces', { server }, false);
     if (request !== draftId || !switcher.open) return;
-    const items = Object.fromEntries(Object.entries(workspaces).map(([id, path]) => [path, id]));
+    const items = Object.fromEntries(Object.entries(workspaces).map(([id, path]) => [path, labels[id] || id]));
     const selected = original && Object.hasOwn(items, original) ? original : '';
     if (selected) $('path').value = '';
     if (profiles[server]?.transport === 'shared') options($('workspace'), items, Object.keys(items)[0]);
@@ -815,21 +815,28 @@ function backgroundChecks(target, retry = false) {
   });
 }
 // Only the workspace panel can obtain and redeem a scoped, single-use ticket.
-function lifecyclePrompt(action, name, paths = []) {
+function lifecyclePrompt(action, name, paths = [], record = '') {
   const deleting = action.startsWith('delete'),
     archived = action === 'delete_archive';
-  const label = deleting ? '永久删除' : action === 'archive' ? '归档' : '恢复';
+  const recycling = action === 'recycle' || action === 'recycle_archive';
+  const label = deleting ? '永久删除' : recycling ? '移入回收站' : action === 'archive' ? '归档' : '恢复';
   const stage = action === 'delete_stage';
   const title = label + (stage ? '子实验' : archived ? '归档实验' : '实验') + '「' + name + '」？';
-  const detail = archived
-    ? '将永久删除服务器上的归档代码、图片、表格和报告。无法撤销。本地副本和对话保留。'
+  const detail = recycling
+    ? '服务器将完整保留此实验的代码、全部输出及科研记录，直至手动永久删除。可以从归档列表的回收站恢复。本地副本及对话保持原样。'
+    : action === 'delete_recycled'
+    ? '仅永久删除所选回收记录及其全部数据，无法撤销。同名实验、本地副本及对话保留。'
+    : action === 'recover'
+    ? '恢复所选回收记录。恢复到其他主线版本或改名后须重新确认纳入。对话和本地副本不迁移。'
+    : archived
+    ? '将永久删除服务器上的归档代码和全部输出，包括原始数据。无法撤销。本地副本和对话保留。'
     : deleting
       ? '将永久删除服务器上的实验目录及对应的 raw、fig、tab、report，无法撤销。本机对应的同步文件夹将移至' +
         (state.sync.windows ? '回收站' : '废纸篓') +
         '。对话保留。'
       : action === 'archive'
-        ? '服务器仅保留实验代码、图片、表格和报告。raw 将永久删除，撤销归档也无法找回。本地副本和对话保留。'
-        : '将代码、图片、表格和报告放回原目录，创建空的 raw 文件夹。';
+        ? '服务器将完整保留实验代码和全部输出，包括 raw。本地副本和对话保留。'
+        : '恢复原代码和全部归档输出。旧归档未保存的原始数据无法恢复。';
   const dlg = node('dialog', null, 'chat-dialog'),
     form = node('form');
   dlg.setAttribute('aria-label', title);
@@ -838,7 +845,8 @@ function lifecyclePrompt(action, name, paths = []) {
   cancel.type = 'button';
   cancel.onclick = () => dlg.close();
   form.append(node('h3', title), node('p', detail));
-  if (deleting) {
+  if (record) form.append(node('p', record));
+  if (deleting || recycling) {
     if (paths.length) form.append(node('pre', paths.join('\n'), 'stage-paths'));
     const field = input(stage ? '输入完整实验路径以确认' : '输入实验名以确认');
     field.autocomplete = 'off';
@@ -865,20 +873,34 @@ function lifecyclePrompt(action, name, paths = []) {
     };
   });
 }
-async function changeExperiment(action, name) {
-  const scope = { id: state.id, experiment: name, action };
+async function changeExperiment(action, name, record?: {recycleId:string;timestamp:number;archived:boolean}) {
+  const workspace=state;
+  const destination = action === 'restore' || action === 'recover'
+    ? await renamePrompt('恢复实验', name, '可使用原名或指定新名称。另存时不迁移旧对话和本地副本。', '恢复')
+    : name;
+  if (!destination || workspace !== state) return;
+  const scope = { id: state.id, experiment: name, action, ...(destination !== name ? {target:destination} : {}),
+    ...(record ? {recycleId:record.recycleId} : {}) };
   const { ticket, paths } = await call('experiment_prepare', scope);
-  if (!(await lifecyclePrompt(action, name, paths))) return;
+  const description = record ? (record.archived ? '已归档实验' : '活动实验') + ' · ' +
+    new Date(record.timestamp*1000).toLocaleString() + ' · ' + record.recycleId.slice(-8) : '';
+  if (workspace !== state || !(await lifecyclePrompt(action, name, paths, description)) || workspace !== state) return;
   const result = await call('experiment_confirm', { ...scope, ticket, confirm: name });
   if (result.experiment !== name || result.action !== action) throw Error('请刷新实验列表并核对操作结果。');
-  if (action === 'restore') selectExperiment(name);
-  else if (action !== 'delete_archive' && state.experiment === name) selectExperiment('');
+  if (workspace !== state) return;
+  if (record && result.recycleId !== record.recycleId) throw Error('回收记录已变化，请刷新。');
+  if (action === 'restore' || (action === 'recover' && !result.archived)) selectExperiment(destination);
+  else if (['delete','archive','recycle'].includes(action) && state.experiment === name) selectExperiment('');
   checks.delete(state);
   const message = {
-    archive: '已归档，raw 已永久清除。',
+    archive: '已完整归档，包括原始数据。',
     restore: '已恢复实验。',
     delete: '服务器实验已永久删除。',
     delete_archive: '归档已永久删除。',
+    recycle: '已移入服务器回收站。',
+    recycle_archive: '归档已移入服务器回收站。',
+    recover: result.archived ? '已恢复至归档列表。' : '已从回收站恢复实验。',
+    delete_recycled: '已永久删除所选回收记录。',
   };
   try {
     await show('Explore');
@@ -896,7 +918,7 @@ async function changeExperiment(action, name) {
   if (action === 'archive') $('notice').append(btn('撤销归档', () => changeExperiment('restore', name)));
 }
 async function archivedExperiments() {
-  const { archives, pending } = await call('archive_list', { id: state.id });
+  const { archives, pending, recycled = [] } = await call('archive_list', { id: state.id });
   const dlg = node('dialog', null, 'chat-dialog archives'),
     title = node('h3', '已归档的实验');
   dlg.setAttribute('aria-label', title.textContent);
@@ -905,7 +927,7 @@ async function archivedExperiments() {
   dlg.append(title);
   if (pending) dlg.append(node('p', '有未完成的操作，请核对 .archive 下的暂存目录。', 'error'));
   if (!archives.length) dlg.append(node('p', '暂无归档实验。'));
-  let choice: [string, string];
+  let choice: [string, string, (typeof recycled)[number]?];
   for (const name of archives) {
     const restore = node('button', '恢复'),
       remove = node('button', null, 'trash');
@@ -921,8 +943,22 @@ async function archivedExperiments() {
       choice = ['delete_archive', name];
       dlg.close();
     };
-    const item = row(node('span', name), views.activity.participation.group('e:' + name), restore, remove);
+    const recycle=node('button','移入回收站');
+    recycle.onclick=()=>{choice=['recycle_archive',name];dlg.close();};
+    const item = row(node('span', name), views.activity.participation.group('e:' + name), restore, recycle, remove);
     item.className = 'line';
+    dlg.append(item);
+  }
+  if (recycled.length) dlg.append(node('h3','服务器回收站'),node('small','记录保留至手动永久删除。'));
+  for (const record of recycled) {
+    const name=record.experiment;
+    const restore=node('button','恢复'),remove=node('button','永久删除','danger');
+    restore.onclick=()=>{choice=['recover',name,record];dlg.close();};
+    remove.onclick=()=>{choice=['delete_recycled',name,record];dlg.close();};
+    const label=node('span',name+(record.archived?' · 已归档':''));
+    label.append(node('small',' · '+new Date(record.timestamp*1000).toLocaleString()+' · '+record.recycleId.slice(-8)));
+    const item=row(label,restore,remove);
+    item.className='line';
     dlg.append(item);
   }
   dlg.append(row(close));
@@ -940,17 +976,18 @@ async function archivedExperiments() {
 function renamePrompt(title, current, description, action = '重命名', scope = {}) {
   const dlg = node('dialog', null, 'chat-dialog'),
     form = node('form'),
-    field = input(title, current);
-  field.maxLength = 120;
+    field = title.includes('对话') ? node('textarea') : input(title, current);
+  field.value=current;
+  field.setAttribute('aria-label', title);
   field.autocomplete = 'off';
   field.spellcheck = false;
   const cancel = node('button', '取消'),
     ok = node('button', action, 'accent');
   cancel.type = 'button';
   cancel.onclick = () => dlg.close();
-  ok.disabled = true;
+  ok.disabled = action !== '恢复';
   field.oninput = () => {
-    ok.disabled = !field.value.trim() || field.value.trim() === current;
+    ok.disabled = !field.value.trim() || (action !== '恢复' && field.value.trim() === current);
   };
   form.append(node('h3', title), field, node('p', description), row(cancel, ok));
   dlg.append(form);
@@ -980,15 +1017,15 @@ async function renameExperiment(name, undo = '') {
     ));
   if (!target) return;
   const scope = { id: state.id, experiment: name, action: 'rename', target };
-  const { ticket } = await call('experiment_prepare', scope);
-  if (!(await ask('将「' + name + '」改为「' + target + '」？', '包括服务器上的原始数据目录。不会修改实验代码。')))
+  const { ticket, relatedChats } = await call('experiment_prepare', scope);
+  if (!(await ask('将「' + name + '」改为「' + target + '」？', '包括服务器上的原始数据目录。不会修改实验代码。' + (relatedChats ? '目标名已有 ' + relatedChats + ' 个私人对话。确认这些对话也属于此实验后再继续。' : ''))))
     return;
   const result = await call('experiment_confirm', { ...scope, ticket, confirm: name });
   state.sync.excluded = result.excluded;
   checks.delete(state);
   if (state.experiment === name) selectExperiment(target);
   await show('Explore');
-  info('实验已重命名。');
+  info(result.localWarning || '实验已重命名。', !!result.localWarning);
   if (!undo) $('notice').append(btn('撤销', () => renameExperiment(target, name)));
 }
 function isPinned(kind, key) {
@@ -1058,6 +1095,7 @@ function experimentMenu(name, local?) {
     }
     if (!canEditExperiment()) return;
     entry('归档实验', 'archive', () => changeExperiment('archive', name)).className = 'section-start';
+    entry('移入服务器回收站', 'trash', () => changeExperiment('recycle', name));
     entry('永久删除实验', 'trash', () => changeExperiment('delete', name)).className = 'permanent';
   });
 }
@@ -1216,7 +1254,7 @@ function settings() {
     const change = btn(state.workspace ? '切换工作区' : '打开工作区', () => openSwitcher(pin.server));
     change.setAttribute('aria-haspopup', 'dialog');
     change.setAttribute('aria-controls', 'switcher');
-    const workspace = row(node('strong', state.id || pin.server), change);
+    const workspace = row(node('strong', state.workspaceLabel || state.id || pin.server), change);
     workspace.classList.add('workspace-choice');
     add(workspace);
   }
@@ -1226,7 +1264,28 @@ function settings() {
   add(updatesBox);
   views.updates.desktopUpdates.render();
   if (state.workspace) {
-    const id = input('工作区标识', state.id || '');
+    const id = input('工作区名称', state.workspaceLabel || state.id || '');
+    const isolated = node('input');
+    isolated.type = 'checkbox';
+    if (!state.id) {
+      const label = node('label');
+      label.append(isolated, ' 私人隔离模式。仅本机可用，允许在 workspaces/ 下嵌套同模式工作区。');
+      add(label);
+    }
+    const owner = state;
+    async function succession(action: 'nominate' | 'accept' | 'cancel', target?: string) {
+      const current = await call('workspace_status');
+      if (owner !== state || current.id !== owner.id) throw Error('工作区已变化。');
+      const details = action === 'nominate'
+        ? '该设备可在本机离线时接管管理权限。请核对完整公钥 ' + target
+        : action === 'accept'
+          ? '接管后，原管理员将保留完整访问权限。未完成的邀请和申请将失效。'
+          : '已指定设备将无法接管。';
+      if (!await ask(({nominate:'授权设备接管？',accept:'本机接管管理权限？',cancel:'撤回接管授权？'})[action],details)) return;
+      if (owner !== state) throw Error('工作区已切换。');
+      await call('register_workspace', {id:owner.id, succession:action, target, accessRevision:current.accessRevision});
+      await activate(pin.server, await call('workspace_status'), 'Settings');
+    }
     id.disabled = !!state.id;
     if (state.id && !state.isAdmin) add(node('h3', '工作区权限'), node('p', roleLabels[state.role]));
     else
@@ -1243,11 +1302,20 @@ function settings() {
               ))
             )
               return;
-            await call(state.id ? 'unregister_workspace' : 'register_workspace', { id: id.value });
+            if (owner !== state) throw Error('工作区已切换。');
+            await call(state.id ? 'unregister_workspace' : 'register_workspace', state.id ? {id:state.id} : {id:id.value, isolated:isolated.checked});
             await activate(pin.server, await call('workspace_status'));
           }),
         ),
       );
+    if (state.isolated) add(node('p','私人隔离模式，协作与邀请已停用。'));
+    else if (state.id && state.isAdmin && !state.shared) {
+      const key = input('完整权限设备公钥');
+      add(node('h3','管理员移交与恢复'), row(key, btn('指定接管设备', () => succession('nominate', key.value.trim()))));
+      if (state.hasSuccessor) add(btn('撤回接管授权', () => succession('cancel')));
+    } else if (state.canSucceed && !state.shared) {
+      add(btn('接管管理权限', () => succession('accept')));
+    }
   }
   const labels = {
     server: '服务器名称',
@@ -1307,25 +1375,14 @@ function settings() {
     ),
   );
 }
-// The webviews can be sandboxed in unrelated origins. Arbitrate in the local
-// host instead of depending on localStorage or a shared browser process.
+// Windows renew independently. A separate host lease serializes invitation prompts.
 const panelOwner = (() => {
-  const main = document.querySelector('main');
   let id: string, mode = 'new', seed, timer, epoch = 0, started = false;
-  // Same-origin frames can wake each other immediately. The local lease is
-  // authoritative even for isolated webviews or suspended background tabs.
-  let channel: BroadcastChannel;
-  try {
-    channel = new BroadcastChannel('kuromimi-panel-' + clientName);
-    channel.onmessage = () => {
-      if (mode === 'active') void heartbeat('renew');
-    };
-  } catch {}
   async function raw(name, args) {
     const params = { ...args, panelSession: id, panelModule };
-    return agy ? AgyHost.callTool(name, params) : rpc('tools/call', { name, arguments: params });
+    return agy ? AgyHost.callTool(name, params) : rpc('tools/call', { name, arguments: params }, name === 'explore_confirm' ? 1810000 : 90000);
   }
-  function suspend(next: 'retired' | 'hidden' | 'closed') {
+  function suspend(next: 'hidden' | 'closed') {
     if (mode === 'closed' || mode === next) return;
     const release = mode === 'active' || mode === 'claiming';
     mode = next;
@@ -1336,16 +1393,7 @@ const panelOwner = (() => {
     views.status.mimi.reset(false);
     closeMenu();
     pageEpoch++;
-    if (release && next !== 'retired') raw('panel_session', { action: 'release' }).catch(() => {});
-    if (next === 'retired') {
-      // Only dismiss this plugin surface. Never close a host window or conversation.
-      main.inert = true;
-      // Preserve the host's measured frame size so it can restore a retained tab.
-      main.style.visibility = 'hidden';
-      try {
-        if (!agy) Promise.resolve(globalThis.openai?.requestClose?.()).catch(() => {});
-      } catch {}
-    }
+    if (release) raw('panel_session', { action: 'release' }).catch(() => {});
   }
   function stop() {
     suspend('closed');
@@ -1372,15 +1420,12 @@ const panelOwner = (() => {
     }
     if (rev !== epoch) return;
     if (!result.active) {
-      suspend('retired');
+      timer = setTimeout(() => heartbeat('claim'), 500);
       return;
     }
     const opening = mode !== 'active';
     mode = 'active';
-    main.style.visibility = '';
-    main.inert = false;
     timer = setTimeout(() => heartbeat('renew'), 4000);
-    if (action === 'claim') channel?.postMessage('claimed');
     if (opening) {
       if (!started || (!state.workspace && !switcher.open)) {
         started = true;
@@ -1409,17 +1454,12 @@ const panelOwner = (() => {
     if (frameHidden()) suspend('hidden');
     else if (mode === 'hidden') void heartbeat('claim');
   }
-  function onReturn() {
-    if (!frameHidden() && mode === 'retired') void heartbeat('claim');
-  }
   document.addEventListener('visibilitychange', onVisibility);
   window.addEventListener('resize', onVisibility);
   window.addEventListener('focus', () => {
-    // Focus can return before an isolated webview has received its next renewal.
     if (mode === 'active') void heartbeat('claim');
-    else onReturn();
+    else onVisibility();
   });
-  document.addEventListener('pointerdown', onReturn, true);
   window.addEventListener('pagehide', stop);
   window.addEventListener('pageshow', (e) => {
     if (e.persisted && mode === 'closed') {
@@ -1430,9 +1470,16 @@ const panelOwner = (() => {
   async function request(name, args) {
     if (mode !== 'active') throw Error('此面板已暂停。');
     const owner = id;
-    const result = await requestOnce(state, name, args, () => raw(name, args));
+    const workspace = state;
+    const result = await requestOnce(workspace, name, args, async () => {
+      const first = await raw(name, args);
+      // Only retry a request explicitly rejected before dispatch, never an uncertain write.
+      if (!first.structuredContent?.inactive || owner !== id || mode !== 'active') return first;
+      await heartbeat('claim');
+      if (owner !== id || mode !== 'active' || workspace !== state) throw Error('工作区已切换。');
+      return raw(name, args);
+    });
     if (owner !== id) throw Error('面板已切换。');
-    if (result.structuredContent?.inactive) suspend('retired');
     if (mode !== 'active') throw Error('此面板已暂停。');
     return result;
   }

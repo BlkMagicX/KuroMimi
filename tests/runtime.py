@@ -228,9 +228,16 @@ for raw in sys.stdin:
         draft=request("explore_draft",revision=state["revision"])["draft"]
         assert draft["content"]=="# 修订\n😀"
         assert (workspace/".explore/1/mainline.md").read_text()=="# 初代研究"
+        request("mainline_propose",revision=state["revision"],path="mainline.md",content="# 第二份草稿")
+        pending_drafts=request("explore_draft",revision=state["revision"])["drafts"]
+        assert [item["content"] for item in pending_drafts]==[draft["content"],"# 第二份草稿"]
         edit=prepare("revise",draft["content"])
         request("explore_confirm",**edit)
         assert request("mainline_read")["documents"]["mainline.md"]==draft["content"]
+        latest=request("explore_state")
+        pending_drafts=request("explore_draft",revision=latest["revision"])["drafts"]
+        assert len(pending_drafts)==1 and pending_drafts[0]["stale"]
+        request("explore_discard",revision=latest["revision"],ticket=pending_drafts[0]["ticket"])
         assert request("explore_state")["draft"] is None
         print("PASS native read dispatch, binding visibility, context limits, signed publication and revision")
         for name in ["experiments/study/one","experiments/study/two","outputs/study/one","outputs/study/tab/one","outputs/study/raw/one","experiments/other/one"]:
@@ -307,6 +314,11 @@ for raw in sys.stdin:
                     raise AssertionError(data)
                 assert host("start_experiment",command="echo first; exec sleep 25",**unit)["state"]=="started"
                 frame(True,"first")
+                # Never silently substitute the default terminal for a requested pane.
+                current=host("monitor_frame",component="terminal",**unit)
+                assert current["pane"] and current["frames"]
+                gone=host("monitor_frame",component="terminal",pane="%9999999",**unit)
+                assert not gone["pane"] and not gone["frames"]
                 assert host("experiment_status",**unit)["sessions"]["study"][0]["managed"]
                 for action in ("archive","delete"):
                     request("experiment_prepare",**unit,action=action,fail=True)
@@ -389,14 +401,14 @@ for raw in sys.stdin:
         evidence="outputs/study/quote.md"
         (workspace/evidence).write_text("quoted text only")
         assert host("chat_cite",**theory,path=evidence)["deferred"]
-        host("chat_cite",**theory,path="outputs/study/two/plot.png",fail=True)
+        assert host("chat_cite",**theory,path="outputs/study/two/plot.png")["deferred"]
         for _ in range(2):
             assert host("chat_open",**theory)["opened"]
         assert not db.execute("SELECT 1 FROM reference WHERE id=?",[theory["binding"]]).fetchone()
         assert not db.execute("SELECT 1 FROM received WHERE local=?",[local]).fetchone()
         def receipts():
             return next(c for c in host("chat_list")["chats"] if c["binding"]==theory["binding"])["agents"]["codex"]
-        assert receipts()["waiting"]==2 and receipts()["stale"]==0
+        assert receipts()["waiting"]==3 and receipts()["stale"]==0
         def submit(path):
             e=dict(session_id=tid,turn_id="next",hook_event_name="UserPromptSubmit",prompt="question",cwd=str(path))
             return json.loads(subprocess.check_output([binary,"--codex-hook"],input=json.dumps(e).encode(),env=env))
@@ -409,9 +421,9 @@ for raw in sys.stdin:
         assert not submit(root)
         update=submit((root/"cwd").read_text())["hookSpecificOutput"]["additionalContext"]
         assert update.count("Current causal context")==1 and "history-item" in update
-        assert update.count("quoted text only")==1
+        assert update.count("quoted text only")==1 and "Image snapshot saved at:" in update
         assert receipts()["waiting"]==0 and receipts()["stale"]==0
-        assert db.execute("SELECT source FROM reference WHERE id=? AND kind='manual'",[theory["binding"]]).fetchall()==[("f:"+evidence,)]
+        assert db.execute("SELECT source FROM reference WHERE id=? AND kind='manual' ORDER BY source",[theory["binding"]]).fetchall()==[("f:"+evidence,),("f:outputs/study/two/plot.png",)]
         assert db.execute("SELECT origin FROM context_event WHERE id=? AND source=?",[theory["binding"],"f:"+evidence]).fetchone()==("user",)
         assert not submit((root/"cwd").read_text())
         old,current=outdated_marker("codex",local)
@@ -494,7 +506,8 @@ for raw in sys.stdin:
                 if methods[-1]=="GetConversation": assert body["conversationId"]=="native"
                 self.send_response(200)
                 self.end_headers()
-                self.wfile.write(b'{"conversation":{"id":"native"}}')
+                ident="experiment-native" if "kuromimi-experiment" in body.get("tags",[]) else "native"
+                self.wfile.write(json.dumps({"conversation":{"id":ident}}).encode())
         (bundle/"mcp_config.json").write_text("{}")
         with HTTPServer(("127.0.0.1",0),Conversation) as api:
             Thread(target=api.serve_forever,daemon=True).start()
@@ -508,13 +521,14 @@ for raw in sys.stdin:
                 for exp in ("study","@mainline-1"):
                     args=dict(experiment=exp,note="theory-check")
                     t=chat("chat_prepare",**args,action="add",environment="只读")
-                    opened=chat("chat_confirm",**args,ticket=t["ticket"],confirm=t["title"],fail=exp=="study")
+                    opened=chat("chat_confirm",**args,ticket=t["ticket"],confirm=t["title"])
+                    if exp=="study":assert opened["conversationId"]=="experiment-native"
                 assert opened["conversationId"]=="native"
                 assert chat("chat_open",**args,binding=opened["binding"])["conversationId"]=="native"
                 access.write_text(json.dumps(acl))
                 chat("chat_open",**args,binding=opened["binding"],fail=True)
                 access.write_text(json.dumps(dict(acl,admin=public)))
-                assert methods==["CreateConversation","GetConversation"]
+                assert methods==["CreateConversation","CreateConversation","GetConversation"]
                 # A lazy Antigravity invocation reads the host schema, passes
                 # through PreToolUse, then dispatches the inner MCP call.
                 server="kuromimi_kuromimi"
@@ -529,14 +543,14 @@ for raw in sys.stdin:
                                 Arguments=json.dumps({**area,**params}))
                     guard("call_mcp_tool",fields)
                     return chat(json.loads(fields["ToolName"]),**json.loads(fields["Arguments"]))
-                for tool in ("theory_manage","theory_read","math_check"):
+                for tool in ("theory_manage","theory_read","math_check","workspace_status"):
                     schema=schema_dir/(tool+".json")
                     schema.write_text(json.dumps({"name":tool}))
                     guard("read_file",dict(Path=json.dumps(str(schema))))
                     guard("call_mcp_tool",dict(ServerName=server,ToolName=tool,Arguments={}))
                     guard("call_mcp_tool",dict(ServerName=json.dumps(server),ToolName=json.dumps(tool),Arguments="{}"))
                     guard("mcp__kuromimi__"+tool,{})
-                for target in ("workspace_status","run_command","call_mcp_tool","theory_manage_extra"):
+                for target in ("run_command","call_mcp_tool","theory_manage_extra"):
                     guard("call_mcp_tool",dict(ServerName=server,ToolName=target,Arguments={"ToolName":"theory_manage"}),"deny")
                 for fields in (dict(ToolName="theory_manage"),dict(ServerName=server),
                                dict(ServerName=server,ToolName=['theory_manage']),
@@ -557,7 +571,7 @@ for raw in sys.stdin:
                 staged=chat("theory_manage",operation="create_chat",note="AGY planning",task="Task only")
                 assert any(c["binding"]==staged["binding"] for c in chat("theory_manage",operation="list")["chats"])
                 chat("theory_manage",operation="run_command",fail=True)
-                assert methods==["CreateConversation","GetConversation"]
+                assert methods==["CreateConversation","CreateConversation","GetConversation"]
                 # Several revisions before the host's first invocation must not deliver obsolete evidence.
                 def flush():
                     event=dict(hookEventName="PreInvocation",conversationId="native")
@@ -599,7 +613,7 @@ for raw in sys.stdin:
                 print("PASS legacy sidebar policy on both hosts and AGY local Markdown edits")
                 print("PASS AGY initial and subsequent context revisions coalesced")
             api.shutdown()
-        print("PASS AGY theory open and reopen, rejected experiment environment and revoked workspace access")
+        print("PASS AGY theory open and reopen, deferred experiment environment and revoked workspace access")
         import layout,mainline
         layout.verify(request,workspace,fake,launcher)
         def bound(thread,name,arguments,fail):

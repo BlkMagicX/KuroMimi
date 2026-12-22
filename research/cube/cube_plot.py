@@ -28,7 +28,7 @@ SCALAR_MAPS = PALETTE["scalar_maps"]
 
 def density_cmap(family: str):
     """Interpolate sRGB from paper through the four family swatches."""
-    row = COLOR_RAMPS[family]
+    row = family_shades(family, 4)
     stops = [NEUTRAL["paper"] if level == "paper" else row[level - 1]
              for level in PALETTE["density_stops"]]
     return mcolors.LinearSegmentedColormap.from_list(f"cube_density_{family}", stops, N=256)
@@ -116,7 +116,7 @@ def bar_fill_color(color: str) -> str:
             return row[1]
         if base in row:
             return base
-    raise ValueError(f"Unregistered bar swatch: {color}")
+    return base
 
 
 def display_label(metric: str) -> str:
@@ -124,28 +124,40 @@ def display_label(metric: str) -> str:
 
 
 def family_shades(family: str, count: int = 1) -> tuple[str, ...]:
-    """Select ordered shades of one color family for one to four subgroups."""
-    if family not in COLOR_RAMPS:
-        raise ValueError(f"Unknown color family {family!r}; choose from {', '.join(COLOR_RAMPS)}")
+    """Interpolate larger groups while preserving existing small palettes."""
+    if count < 1:
+        raise ValueError("count must be positive")
     indices = {1: (2,), 2: (0, 2), 3: (0, 2, 3), 4: (0, 1, 2, 3)}
-    if count not in indices:
-        raise ValueError("A color family supports one to four subgroups")
+    if count not in indices or family not in COLOR_RAMPS:
+        colors = COLOR_RAMPS.get(family)
+        if colors is None:
+            base = np.asarray(mcolors.to_rgb(family))
+            if count == 1:
+                return (mcolors.to_hex(base),)
+            colors = [0.7 + 0.3 * base, base, base * 0.5]
+        cmap = mcolors.LinearSegmentedColormap.from_list("family", colors, N=max(count, 256))
+        return tuple(mcolors.to_hex(cmap(x)) for x in np.linspace(0, 1, count))
     return tuple(COLOR_RAMPS[family][i] for i in indices[count])
 
 
-def series_palette(kind: str, family: str | None = None, count: int = 1) -> tuple[str, ...]:
+def series_palette(kind: str, family: str | Sequence[str] | None = None, count: int = 1) -> tuple[str, ...]:
     """Select series colors for a process line, statistical line or bar."""
     level = {"process": 4, "statistics": 3, "bar": 2}[kind]
     if family is None:
         return tuple(ramp[level - 1] for ramp in COLOR_RAMPS.values())
-    if count == 1:
+    if not isinstance(family, str):
+        colors = tuple(mcolors.to_hex(c, keep_alpha=True) for c in family)
+        if not colors:
+            raise ValueError("An explicit color sequence cannot be empty")
+        return tuple(colors[i % len(colors)] for i in range(count))
+    if count == 1 and family in COLOR_RAMPS:
         return (COLOR_RAMPS[family][level - 1],)
     return family_shades(family, count)
 
 
 def scatter_color(points, family: str, *, role: str = "data") -> str:
     """Choose one shade for a categorical point cloud after setting final limits."""
-    ramp = COLOR_RAMPS[family]
+    ramp = family_shades(family, 4)
     if points.get_array() is not None:
         raise ValueError("Use the scalar colormap for scatter points encoding a measured value")
     if role == "background":
@@ -222,10 +234,10 @@ def plot_dual_axis_lines(
     left_ylim: tuple[float, float] | None = None,
     right_ylim: tuple[float, float] | None = None,
     xlim: tuple[float, float] | None = None,
-    legend_loc: str = "best",
+    legend_loc: str | tuple[float, float] | None = "best",
     dense_ticks: bool | None = None,
     line_kind: str = "statistics",
-    color_family: str | None = None,
+    color_family: str | Sequence[str] | None = None,
 ) -> tuple[mpl.figure.Figure, mpl.axes.Axes, mpl.axes.Axes]:
     """Create the canonical compact dual-axis line figure."""
     apply_style()
@@ -303,9 +315,9 @@ def plot_grouped_dual_axis_bars(
     left_ylim: tuple[float, float] | None = None,
     right_ylim: tuple[float, float] | None = None,
     group_width: float | None = None,
-    legend_loc: str = "best",
+    legend_loc: str | tuple[float, float] | None = "best",
     legend_ncol: int | None = None,
-    color_family: str | None = None,
+    color_family: str | Sequence[str] | None = None,
 ) -> tuple[mpl.figure.Figure, mpl.axes.Axes, mpl.axes.Axes]:
     """Create canonical grouped bars with adaptive geometry across two y axes."""
     apply_style()
@@ -415,7 +427,7 @@ _FRAME = dict(facecolor=NEUTRAL["paper"], edgecolor=NEUTRAL["guide"], framealpha
               borderpad=.3, labelspacing=.22, handlelength=1.6, columnspacing=.8)
 
 
-def panel_legend(axis, *twins, loc="best", ncols=1):
+def panel_legend(axis, *twins, loc="best", ncols=1, **options):
     """One in-panel key for a panel and its twins. Call after plotting all data."""
     axes = (axis, *twins)
     handles, labels = _entries(axes)
@@ -424,9 +436,10 @@ def panel_legend(axis, *twins, loc="best", ncols=1):
     host = axes[-1]
     positions = ("upper left", "upper right", "lower left", "lower right",
                  "center left", "center right", "upper center", "lower center", "center")
-    if loc != "best" and loc not in positions:
-        raise ValueError("Choose an in-panel legend location or 'best'")
-    if loc == "best":
+    if loc is None:
+        return None
+    style = {**_FRAME, **options}
+    if loc == "best" and "bbox_to_anchor" not in options:
         from matplotlib.backends.backend_agg import RendererAgg
         fig = axis.figure
         renderer = RendererAgg(int(fig.bbox.width), int(fig.bbox.height), fig.dpi)
@@ -434,7 +447,7 @@ def panel_legend(axis, *twins, loc="best", ncols=1):
         pixels = np.asarray(renderer.buffer_rgba())[:, :, :3].min(axis=2)
         scores = []
         for position in positions:
-            trial = host.legend(handles, labels, loc=position, ncols=ncols, **_FRAME)
+            trial = host.legend(handles, labels, loc=position, ncols=ncols, **style)
             box = trial.get_window_extent(renderer)
             x0, y0 = np.floor(box.min).astype(int)
             x1, y1 = np.ceil(box.max).astype(int)
@@ -445,21 +458,24 @@ def panel_legend(axis, *twins, loc="best", ncols=1):
             scores.append((not fits, np.sum(255.0 - region)))
             trial.remove()
         loc = positions[min(range(len(scores)), key=scores.__getitem__)]
-    return host.legend(handles, labels, loc=loc, ncols=ncols, **_FRAME)
+    return host.legend(handles, labels, loc=loc, ncols=ncols, **style)
 
 
-def shared_legend(fig, axes, *, ncols=None):
+def shared_legend(fig, axes, *, ncols=None, loc="outside upper center", **options):
     """One key above the composition, including entries from any supplied twins."""
     handles, labels = _entries(axes)
     for old in list(fig.legends):
         old.remove()
     if not handles:
         return None
-    fig.set_layout_engine("constrained")
+    if loc is None:
+        return None
+    if isinstance(loc, str) and loc.startswith("outside"):
+        fig.set_layout_engine("constrained")
     columns = min(ncols or len(labels), len(labels))
     while columns >= 1:
-        key = fig.legend(handles, labels, loc="outside upper center",
-                         ncols=columns, **_FRAME)
+        key = fig.legend(handles, labels, loc=loc,
+                         ncols=columns, **{**_FRAME, **options})
         fig.canvas.draw()
         if columns == 1 or key.get_window_extent().width <= fig.bbox.width * .97:
             return key
@@ -504,49 +520,60 @@ def save_figure(
     dpi: int = 600,
     pad_inches: float = 0.045,
     palette_maps: Sequence[str] = (),
+    strict_palette: bool = False,
+    style_markers: bool = True,
 ) -> list[Path]:
-    """Save a figure in deterministic publication formats and close it."""
-    _style_line_markers(fig)
-    from check_palette import check_pdf
-
-    maps = set(palette_maps)
-    fixed_inks = palette_inks(palette_maps)
-
-    def check_fixed(color):
-        rgba = mcolors.to_rgba(color)
-        if rgba[3] and mcolors.to_hex(rgba).upper() not in fixed_inks:
-            raise ValueError(f"Unregistered paint color: {mcolors.to_hex(rgba)}")
-
-    for ax in fig.axes:
-        for artist in [*ax.images, *ax.collections]:
-            if artist.get_array() is not None:
-                maps.add(artist.get_cmap().name)
-        for patch in ax.patches:
-            check_fixed(patch.get_facecolor())
-            check_fixed(patch.get_edgecolor())
-        for collection in ax.collections:
-            if collection.get_array() is None:
-                for color in np.vstack((collection.get_facecolors(), collection.get_edgecolors())):
-                    check_fixed(color)
-        for line in ax.lines:
-            check_fixed(line.get_color())
-            if len(MarkerStyle(line.get_marker()).get_path().vertices):
-                check_fixed(line.get_markerfacecolor())
-                check_fixed(line.get_markeredgecolor())
+    """Export the requested formats. Registered paint validation is opt-in."""
+    if not np.isfinite(dpi) or dpi <= 0:
+        raise ValueError("dpi must be a positive finite number")
+    if style_markers:
+        _style_line_markers(fig)
     save_options = dict(dpi=dpi, bbox_inches="tight", pad_inches=pad_inches)
-    with BytesIO() as proof:
-        fig.savefig(proof, format="pdf", **save_options)
-        proof.seek(0)
-        check_pdf(proof, maps)
-        stem = Path(output_stem)
-        stem.parent.mkdir(parents=True, exist_ok=True)
-        saved = []
-        for suffix in formats:
-            path = stem.with_suffix(f".{suffix.lstrip('.')}")
-            if path.suffix.lower() == ".pdf":
-                path.write_bytes(proof.getvalue())
-            else:
-                fig.savefig(path, **save_options)
-            saved.append(path)
+    suffixes = tuple(fmt.lstrip(".").lower() for fmt in formats)
+    if not suffixes or any(fmt not in fig.canvas.get_supported_filetypes() for fmt in suffixes):
+        raise ValueError("Select at least one supported figure format")
+    proof = None
+    if strict_palette:
+        from check_palette import check_pdf
+
+        maps = set(palette_maps)
+        fixed_inks = palette_inks(palette_maps)
+
+        def check_fixed(color):
+            rgba = mcolors.to_rgba(color)
+            if rgba[3] and mcolors.to_hex(rgba).upper() not in fixed_inks:
+                raise ValueError(f"Unregistered paint color: {mcolors.to_hex(rgba)}")
+
+        for ax in fig.axes:
+            for artist in [*ax.images, *ax.collections]:
+                if artist.get_array() is not None:
+                    maps.add(artist.get_cmap().name)
+            for patch in ax.patches:
+                check_fixed(patch.get_facecolor())
+                check_fixed(patch.get_edgecolor())
+            for collection in ax.collections:
+                if collection.get_array() is None:
+                    for color in np.vstack((collection.get_facecolors(), collection.get_edgecolors())):
+                        check_fixed(color)
+            for line in ax.lines:
+                check_fixed(line.get_color())
+                if len(MarkerStyle(line.get_marker()).get_path().vertices):
+                    check_fixed(line.get_markerfacecolor())
+                    check_fixed(line.get_markeredgecolor())
+        with BytesIO() as stream:
+            fig.savefig(stream, format="pdf", **save_options)
+            stream.seek(0)
+            check_pdf(stream, maps)
+            proof = stream.getvalue()
+    stem = Path(output_stem)
+    stem.parent.mkdir(parents=True, exist_ok=True)
+    saved = []
+    for suffix in suffixes:
+        path = stem.with_suffix(f".{suffix}")
+        if suffix == "pdf" and proof is not None:
+            path.write_bytes(proof)
+        else:
+            fig.savefig(path, **save_options)
+        saved.append(path)
     plt.close(fig)
     return saved

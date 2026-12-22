@@ -34,33 +34,97 @@ pub(crate) fn file_hash(path: &str) -> R<String> {
     Ok(format!("{:x}", hasher.finalize()))
 }
 
-fn relative<'a>(n: &str, path: &'a str) -> R<&'a str> {
-    path.strip_prefix(&format!("outputs/{n}/"))
-        .ok_or("证据归属不符。".into())
+pub(super) fn raw(path: &str) -> bool {
+    path.split('/')
+        .skip(2)
+        .any(|s| s.eq_ignore_ascii_case("raw"))
 }
 
-pub(super) fn bind(n: &str, leaf: &mut V) -> R<()> {
+// Raw data stays outside the preview and generation pipelines. The index
+// tracks filesystem identity and modification, never reads raw contents.
+fn evidence_revision(path: &str) -> R<String> {
+    if raw(path) {
+        let p = safe(path)?;
+        check(p.is_file(), "原始数据已缺失。")?;
+        let m = p.metadata()?;
+        Ok(digest(
+            format!("{}:{}:{}:{}", stamp(&p), m.dev(), m.ctime(), m.ctime_nsec()).as_bytes(),
+        ))
+    } else {
+        file_hash(path)
+    }
+}
+
+fn relative(n: &str, path: &str) -> R<String> {
+    let (owner, file) = path
+        .strip_prefix("outputs/")
+        .and_then(|v| v.split_once('/'))
+        .ok_or("证据归属不符。")?;
+    check(
+        valid(owner) && file.split('/').all(valid),
+        "无效的证据路径。",
+    )?;
+    // A leading slash is reserved for an explicitly qualified cross-reference.
+    // Never pass this key to the filesystem.
+    Ok(if owner == n {
+        file.to_owned()
+    } else {
+        format!("/{path}")
+    })
+}
+fn resolve(n: &str, key: &str) -> String {
+    if key.starts_with("/outputs/") {
+        key[1..].to_owned()
+    } else {
+        format!("outputs/{n}/{key}")
+    }
+}
+
+pub(super) fn bind(w: &Workspace, n: &str, leaf: &mut V) -> R<()> {
     let mut files = json!({});
     for path in list(&leaf["evidence"]).filter_map(V::as_str) {
         let rel = relative(n, path)?;
         let id = digest(format!("{}/{}", get(leaf, "experimentId"), rel).as_bytes());
-        files[rel] = json!({"id":id,"revision":file_hash(path)?,"stamp":stamp(Path::new(path))});
+        let owner = path.split('/').nth(1).ok_or("无效的证据路径。")?;
+        files[rel] = json!({"ownerId":identity(&w.id,owner),"id":id,"revision":evidence_revision(path)?,"stamp":stamp(Path::new(path))});
     }
     leaf["evidenceIndex"] = files;
     Ok(())
 }
 
-pub(super) fn states(n: &str, leaf: &V, verify: bool) -> V {
+fn available(w: &Workspace, n: &str, path: &str, record: &V) -> bool {
+    let Some(owner) = path.split('/').nth(1) else {
+        return false;
+    };
+    if owner == n {
+        return true;
+    }
+    let version = w.past.get(&fold(n)).copied().unwrap_or(w.head);
+    w.past.get(&fold(owner)).copied().unwrap_or(w.head) == version
+        && w.edition_members(version).contains(&owner)
+        && !list(&w.data["versions"][version.wrapping_sub(1)]["archived"]).any(|v| v == owner)
+        && w.data["leaves"][owner]["included"] == true
+        && w.data["leaves"][owner]["verdict"] != "pruned"
+        && safe(format!("experiments/{owner}")).is_ok_and(|p| p.is_dir())
+        && record["ownerId"] == identity(&w.id, owner)
+        && conclusion(owner)
+            .and_then(|p| text(&p))
+            .is_ok_and(|v| !v.trim().is_empty())
+}
+
+pub(super) fn states(w: &Workspace, n: &str, leaf: &V, verify: bool) -> V {
     let mut out = json!({});
     for path in list(&leaf["evidence"]).filter_map(V::as_str) {
         let Ok(rel) = relative(n, path) else { continue };
         let record = &leaf["evidenceIndex"][rel];
-        let status = if !safe(path).is_ok_and(|p| p.is_file()) {
+        let status = if !available(w, n, path, record) {
+            "unavailable"
+        } else if !safe(path).is_ok_and(|p| p.is_file()) {
             "missing"
         } else if record.is_null() {
             "unverified"
-        } else if verify || record["stamp"] != stamp(Path::new(path)) {
-            match file_hash(path) {
+        } else if raw(path) || verify || record["stamp"] != stamp(Path::new(path)) {
+            match evidence_revision(path) {
                 Ok(hash) if record["revision"] == hash => "verified",
                 Ok(_) => "changed",
                 Err(_) => "unverified",
@@ -73,48 +137,45 @@ pub(super) fn states(n: &str, leaf: &V, verify: bool) -> V {
     out
 }
 
-pub(super) fn save_card(n: &str, leaf: &mut V, a: &V, revision: &V) -> R<()> {
+pub(super) fn save_card(w: &Workspace, n: &str, leaf: &mut V, a: &V, revision: &V) -> R<()> {
     let Some(raw) = a["knowledge"].as_str() else {
         return Ok(());
     };
     let source = text(&conclusion(n)?)?;
     check(
-        leaf["included"] == true
-            && !source.trim().is_empty()
+        !source.trim().is_empty()
             && a["revision"] == *revision
             && a["sourceRevision"] == digest(source.as_bytes()),
         "结论或版本已变化，请重新打开知识卡。",
     )?;
     let input: Vec<V> = serde_json::from_str(raw)?;
-    check(input.len() <= 24, "请拆分过长的知识卡。")?;
+    check(raw.len() <= TEXT_BYTES, "知识卡超过单次传输预算。")?;
     let mut claims = vec![];
-    let mut size = 0;
     let mut verified = HashMap::new();
     for row in input {
-        let statement = clean(&row["statement"], 1200)?;
+        let statement = clean(&row["statement"], TEXT_BYTES)?;
         check(!statement.is_empty(), "请填写核心结论。")?;
-        let conditions = clean(&row["conditions"], 1200)?;
-        let limitations = clean(&row["limitations"], 1200)?;
-        size +=
-            statement.chars().count() + conditions.chars().count() + limitations.chars().count();
-        check(size <= 1200, "知识卡正文最多 1200 字符，请保留必要条件。")?;
+        let conditions = clean(&row["conditions"], TEXT_BYTES)?;
+        let limitations = clean(&row["limitations"], TEXT_BYTES)?;
         let mut refs = vec![];
         for r in list(&row["evidenceRefs"]) {
-            let file = clean(&r["file"], 1024)?;
-            let path = format!("outputs/{n}/{file}");
+            let file = clean(&r["file"], TEXT_BYTES)?;
+            let path = resolve(n, &file);
             check(
-                refs.len() < 16 && list(&leaf["evidence"]).any(|p| p == &path),
+                list(&leaf["evidence"]).any(|p| p == &path)
+                    && available(w, n, &path, &leaf["evidenceIndex"][&file])
+                    && leaf["evidenceIndex"][&file]["revision"] == r["revision"],
                 "只可引用已绑定的证据。",
             )?;
             if !verified.contains_key(&path) {
-                verified.insert(path.clone(), file_hash(&path)?);
+                verified.insert(path.clone(), evidence_revision(&path)?);
             }
             let revision = &verified[&path];
             check(
                 r["revision"] == revision.as_str(),
                 "证据版本已变化，请重新绑定并复核。",
             )?;
-            refs.push(json!({"file":file,"locator":clean(&r["locator"],240)?,"revision":revision}));
+            refs.push(json!({"file":file,"locator":clean(&r["locator"], TEXT_BYTES)?,"revision":revision}));
         }
         let mut item = json!({"statement":statement,"conditions":conditions,"limitations":limitations,"evidenceRefs":refs});
         item["claimId"] = json!(digest(item.to_string().as_bytes()));
@@ -126,9 +187,9 @@ pub(super) fn save_card(n: &str, leaf: &mut V, a: &V, revision: &V) -> R<()> {
     Ok(())
 }
 
-pub(super) fn project(n: &str, leaf: &mut V, content: &str, verify: bool) {
+pub(super) fn project(w: &Workspace, n: &str, leaf: &mut V, content: &str, verify: bool) {
     let source = digest(content.as_bytes());
-    let files = states(n, leaf, verify);
+    let files = states(w, n, leaf, verify);
     leaf["sourceRevision"] = json!(source);
     if let Some(card) = leaf.get("knowledge") {
         let valid = card["sourceRevision"] == source
@@ -136,7 +197,7 @@ pub(super) fn project(n: &str, leaf: &mut V, content: &str, verify: bool) {
             && card["verdict"] == leaf["verdict"]
             && list(&card["claims"]).all(|claim| {
                 list(&claim["evidenceRefs"]).all(|r| {
-                    let path = format!("outputs/{n}/{}", get(r, "file"));
+                    let path = resolve(n, get(r, "file"));
                     matches!(get(&files[&path], "status"), "verified" | "unchanged")
                         && files[&path]["revision"] == r["revision"]
                 })
@@ -150,6 +211,51 @@ pub(super) fn project(n: &str, leaf: &mut V, content: &str, verify: bool) {
 }
 
 impl Workspace {
+    fn history_preference(&self, n: &str, k: usize) -> PathBuf {
+        let key = digest(json!([self.id, self.actor, k, n]).to_string().as_bytes());
+        self.acl_dir.join(format!("history-{key}.grant"))
+    }
+
+    fn history_scope(&self, n: &str) -> R<V> {
+        let p = conclusion(n)?;
+        Ok(json!({"head":self.head,"source":stamp(&p),"id":identity(&self.id,n)}))
+    }
+
+    pub(super) fn history_visible(&self, n: &str, k: usize) -> bool {
+        if k >= self.head {
+            return false;
+        }
+        let Ok(grant) = read(self.history_preference(n, k)) else {
+            return false;
+        };
+        self.history_scope(n).is_ok_and(|scope| scope == grant)
+    }
+
+    pub(super) fn set_history_visibility(&self, n: &str, grant: bool, a: &V) -> R<V> {
+        let k = *self.past.get(&fold(n)).ok_or("请选择历史实验。")?;
+        let row = &self.data["versions"][k - 1];
+        check(
+            matches!(self.role, "experiment" | "full")
+                && self.edition_members(k).contains(&n)
+                && a["revision"] == self.data["revision"]
+                && !list(&row["archived"]).any(|x| x == n)
+                && self.data["leaves"][n]["included"] != true,
+            "历史实验归属或状态已变化。",
+        )?;
+        let file = self.history_preference(n, k);
+        if grant {
+            let scope = self.history_scope(n)?;
+            check(
+                a["sourceRevision"] == digest(text(&conclusion(n)?)?.as_bytes()),
+                "结论已变化，请重新核对。",
+            )?;
+            write(&file, &serde_json::to_vec(&scope)?)?;
+        } else if file.try_exists()? {
+            fs::remove_file(file)?;
+        }
+        Ok(json!({"experiment":n,"revision":self.data["revision"],"historyVisible":grant}))
+    }
+
     pub(super) fn knowledge(&self, a: &V, k: usize, cap: usize) -> R<V> {
         let view = field(a, "view")?;
         check(self.role != "pending", "尚未获准访问。")?;
@@ -161,7 +267,9 @@ impl Workspace {
             )?;
             check(
                 (name != "baseline.md" || self.data["versions"][k - 1]["baseline"] == true)
-                    && (name != "evolution.md" || k > 1),
+                    && (name != "evolution.md"
+                        || k > 1
+                        || self.data["versions"][k - 1]["evolution"] == true),
                 "该版未发布此文档。",
             )?;
             let path = safe(format!(".explore/{k}/{name}"))?;
@@ -219,10 +327,23 @@ impl Workspace {
                     continue;
                 }
                 let meta = &self.data["leaves"][n];
-                if meta["verdict"] == "pruned"
-                    || !(meta["included"] == true
-                        || j == cap && (view == "card" || a["scope"] == "peers"))
-                {
+                let explicit = match get(a, "scope") {
+                    "pruned" => j == cap && meta["verdict"] == "pruned",
+                    "authorized" => {
+                        cap == self.head
+                            && j < cap
+                            && meta["included"] != true
+                            && self.history_visible(n, j)
+                    }
+                    _ => false,
+                };
+                let peer = j == cap
+                    && meta["verdict"] != "pruned"
+                    && (view == "card" || a["scope"] == "peers");
+                if matches!(get(a, "scope"), "pruned" | "authorized") && !explicit {
+                    continue;
+                }
+                if !explicit && !peer && (meta["verdict"] == "pruned" || meta["included"] != true) {
                     continue;
                 }
                 if !safe(format!("experiments/{n}"))?.is_dir() {
@@ -233,13 +354,13 @@ impl Workspace {
                 let included = leaf["included"] == true
                     && (leaf["conclusionStamp"] == stamp(&path) && path.is_file()
                         || !text(&path).unwrap_or_default().trim().is_empty());
-                if !included && !(j == cap && (view == "card" || a["scope"] == "peers")) {
+                if !included && !peer && !explicit {
                     continue;
                 }
                 if view == "card" {
                     check(!wanted.is_empty(), "请指定实验。")?;
                     let content = text(&path)?;
-                    project(n, &mut leaf, &content, true);
+                    project(self, n, &mut leaf, &content, true);
                     let mut card = json!({"view":"card","experiment":n,"version":j,"experimentId":leaf["experimentId"],"included":included,"purpose":leaf["hypothesis"],"verdict":leaf["verdict"],"conclusion":content,"knowledge":leaf["knowledge"],"needsReview":leaf["needsReview"],"evidence":leaf["evidenceState"],"sourceRevision":leaf["sourceRevision"]});
                     card["revision"] = json!(digest(card.to_string().as_bytes()));
                     return Ok(card);
@@ -269,7 +390,7 @@ impl Workspace {
                     1
                 } else if files.iter().any(|p| fold(p).contains(&query)) {
                     2
-                } else if included
+                } else if (included || explicit)
                     && ["hypothesis", "summary"]
                         .iter()
                         .any(|f| fold(get(&leaf, f)).contains(&query))

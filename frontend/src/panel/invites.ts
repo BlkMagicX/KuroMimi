@@ -64,9 +64,14 @@ const teamInvites = (() => {
   async function create() {
     const { form, cancel, ok, open } = dialog('邀请成员', '生成邀请');
     roles(form);
+    const hours=input('有效小时数','24'), limit=input('设备申请上限','1');
+    for(const [field, label, max] of [[hours,'有效小时数',8760],[limit,'设备申请上限',128]] as const){
+      field.type='number';field.required=true;field.min='1';field.max=String(max);
+      form.append(row(node('span',label),field));
+    }
     form.append(row(cancel, ok));
     if (!(await open())) return;
-    const v = await send('create', { role: form.elements['role'].value }, true);
+    const v = await send('create', { role: form.elements['role'].value, hours:Number(hours.value),limit:Number(limit.value) }, true);
     const box = dialog('分享邀请', '完成'),
       line = input('邀请链接', v.link),
       hint = node('p', when(v.expires) + ' 到期');
@@ -133,7 +138,7 @@ const teamInvites = (() => {
       for (const v of data.requests)
         pick('设备 · ' + v.device.slice(-10), '待审批 · ' + roleLabels[v.role], () => review(v));
       for (const v of data.invites)
-        pick(roleLabels[v.role], when(v.expires) + ' · 撤回', async () => {
+        pick(roleLabels[v.role], when(v.expires) + ' · 剩余 ' + v.remaining + ' 次 · 撤回', async () => {
           if (await ask('撤回邀请？', '未使用的邀请和待审批申请将失效。已授权成员不受影响。')) {
             await send('withdraw', { invite: v.invite }, true);
             info('已撤回邀请。');

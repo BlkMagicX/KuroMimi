@@ -33,12 +33,12 @@ function drawLayout(target, current, diagnostics, check) {
   const rows = plan?.issues.filter((r) => r.state !== 'ignored') || [];
   const count = diagnostics.length + rows.length;
   const scope = { ...pin, id: current.id, ticket: plan?.ticket };
-  const ready = rows.filter((r) => r.state === 'ready');
+  const ready = rows.filter((r) => r.selectable);
   const pending = rows.some((r) => r.state === 'pending');
-  const retryable = plan?.issues.some((r) => ['review', 'failed', 'ignored'].includes(r.state));
+  const retryable = plan?.issues.some((r) => r.selectable || ['review', 'failed', 'ignored'].includes(r.state));
   const history = Object.entries(plan?.history || {});
   target.replaceChildren();
-  target.hidden = !count && !target.open;
+  target.hidden = !count && !history.length && !target.open;
   if (target.hidden) return;
   target.classList.toggle(
     'urgent',
@@ -49,7 +49,7 @@ function drawLayout(target, current, diagnostics, check) {
     target.append(node('strong', label), node('pre', detail), node('p', advice));
   }
   const skipped = (target.occamSkipped ??= new Set());
-  const selected = new Set(ready.filter((r) => !skipped.has(r.path)).map((r) => r.id));
+  const selected = new Set(ready.filter((r) => r.state === 'ready' && !skipped.has(r.path)).map((r) => r.id));
   async function commit(action, extra) {
     if (!active()) return;
     try {
@@ -69,7 +69,7 @@ function drawLayout(target, current, diagnostics, check) {
     apply.textContent = '确认整理 · ' + selected.size;
   };
   if (ready.length) {
-    target.append(node('strong', plan.client + ' 建议移动'));
+    target.append(node('strong', '可移动文件（仅自动勾选已获建议的项目）'));
     for (const r of ready) {
       const label = node('label', null, 'occam-choice'),
         box = node('input');
@@ -103,7 +103,7 @@ function drawLayout(target, current, diagnostics, check) {
   }
   if (pending) target.append(node('p', plan.client + ' 正在只读分析…'));
   for (const r of rows) {
-    if (['ready', 'pending'].includes(r.state)) continue;
+    if (r.selectable || ['ready', 'pending'].includes(r.state)) continue;
     const [label, , advice] = layoutAdvice(r.path + '  [' + r.reason + ']')[0] || [
       '建议核对',
       '',
@@ -132,6 +132,14 @@ function drawLayout(target, current, diagnostics, check) {
     target.append(undo);
   }
   target.append(btn('重新检查', () => recheckLayout()));
+  if(plan && !state.shared)target.append(btn(plan.autoAnalyze?'关闭自动分析':'启用自动分析',async()=>{
+    if(!active())return;
+    if(!plan.autoAnalyze && !await ask('开启本工作区的自动分析？','新增候选文件时会向独立 Agent 提交文件类别与关键词，可能消耗模型额度。'))return;
+    const result=await call('layout_prepare',{...pin,id:current.id,action:plan.autoAnalyze?'disable_auto':'enable_auto'},false);
+    if(!active())return;
+    plans.set(current,result);
+    drawLayout(target,current,diagnostics,check);
+  }));
   if (retryable) target.append(btn('重新分析', () => recheckLayout(true, true)));
   if (pending) {
     clearTimeout(target.occamTimer);

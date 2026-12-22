@@ -11,7 +11,7 @@ use std::{
 
 struct Channel {
     child: Child,
-    requests: Sender<String>,
+    requests: Sender<(String, Vec<std::fs::File>)>,
     results: Receiver<String>,
 }
 impl Drop for Channel {
@@ -44,7 +44,7 @@ impl Channel {
             .spawn()?;
         let mut stdin = child.stdin.take().unwrap();
         let mut stdout = BufReader::new(child.stdout.take().unwrap());
-        let (requests, rx) = mpsc::channel::<String>();
+        let (requests, rx) = mpsc::channel::<(String, Vec<std::fs::File>)>();
         let (tx, results) = mpsc::channel();
         // Both a blocked pipe write and a blocked read must be interruptible.
         thread::spawn(move || {
@@ -67,9 +67,12 @@ impl Channel {
                 "ready" => (),
                 _ => return,
             }
-            for request in rx {
+            for (request, mut sources) in rx {
                 let mut line = String::new();
                 if writeln!(stdin, "{request}").is_err()
+                    || sources
+                        .iter_mut()
+                        .any(|source| io::copy(source, &mut stdin).is_err())
                     || stdout.read_line(&mut line).unwrap_or(0) == 0
                     || tx.send(line).is_err()
                 {
@@ -91,14 +94,17 @@ pub struct Session {
 }
 impl Session {
     // A mutation owns a fresh process. It cannot enter the reconnect loop.
-    pub fn once(spec: &Value, request: &Value) -> io::Result<Value> {
+    pub fn once(spec: &Value, request: &Value, sources: Vec<std::fs::File>) -> io::Result<Value> {
+        let streaming = !sources.is_empty();
         let ch = Channel::open(spec)?;
         ch.requests
-            .send(request.to_string())
+            .send((request.to_string(), sources))
             .map_err(io::Error::other)?;
         let line = ch
             .results
-            .recv_timeout(Duration::from_secs(if request[0] == "run_command" {
+            .recv_timeout(Duration::from_secs(if streaming {
+                1800
+            } else if request[0] == "run_command" {
                 310
             } else {
                 65
@@ -152,7 +158,7 @@ impl Session {
             let Some(ch) = self.channel.as_ref() else {
                 break;
             };
-            if ch.requests.send(request.to_string()).is_ok() {
+            if ch.requests.send((request.to_string(), vec![])).is_ok() {
                 match ch.results.recv_timeout(Duration::from_secs(65)) {
                     Ok(line) => {
                         if let Ok(result) = serde_json::from_str(&line) {

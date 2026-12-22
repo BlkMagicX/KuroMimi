@@ -2,10 +2,12 @@ use super::*;
 #[path = "../../src/context_entry.rs"]
 mod context_entry;
 pub(crate) mod knowledge;
-mod publish;
+pub(crate) mod publish;
 pub fn label(s: &str) -> bool {
     matches!(s, "support" | "refute" | "anomaly")
 }
+// A per-request storage budget is independent of the short L0 context.
+const TEXT_BYTES: usize = 24 << 20;
 fn clean(v: &V, limit: usize) -> R<String> {
     let s = v.as_str().ok_or("无效文本。")?.trim();
     check(
@@ -49,7 +51,7 @@ pub fn text(p: &Path) -> R<String> {
     if !p.try_exists()? {
         return Ok(String::new());
     }
-    check(p.metadata()?.len() <= 24004, "实验结论过长。")?;
+    check(p.metadata()?.len() <= TEXT_BYTES as u64, "实验结论过长。")?;
     Ok(fs::read_to_string(p)?
         .trim_start_matches('\u{feff}')
         .to_owned())
@@ -79,7 +81,7 @@ impl Workspace {
             &serde_json::to_vec_pretty(&record)?,
         )
     }
-    fn conclusion(&self, n: &str, a: &V, save: bool) -> R<V> {
+    fn conclusion(&mut self, n: &str, a: &V, save: bool) -> R<V> {
         let v = version(a, 0)?;
         check(
             (v == 0 && self.active.iter().any(|s| s == n)
@@ -94,6 +96,7 @@ impl Workspace {
         )?;
         let p = conclusion(n)?;
         let code = safe(format!("experiments/{n}"))?;
+        let head = self.head;
         let revision = || -> R<String> {
             let m = code.metadata()?;
             let token = if p.try_exists()? {
@@ -109,24 +112,42 @@ impl Workspace {
             } else {
                 "new".into()
             };
-            Ok(format!("{}:{}:{}:{token}", self.head, m.dev(), m.ino()))
+            Ok(format!("{}:{}:{}:{token}", head, m.dev(), m.ino()))
         };
         if save {
-            let s = field(a, "content")?
+            let s = a["content"]
+                .as_str()
+                .ok_or("请提供结论。")?
                 .replace("\r\n", "\n")
                 .replace('\r', "\n");
             check(
-                !s.trim().is_empty() && !s.contains('\0') && s.chars().count() <= 1500,
-                "结论不能为空，且不能超过 1500 个字符。",
+                !s.contains('\0') && s.len() <= TEXT_BYTES,
+                "请使用不含空字符的 UTF-8 文本，单次不超过 24 MiB。",
             )?;
             check(a["revision"] == revision()?, "结论已变化。")?;
             fs::create_dir_all(p.parent().unwrap())?;
             check(a["revision"] == revision()?, "结论已变化。")?;
-            write(&p, s.as_bytes())?;
+            let clear = s.trim().is_empty();
+            check(
+                clear == (a["clear"] == true),
+                "请明确确认清空结论并取消纳入。",
+            )?;
+            if clear {
+                // Withdraw before truncating so an interrupted clear cannot
+                // cause a later replacement to silently re-enter the context.
+                let mut leaf = self.leaf(n)?;
+                leaf["included"] = json!(false);
+                leaf.as_object_mut().unwrap().remove("conclusionStamp");
+                self.store_leaf(n, leaf)?;
+                self.persist()?;
+            }
+            check(a["revision"] == revision()?, "结论已变化。")?;
+            write(&p, if clear { b"" } else { s.as_bytes() })?;
             let _ = self.activity("edit", &format!("e:{n}"), "");
         }
+        let body = text(&p)?;
         Ok(
-            json!({"text":text(&p)?,"revision":revision()?,"sourceStamp":stamp(&p),"path":p,"modified":modified(&p)}),
+            json!({"text":body,"sourceRevision":knowledge::digest(body.as_bytes()),"treeRevision":self.data["revision"],"revision":revision()?,"sourceStamp":stamp(&p),"path":p,"modified":modified(&p)}),
         )
     }
     fn leaf(&self, n: &str) -> R<V> {
@@ -137,15 +158,48 @@ impl Workspace {
         if !item["experimentId"].is_string() {
             item["experimentId"] = json!(knowledge::identity(&self.id, n));
         }
+        if item["included"] != true {
+            let p = self.private_card(&item);
+            if p.try_exists()? {
+                item["knowledge"] = read(p)?;
+            }
+        }
         let f = conclusion(n)?;
         if item["sourceStamp"] != stamp(&f) || !f.is_file() {
             let m = item.as_object_mut().unwrap();
-            m.remove("summary");
+            if let Some(summary) = m.remove("summary") {
+                m.insert("previousSummary".into(), summary);
+            }
             m.remove("sourceStamp");
         }
         Ok(item)
     }
+    // Keep personal notes outside the workspace and its shared index.
+    fn private_card(&self, leaf: &V) -> PathBuf {
+        let key = knowledge::digest(
+            json!([self.id, self.actor, leaf["experimentId"]])
+                .to_string()
+                .as_bytes(),
+        );
+        self.acl_dir.join(format!("knowledge-{key}.private"))
+    }
+
+    fn store_leaf(&mut self, n: &str, mut leaf: V) -> R<()> {
+        if leaf["included"] != true {
+            if let Some(card) = leaf.as_object_mut().unwrap().remove("knowledge") {
+                if card.is_object() {
+                    write(&self.private_card(&leaf), &serde_json::to_vec(&card)?)?;
+                }
+            }
+        }
+        self.data["leaves"][n] = leaf;
+        Ok(())
+    }
+
     fn save_leaf(&mut self, n: &str, a: &V) -> R<V> {
+        if let Some(grant) = a["historyVisible"].as_bool() {
+            return self.set_history_visibility(n, grant, a);
+        }
         check(
             self.active.iter().any(|s| s == n) && !self.archived.iter().any(|s| s == n),
             "只能编辑当前实验。",
@@ -154,11 +208,7 @@ impl Workspace {
         let before = leaf.clone();
         let path = conclusion(n)?;
         if let Some(v) = a["verdict"].as_str().filter(|v| leaf["verdict"] != *v) {
-            check(
-                (matches!(v, "active" | "pruned") || label(v) && !text(&path)?.trim().is_empty())
-                    && a.get("included").is_none(),
-                "请填写结论，修改裁决后重新确认纳入。",
-            )?;
+            check(matches!(v, "active" | "pruned") || label(v), "未知裁决。")?;
             leaf["verdict"] = json!(v);
             leaf["included"] = json!(false);
         }
@@ -171,21 +221,24 @@ impl Workspace {
         }
         if let Some(s) = a.get("summary") {
             check(
-                leaf["included"] == true
+                !text(&path)?.trim().is_empty()
                     && a["sourceStamp"] == stamp(&path)
                     && !get(a, "sourceStamp").is_empty()
                     && a["sourceVerdict"] == leaf["verdict"]
                     && get(a, "sourcePurpose") == leaf["hypothesis"],
                 "摘要依据已变化。",
             )?;
-            leaf["summary"] = json!(clean(s, 120)?);
+            leaf["summary"] = json!(clean(s, TEXT_BYTES)?);
+            leaf.as_object_mut().unwrap().remove("previousSummary");
             leaf["sourceStamp"] = a["sourceStamp"].clone()
         }
         if let Some(s) = a.get("hypothesis") {
-            leaf["hypothesis"] = json!(clean(s, 500)?);
+            leaf["hypothesis"] = json!(clean(s, TEXT_BYTES)?);
         }
-        if leaf["included"] != true || leaf["hypothesis"] != before["hypothesis"] {
-            leaf.as_object_mut().unwrap().remove("summary");
+        if leaf["hypothesis"] != before["hypothesis"] || leaf["verdict"] != before["verdict"] {
+            if let Some(summary) = leaf.as_object_mut().unwrap().remove("summary") {
+                leaf["previousSummary"] = summary;
+            }
             leaf.as_object_mut().unwrap().remove("sourceStamp");
         }
         if let Some(raw) = a.get("evidence") {
@@ -195,28 +248,38 @@ impl Workspace {
                 raw.clone()
             };
             let paths = ev.as_array().ok_or("Invalid evidence")?;
-            check(paths.len() <= 16, "关键证据最多绑定 16 个文件。")?;
             let mut bound = vec![];
             for item in paths {
-                let part = item
-                    .as_str()
-                    .ok_or("Invalid evidence")?
-                    .trim()
-                    .trim_start_matches('/');
-                let prefix = format!("outputs/{n}/");
-                let name = if part.starts_with("outputs/") {
-                    part.strip_prefix(&prefix).ok_or("证据归属不匹配。")?
+                let part = item.as_str().ok_or("Invalid evidence")?.trim();
+                let full = if part.starts_with("outputs/") {
+                    part.to_owned()
                 } else {
-                    part
+                    format!("outputs/{n}/{part}")
                 };
+                let (owner, name) = full
+                    .strip_prefix("outputs/")
+                    .and_then(|s| s.split_once('/'))
+                    .ok_or("无效的证据路径。")?;
                 check(
                     !name.contains('\\')
-                        && name.split('/').all(|p| {
-                            valid(p) && !p.starts_with('~') && !p.eq_ignore_ascii_case("raw")
-                        }),
+                        && name
+                            .split('/')
+                            .all(|p| valid(p) && !p.starts_with(['~', '.'])),
                     "无效的证据路径。",
                 )?;
-                let full = format!("{prefix}{name}");
+                let existing = list(&before["evidence"]).any(|v| v == &full);
+                check(
+                    owner == n
+                        || (self.active.iter().any(|v| v == owner)
+                            && self.data["leaves"][owner]["included"] == true
+                            && self.data["leaves"][owner]["verdict"] != "pruned"
+                            && !text(&conclusion(owner)?)?.trim().is_empty()),
+                    "跨实验证据须来自本版已纳入的实验。",
+                )?;
+                check(
+                    !knowledge::raw(&full) || existing || a["rawIndex"] == true,
+                    "请在面板明确授权建立原始数据索引。",
+                )?;
                 check(safe(&full)?.is_file(), "证据文件已变化。")?;
                 if !bound.contains(&full) {
                     bound.push(full)
@@ -225,9 +288,9 @@ impl Workspace {
             leaf["evidence"] = json!(bound);
         }
         if a.get("evidence").is_some() {
-            knowledge::bind(n, &mut leaf)?;
+            knowledge::bind(self, n, &mut leaf)?;
         }
-        knowledge::save_card(n, &mut leaf, a, &self.data["revision"])?;
+        knowledge::save_card(self, n, &mut leaf, a, &self.data["revision"])?;
         if leaf["included"] == true && !text(&path)?.trim().is_empty() {
             leaf["conclusionStamp"] = json!(stamp(&path));
         }
@@ -237,19 +300,33 @@ impl Workspace {
         {
             leaf["modified"] = json!(SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis());
         }
-        self.data["leaves"][n] = leaf.clone();
+        if leaf["included"] == true && before["included"] != true && leaf["knowledge"].is_object() {
+            // A changed conclusion or evidence file must not publish a stale personal card.
+            let mut projection = leaf.clone();
+            knowledge::project(self, n, &mut projection, &text(&path)?, true);
+            if projection["needsReview"] == true {
+                leaf.as_object_mut().unwrap().remove("knowledge");
+            }
+        }
+        self.store_leaf(n, leaf.clone())?;
         self.persist()?;
         let _ = self.activity("edit", &format!("e:{n}"), "");
-        knowledge::project(n, &mut leaf, &text(&path).unwrap_or_default(), false);
+        knowledge::project(self, n, &mut leaf, &text(&path).unwrap_or_default(), false);
         Ok(json!({"experiment":n,"leaf":leaf,"revision":self.data["revision"]}))
     }
-    pub fn overview(&self) -> R<V> {
+    #[cfg(test)]
+    fn overview(&self) -> R<V> {
+        self.overview_data(false)
+    }
+
+    fn overview_data(&self, compact: bool) -> R<V> {
         if self.role == "pending" {
             return Ok(
                 json!({"versions":[],"experiments":[],"archived":[],"members":{},"devices":[],"admin":self.data["admin"],"revision":"pending","accessRevision":"","goal":"","leaves":{},"conclusions":{},"running":[]}),
             );
         }
         let mut d = self.data.clone();
+        d.as_object_mut().unwrap().remove("activityOwner");
         d["experiments"] = json!(self.active);
         d["archived"] = json!(self.archived);
         let mut all = self
@@ -277,13 +354,26 @@ impl Workspace {
         d["conclusions"] = json!({});
         for name in all {
             let mut leaf = self.leaf(&name)?;
+            if let Some(k) = self.past.get(&fold(&name)) {
+                leaf["historyVisible"] = json!(self.history_visible(&name, *k));
+            }
             let p = conclusion(&name)?;
             let code = safe(format!("experiments/{name}"))?;
             if code.is_dir() {
                 let content = text(&p).unwrap_or_default();
-                knowledge::project(&name, &mut leaf, &content, false);
+                let prior = leaf["knowledge"].clone();
+                knowledge::project(self, &name, &mut leaf, &content, false);
+                if leaf["needsReview"] == true {
+                    leaf["reviewCard"] = prior;
+                }
                 if !content.trim().is_empty() {
-                    d["conclusions"][&name] = json!(content)
+                    if compact && content.len() > 24000 {
+                        leaf["conclusionDeferred"] = json!(true);
+                        d["conclusions"][&name] =
+                            json!(content.trim_start().chars().take(300).collect::<String>() + "…");
+                    } else {
+                        d["conclusions"][&name] = json!(content);
+                    }
                 }
                 leaf["modified"] = json!(modified(&code)
                     .max(modified(&p))
@@ -354,9 +444,10 @@ impl Workspace {
             if j > 0 {
                 let basis = list(&row["basis"])
                     .filter(|n| {
-                        leaves
-                            .iter()
-                            .any(|l| l["version"] == j - 1 && l["experiment"] == **n)
+                        leaves.iter().any(|l| {
+                            l["version"].as_u64().is_some_and(|v| v < j as u64)
+                                && l["experiment"] == **n
+                        })
                     })
                     .collect::<Vec<_>>();
                 let summary = if get(row, "summary").trim().is_empty() {
@@ -391,11 +482,20 @@ impl Workspace {
                 if !included && !(requested && own_edition) {
                     continue;
                 }
-                knowledge::project(n, &mut l, &content, false);
+                knowledge::project(self, n, &mut l, &content, false);
                 if included {
                     leaves.push(context_entry::entry(j as u64, n, &l, &content));
                 }
                 if requested {
+                    if let Some(paths) = l["evidence"].as_array().cloned() {
+                        l["evidence"] = json!(paths
+                            .iter()
+                            .filter(|v| v.as_str().is_some_and(|p| matches!(
+                                get(&l["evidenceState"][p], "status"),
+                                "verified" | "unchanged"
+                            )))
+                            .collect::<Vec<_>>());
+                    }
                     focus = json!({"experimentId":l["experimentId"],"sourceRevision":l["sourceRevision"],"knowledge":l["knowledge"],"needsReview":l["needsReview"],"experiment":n,"version":j,"purpose":l["hypothesis"],"verdict":l["verdict"],"conclusion":content,"evidence":l["evidence"]});
                 }
             }
@@ -404,7 +504,7 @@ impl Workspace {
         if k > 0 {
             for name in ["mainline.md", "baseline.md", "evolution.md"] {
                 if name == "baseline.md" && row["baseline"] != true
-                    || name == "evolution.md" && k == 1
+                    || name == "evolution.md" && k == 1 && row["evolution"] != true
                 {
                     continue;
                 }
@@ -429,7 +529,7 @@ impl Workspace {
         let n = get(a, "experiment");
         match op {
             "explore_state" => {
-                let mut data = self.overview()?;
+                let mut data = self.overview_data(a["action"] == "overview")?;
                 if a["action"] == "overview" {
                     data["running"] = json!(self.busy()?)
                 }
@@ -444,14 +544,14 @@ impl Workspace {
                     "主线已变化。",
                 )?;
                 if let Some(s) = a.get("goal") {
-                    self.data["goal"] = json!(clean(s, 300)?);
+                    self.data["goal"] = json!(clean(s, TEXT_BYTES)?);
                 }
                 if let Some(s) = a.get("summary") {
                     check(
                         self.head > 0 && version(a, self.head)? == self.head,
                         "只能编辑当前主线。",
                     )?;
-                    self.data["versions"][self.head - 1]["summary"] = json!(clean(s, 400)?);
+                    self.data["versions"][self.head - 1]["summary"] = json!(clean(s, TEXT_BYTES)?);
                 }
                 self.persist()?;
                 let _ = self.activity("edit", &format!("v:{}", self.head), "");
@@ -467,6 +567,15 @@ impl Workspace {
                 let pending = self.role == "pending";
                 let mut info = json!({"workspace":self.root,"id":self.id,"isAdmin":self.actor==self.data["admin"],"role":self.role,"registered":true,"writable":matches!(self.role,"full"|"experiment"),"system":std::env::var("WSL_DISTRO_NAME").unwrap_or("Linux".into()),"mainlineVersion":if pending{0}else{self.head},"experiments":[],"versions":[],"running":[]});
                 if !pending {
+                    for key in [
+                        "workspaceLabel",
+                        "isolated",
+                        "canSucceed",
+                        "hasSuccessor",
+                        "accessRevision",
+                    ] {
+                        info[key] = self.data[key].clone();
+                    }
                     info["experiments"] = json!(self.active);
                     info["versions"] = self.data["versions"].clone();
                     if op != "workspace_status" {
@@ -484,12 +593,161 @@ impl Workspace {
                     }
                     info["environments"] = work::environments();
                     if a["overview"] == true {
-                        info["overview"] = self.overview()?;
+                        info["overview"] = self.overview_data(true)?;
                     }
                 }
                 Ok(info)
             }
             _ => Err(format!("Unknown operation {op}").into()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // The workspace agent resolves paths against cwd. Keep the fixture in a
+    // child process so parallel tests cannot observe each other's files.
+    #[test]
+    fn evidence_and_consent() -> R<()> {
+        if std::env::var_os("KM_CONSENT_FIXTURE").is_none() {
+            let dir = tempfile::tempdir()?;
+            let status = Command::new(std::env::current_exe()?)
+                .args([
+                    "--exact",
+                    "tree::tests::evidence_and_consent",
+                    "--nocapture",
+                ])
+                .current_dir(dir.path())
+                .env("KM_CONSENT_FIXTURE", "1")
+                .status()?;
+            assert!(status.success());
+            return Ok(());
+        }
+        let root = std::env::current_dir()?;
+        let mut w = Workspace {
+            root: root.clone(),
+            id: "demo".into(),
+            actor: "first".into(),
+            role: "full",
+            head: 3,
+            data: json!({"versions":[{"version":1,"experiments":["past","accepted"]},{"version":2,"experiments":[]},{"version":3,"basis":["accepted"]}],"leaves":{},"goal":"","revision":"init"}),
+            acl_dir: root.join("acl"),
+            active: vec!["a".into(), "b".into()],
+            past: HashMap::from([("past".into(), 1), ("accepted".into(), 1)]),
+            archived: vec![],
+        };
+        fs::create_dir(&w.acl_dir)?;
+        fs::create_dir_all(".explore/3")?;
+        fs::write(".explore/3/mainline.md", "head")?;
+        fs::write(".explore/3/evolution.md", "evolution")?;
+        let long = "实验结论".repeat(3000);
+        for name in ["a", "b", "past", "accepted"] {
+            fs::create_dir_all(format!("experiments/{name}"))?;
+            fs::create_dir_all(format!("outputs/{name}/raw"))?;
+            fs::write(conclusion(name)?, &long)?;
+        }
+        w.data["leaves"]["accepted"] = json!({"included":true,"verdict":"support"});
+        assert_eq!(w.documents(&json!({}))?["basis"], json!(["accepted"]));
+        w.save_leaf("b", &json!({"verdict":"support","included":true}))?;
+        fs::write("outputs/b/data.csv", "value")?;
+        fs::write("outputs/a/raw/data.bin", [1, 2, 3])?;
+        let mut paths = vec![
+            "outputs/b/data.csv".to_string(),
+            "outputs/a/raw/data.bin".to_string(),
+        ];
+        for i in 0..17 {
+            let f = format!("outputs/a/{i}.txt");
+            fs::write(&f, "text")?;
+            paths.push(f);
+        }
+        assert!(w.save_leaf("a", &json!({"evidence":paths})).is_err());
+        assert!(w
+            .save_leaf("a", &json!({"evidence":["outputs/a/../b/data.csv"]}))
+            .is_err());
+        w.save_leaf(
+            "a",
+            &json!({"evidence":paths,"rawIndex":true,"verdict":"support"}),
+        )?;
+        let leaf = w.overview()?["leaves"]["a"].clone();
+        assert_eq!(leaf["evidence"].as_array().unwrap().len(), 19);
+        let mut claims = vec![
+            json!({"statement":"条件".repeat(700),"conditions":"","limitations":"","evidenceRefs":[]});
+            25
+        ];
+        claims[0]["evidenceRefs"] = json!([{"file":"/outputs/b/data.csv","revision":leaf["evidenceState"]["outputs/b/data.csv"]["revision"],"locator":"坐标".repeat(180)}]);
+        w.save_leaf("a",&json!({"knowledge":serde_json::to_string(&claims)?,"sourceRevision":leaf["sourceRevision"],"revision":w.data["revision"]}))?;
+        assert_eq!(
+            w.overview()?["leaves"]["a"]["knowledge"]["claims"]
+                .as_array()
+                .unwrap()
+                .len(),
+            25
+        );
+        assert!(!fs::read_to_string(".explore/index.json")?.contains("坐标"));
+        w.actor = "second".into();
+        assert!(w.overview()?["leaves"]["a"]["knowledge"].is_null());
+        w.actor = "first".into();
+        w.save_leaf("a", &json!({"included":true}))?;
+        assert!(w.data["leaves"]["a"]["knowledge"].is_object());
+        fs::write("outputs/b/data.csv", "changed")?;
+        assert_eq!(w.overview()?["leaves"]["a"]["needsReview"], true);
+        let compact = w.overview_data(true)?;
+        assert_eq!(compact["leaves"]["a"]["conclusionDeferred"], true);
+        assert!(
+            compact["conclusions"]["a"]
+                .as_str()
+                .unwrap()
+                .chars()
+                .count()
+                <= 301
+        );
+        let r = w.conclusion("a", &json!({}), false)?;
+        assert_eq!(r["text"], long);
+        assert!(w
+            .conclusion("a", &json!({"content":"","revision":r["revision"]}), true)
+            .is_err());
+        let cleared = w.conclusion(
+            "a",
+            &json!({"content":"","clear":true,"revision":r["revision"]}),
+            true,
+        )?;
+        w.conclusion(
+            "a",
+            &json!({"content":"new","revision":cleared["revision"]}),
+            true,
+        )?;
+        assert_eq!(
+            read(".explore/index.json")?["leaves"]["a"]["included"],
+            false
+        );
+        w.save_leaf("a", &json!({"verdict":"pruned"}))?;
+        assert!(w
+            .documents(&json!({"view":"card","experiment":"a"}))
+            .is_err());
+        assert_eq!(
+            w.documents(&json!({"view":"card","scope":"pruned","experiment":"a"}))?["conclusion"],
+            "new"
+        );
+        let request = json!({"view":"card","experiment":"past","scope":"authorized"});
+        assert!(w.documents(&request).is_err());
+        w.save_leaf("past",&json!({"historyVisible":true,"sourceRevision":knowledge::digest(long.as_bytes()),"revision":w.data["revision"]}))?;
+        assert_eq!(w.documents(&request)?["conclusion"], long);
+        assert!(w
+            .documents(&json!({"view":"card","experiment":"past"}))
+            .is_err());
+        assert!(w
+            .documents(&json!({"view":"card","experiment":"b","ceiling":2,"version":3}))
+            .is_err());
+        w.actor = "second".into();
+        assert!(w.documents(&request).is_err());
+        w.actor = "first".into();
+        w.save_leaf(
+            "past",
+            &json!({"historyVisible":false,"revision":w.data["revision"]}),
+        )?;
+        assert!(w.documents(&request).is_err());
+        Ok(())
     }
 }

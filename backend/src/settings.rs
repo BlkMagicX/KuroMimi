@@ -46,6 +46,35 @@ fn component(s: &str) -> bool {
         && s.chars()
             .all(|c| c.is_ascii_alphanumeric() || "_.-".contains(c))
 }
+// SSH User is written as a quoted config value. WSL arguments also cross a shell.
+fn account(s: &str) -> bool {
+    !s.is_empty()
+        && !s.starts_with('-')
+        && s.trim() == s
+        && s.chars()
+            .all(|c| c.is_alphanumeric() || " ._+-@".contains(c))
+}
+fn wsl_arguments(p: &Value, proxy: bool) -> Result<String> {
+    let user = field(p, "linux_user")?;
+    let distro = field(p, "distribution")?;
+    if !account(user) || !account(distro) {
+        return Err("请检查 WSL 环境。".into());
+    }
+    let quote = if proxy { r#"\""# } else { "\"" };
+    let argument = |s: &str| {
+        if s.contains(' ') {
+            format!("{quote}{s}{quote}")
+        } else {
+            s.to_owned()
+        }
+    };
+    Ok(format!(
+        "wsl.exe -d {} -u {} --exec",
+        argument(distro),
+        argument(user)
+    ))
+}
+
 fn path(p: &Path) -> Result<String> {
     let s = p.to_str().ok_or("Invalid path")?.replace('\\', "/");
     if s.contains(['"', '\r', '\n', '%']) {
@@ -82,7 +111,7 @@ pub fn configure(h: &Host, profiles: &Value) -> Result<()> {
         let user = field(p, "user")?;
         let port = p["port"].as_u64().unwrap_or(22);
         if !valid_id(name)
-            || !component(user)
+            || !account(user)
             || host.is_empty()
             || !host
                 .chars()
@@ -92,7 +121,7 @@ pub fn configure(h: &Host, profiles: &Value) -> Result<()> {
             return Err("请检查服务器配置。".into());
         }
         if p["transport"] != "linux"
-            && (!component(field(p, "linux_user")?) || !component(field(p, "distribution")?))
+            && (!account(field(p, "linux_user")?) || !account(field(p, "distribution")?))
         {
             return Err("请检查 WSL 环境。".into());
         }
@@ -119,7 +148,7 @@ pub fn bridge(h: &Host, name: &str, p: &Value) -> Result<()> {
     let user = field(p, "linux_user")?;
     let distro = field(p, "distribution")?;
     let port = p["wsl_ssh_port"].as_u64().unwrap_or(22);
-    if !valid_id(name) || !component(user) || !component(distro) || !(1..=65535).contains(&port) {
+    if !valid_id(name) || !account(user) || !account(distro) || !(1..=65535).contains(&port) {
         return Err("请检查 WSL 连接配置。".into());
     }
     fs::create_dir_all(&dir)?;
@@ -133,7 +162,10 @@ pub fn bridge(h: &Host, name: &str, p: &Value) -> Result<()> {
             "BatchMode=yes",
             "--",
             &format!("kuromimi-{name}"),
-            &format!("wsl.exe -d {distro} -u {user} --exec cat /etc/ssh/ssh_host_ed25519_key.pub"),
+            &format!(
+                "{} cat /etc/ssh/ssh_host_ed25519_key.pub",
+                wsl_arguments(p, false)?
+            ),
         ])
         .stdin(Stdio::null())
         .output()?;
@@ -151,7 +183,8 @@ pub fn bridge(h: &Host, name: &str, p: &Value) -> Result<()> {
     let known = dir.join(format!("{name}.hosts"));
     let private = path(&key_file(h, p))?;
     store(&known, &format!("{alias} {kind} {key}\n"))?;
-    store(&dst,&format!("Host {alias}\n    HostName 127.0.0.1\n    User {user}\n    Port {port}\n    ProxyCommand ssh -T -F \"{config}\" -o BatchMode=yes kuromimi-{name} wsl.exe -d {distro} -u {user} --exec nc 127.0.0.1 {port}\n    IdentityFile \"{private}\"\n    IdentitiesOnly yes\n    BatchMode yes\n    ForwardAgent no\n    HostKeyAlias {alias}\n    UserKnownHostsFile \"{}\"\n    StrictHostKeyChecking yes\n    ConnectTimeout 45\n    ServerAliveInterval 30\n    {}\n",path(&known)?,mux(&dir)?))
+    let proxy = wsl_arguments(p, true)?;
+    store(&dst,&format!("Host {alias}\n    HostName 127.0.0.1\n    User \"{user}\"\n    Port {port}\n    ProxyCommand ssh -T -F \"{config}\" -o BatchMode=yes kuromimi-{name} {proxy} nc 127.0.0.1 {port}\n    IdentityFile \"{private}\"\n    IdentitiesOnly yes\n    BatchMode yes\n    ForwardAgent no\n    HostKeyAlias {alias}\n    UserKnownHostsFile \"{}\"\n    StrictHostKeyChecking yes\n    ConnectTimeout 45\n    ServerAliveInterval 30\n    {}\n",path(&known)?,mux(&dir)?))
 }
 impl Connection {
     pub fn workspaces(&mut self, h: &Host, a: &Value) -> Result<Value> {
@@ -446,11 +479,7 @@ pub fn first_login(h: &Host, server: &str, wsl: bool) -> Result<i32> {
     }
     let (remote, body) = if wsl || p["transport"] == "linux" {
         let shell = if wsl {
-            format!(
-                "wsl.exe -d {} -u {} --exec sh -s",
-                field(p, "distribution")?,
-                field(p, "linux_user")?
-            )
+            format!("{} sh -s", wsl_arguments(p, false)?)
         } else {
             "sh -s".into()
         };
@@ -469,4 +498,27 @@ pub fn first_login(h: &Host, server: &str, wsl: bool) -> Result<i32> {
     let status = child.wait()?;
     sent?;
     Ok(status.code().unwrap_or(1))
+}
+
+#[cfg(test)]
+mod account_tests {
+    use super::*;
+    #[test]
+    fn platform_user_and_wsl_arguments_remain_separate() {
+        assert!(account("研究员+1@example.org"));
+        let p = json!({"linux_user":"研究员","distribution":"Ubuntu 24.04"});
+        assert_eq!(
+            wsl_arguments(&p, false).unwrap(),
+            r#"wsl.exe -d "Ubuntu 24.04" -u 研究员 --exec"#
+        );
+        assert_eq!(
+            wsl_arguments(&p, true).unwrap(),
+            r#"wsl.exe -d \"Ubuntu 24.04\" -u 研究员 --exec"#
+        );
+        for bad in [
+            "--exec", " x", "x\ny", "x\"y", "x;y", "x%PATH%", "x&y", "$(cmd)", "a|b",
+        ] {
+            assert!(!account(bad));
+        }
+    }
 }

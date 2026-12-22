@@ -344,7 +344,20 @@ impl Host {
         }
         match command {
             "read" => print!("{}", field(data, "text")?),
-            "run" | "plot" | "check-figure" => print!("{}", field(data, "output")?),
+            "run" | "plot" | "check-figure" => {
+                print!("{}", field(data, "output")?);
+                for page in data["continuation"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                {
+                    print!("{page}");
+                }
+                if let Some(err) = data["stderr"].as_str() {
+                    eprint!("{err}");
+                }
+            }
             _ => println!("{data}"),
         }
         Ok(0)

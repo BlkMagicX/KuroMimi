@@ -311,7 +311,7 @@ impl Host {
                 return Err("请通过 SSH 管理权限。".into());
             }
             let mut req = json!({"workspace":ws});
-            for k in ["role", "invite", "request"] {
+            for k in ["role", "invite", "request", "hours", "limit"] {
                 if let Some(v) = d.get(k) {
                     req[k] = v.clone();
                 }

@@ -10,6 +10,7 @@ pub struct Plan {
 fn public(v: &Value) -> Value {
     let mut out = v.clone();
     for row in out["issues"].as_array_mut().unwrap() {
+        row["selectable"] = json!(row["move"].is_object());
         row.as_object_mut().unwrap().remove("move");
     }
     out
@@ -21,7 +22,17 @@ impl Connection {
         let scope = json!({"server":server,"workspace":ws,"id":a["id"]});
         let profile = read(&h.root.join("config/servers.json"))?[server].clone();
         crate::settings::bridge(h, server, &profile)?;
-        self.plans.retain(|_, p| p.at.elapsed().as_secs() < 600);
+        // Apply always revalidates the selected moves under the remote lock.
+        if op == "layout_prepare" && self.plans.len() >= 64 {
+            if let Some(old) = self
+                .plans
+                .iter()
+                .min_by_key(|(_, p)| p.at)
+                .map(|(k, _)| k.clone())
+            {
+                self.plans.remove(&old);
+            }
+        }
         let cache = h.root.join("cache/layout.json");
         let mut saved = optional(&cache)?;
         let key = |m: &Value| {
@@ -33,6 +44,17 @@ impl Connection {
         };
         if matches!(op, "layout_prepare" | "audit_layout") {
             let mut view = self.rpc(h, server, ws, &profile, "occam_scan", a)?;
+            let preference = key(&json!("automatic"));
+            if op == "layout_prepare"
+                && matches!(a["action"].as_str(), Some("enable_auto" | "disable_auto"))
+            {
+                saved[&preference] = json!(a["action"] == "enable_auto");
+                save(&cache, &saved)?;
+            }
+            let auto = saved[&preference]
+                .as_bool()
+                .unwrap_or(optional(&h.root.join("config/layout.json"))?["autoAnalyze"] == true);
+            view["autoAnalyze"] = json!(auto);
             let rows = view["issues"].as_array_mut().ok_or("Invalid layout")?;
             if op == "audit_layout" {
                 let lines = rows
@@ -90,7 +112,7 @@ impl Connection {
                     .collect::<Vec<_>>();
                 pending.push(json!({"id":r["id"],"extension":name.rsplit('.').next(),"hints":hints,"raw":field(r,"target")?.contains("/raw/")}));
             }
-            if !pending.is_empty() {
+            if !pending.is_empty() && (a["action"] == "retry" || auto) {
                 let answer=draft(h,"a JSON array of string IDs inside content. Include only unambiguous generated artifacts suitable to move. Omit ambiguous inputs, references and examples. No tools.",20000,&json!(pending),&[]).ok().and_then(|s|serde_json::from_str::<HashSet<String>>(&s).ok());
                 for item in pending {
                     let id = field(&item, "id")?;
@@ -137,7 +159,11 @@ impl Connection {
                 .unwrap()
                 .get_mut(index)
                 .ok_or("Invalid selection")?;
-            if !seen.insert(index) || row["id"] != *id || row["state"] != "ready" {
+            if !seen.insert(index)
+                || row["id"] != *id
+                || !row["move"].is_object()
+                || row["state"] == "ignored"
+            {
                 return Err("请重新检查所选文件。".into());
             }
             chosen.push(row["move"].clone());

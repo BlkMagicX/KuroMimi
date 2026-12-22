@@ -90,7 +90,7 @@ fn names(path: &str) -> R<Vec<String>> {
         for item in fs::read_dir(root)? {
             let item = item?;
             let name = item.file_name().into_string().map_err(|_| "Invalid name")?;
-            if valid(&name) && !name.starts_with("__") && item.file_type()?.is_dir() {
+            if valid(&name) && name != "__pycache__" && item.file_type()?.is_dir() {
                 names.push(name)
             }
         }
@@ -228,6 +228,11 @@ impl Workspace {
             )?;
         }
         data["devices"] = json!(devices);
+        data["activityOwner"] = acl.get("activityOwner").unwrap_or(&acl["admin"]).clone();
+        data["workspaceLabel"] = acl["label"].clone();
+        data["isolated"] = json!(acl["isolated"] == true);
+        data["canSucceed"] = json!(acl["successor"] == actor && role == "full");
+        data["hasSuccessor"] = json!(actor == admin && acl["successor"].is_string());
         for k in ["admin", "members", "accessRevision"] {
             data[k] = acl[k].clone();
         }
@@ -275,15 +280,20 @@ impl Workspace {
             check(
                 p["device"] == self.actor
                     && p["id"] == self.id
-                    && p["accessRevision"] == self.data["accessRevision"]
-                    && p["revision"] == self.data["revision"],
+                    && p["accessRevision"] == self.data["accessRevision"],
                 "主线或权限已变化。",
             )?;
             check(
                 self.role == "full" || p["action"] == "inherit",
                 "主线修改权限不足。",
             )?;
-            return verify(&self.actor, p, field(a, "signature")?, "kuromimi-explore");
+            verify(&self.actor, p, field(a, "signature")?, "kuromimi-explore")?;
+            let current = if let Some(guard) = p.get("publicationScope") {
+                *guard == self.publication_scope(p)?
+            } else {
+                p["revision"] == self.data["revision"]
+            };
+            return check(current, "主线文档或所选依据已变化，请重新核对。");
         }
         if op == "explore_goal_save" {
             check(self.role == "full", "主线修改权限不足。")?;
@@ -310,7 +320,7 @@ impl Workspace {
             "{}\n{}\n{}",
             self.id,
             self.root.display(),
-            field(&self.data, "admin")?
+            field(&self.data, "activityOwner")?
         ));
         let inbox = self
             .acl_dir
@@ -367,6 +377,18 @@ fn request(v: &V, once: bool) -> R<V> {
     let reg = std::env::home_dir()
         .ok_or("Missing home")?
         .join(".local/share/kuromimi");
+    // A project may be opened for registration before it has any ACL. Do not
+    // expose project contents, member information or execution in this state.
+    let initial_status = || -> R<V> {
+        Ok(
+            json!({"workspace":std::env::current_dir()?,"id":"","registered":false,"writable":false,
+            "role":"pending","experiments":[],"versions":[],"running":[],"archived":[],
+            "environments":work::environments(),"system":std::env::var("WSL_DISTRO_NAME").unwrap_or("Linux".into())}),
+        )
+    };
+    if matches!(op, "workspace_status" | "panel_start") && !reg.try_exists()? {
+        return initial_status();
+    }
     if op == "list_workspaces" && !reg.exists() {
         return Ok(json!({"workspaces":{}}));
     }
@@ -393,6 +415,23 @@ fn request(v: &V, once: bool) -> R<V> {
     } else {
         get(proof, "device")
     };
+    if matches!(op, "workspace_status" | "panel_start") {
+        let index = reg.join("workspaces.json");
+        let root = std::env::current_dir()?;
+        if !index.try_exists()?
+            || !read(index)?
+                .as_object()
+                .ok_or("Invalid registry")?
+                .values()
+                .any(|p| {
+                    p.as_str().is_some_and(|s| {
+                        Path::new(s) == root || fs::canonicalize(s).ok().as_ref() == Some(&root)
+                    })
+                })
+        {
+            return initial_status();
+        }
+    }
     let mut w = Workspace::load(&reg, actor)?;
     if let Some(id) = a.get("id") {
         check(*id == w.id, "请重新核对工作区。")?;
@@ -400,10 +439,12 @@ fn request(v: &V, once: bool) -> R<V> {
     if let Some(ws) = a.get("workspace") {
         check(*ws == json!(w.root), "工作区不匹配。")?;
     }
-    if !matches!(
-        op,
-        "explore_state" | "panel_start" | "workspace_status" | "list_experiments"
-    ) {
+    if (op == "explore_state" || a["overview"] == true) && w.role != "pending"
+        || !matches!(
+            op,
+            "explore_state" | "panel_start" | "workspace_status" | "list_experiments"
+        )
+    {
         w.authorize(op, a, proof, modify || op == "experiment_prepare")?;
     }
     // Recheck the planning scope under the same workspace lock as the mutation.
@@ -431,13 +472,16 @@ fn request(v: &V, once: bool) -> R<V> {
         }
     }
     match op {
+        "explore_documents" if a.get("review").is_some() => {
+            Ok(json!({"revision":w.data["revision"],"guard":w.publication_scope(&a["review"])?}))
+        }
         "occam_scan" | "occam_apply" => w.occam(op, a, &reg),
         "read_file" | "search_files" | "list_files" => w.files(op, a),
         "experiment_prepare" | "experiment_confirm" | "archive_list" => w.lifecycle(op, a),
         "monitor_frame" | "gpu_status" | "dashboard" | "list_sessions" | "terminal_output"
         | "experiment_status" => w.monitor(op, a),
         "list_environments" => Ok(json!({"environments":work::environments()})),
-        "stop_experiment" => w.task(op, field(a, "experiment")?, ""),
+        "stop_experiment" => w.task(op, a, ""),
         "create_experiment" | "extend_layout" | "ensure_layout" | "write_file"
         | "start_experiment" | "resume_experiment" | "run_command" => {
             if op == "run_command" {
@@ -456,7 +500,12 @@ fn request(v: &V, once: bool) -> R<V> {
 }
 fn main() {
     let once = std::env::args().nth(1).as_deref() == Some("--once");
-    for line in io::stdin().lock().lines().map_while(Result::ok) {
+    loop {
+        // A signed, one-shot publish can carry binary streams after the JSON header.
+        let mut line = String::new();
+        if io::stdin().read_line(&mut line).unwrap_or(0) == 0 {
+            break;
+        }
         let out = serde_json::from_str(&line)
             .map_err(Into::into)
             .and_then(|q| request(&q, once))
@@ -464,5 +513,128 @@ fn main() {
         if writeln!(io::stdout(), "{out}").is_err() || once {
             break;
         }
+    }
+}
+
+#[cfg(test)]
+mod workflow_tests {
+    use super::*;
+    // The agent uses a process-wide project cwd. Keep fixture files and
+    // simulated commands inside a separate process and temporary workspace.
+    #[test]
+    fn workspace_roundtrip() -> R<()> {
+        if std::env::var_os("KM_FIXTURE_CHILD").is_none() {
+            let dir = tempfile::tempdir()?;
+            fs::write(dir.path().join(".km-test-child"), "fixture")?;
+            let result = Command::new(std::env::current_exe()?)
+                .args([
+                    "--exact",
+                    "workflow_tests::workspace_roundtrip",
+                    "--nocapture",
+                ])
+                .current_dir(dir.path())
+                .env("KM_FIXTURE_CHILD", dir.path().canonicalize()?)
+                .env("PATH", dir.path())
+                .status()?;
+            assert!(result.success());
+            return Ok(());
+        }
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::current_dir()?;
+        assert_eq!(
+            Some(root.as_os_str()),
+            std::env::var_os("KM_FIXTURE_CHILD").as_deref()
+        );
+        assert_eq!(fs::read_to_string(".km-test-child")?, "fixture");
+        assert_eq!(fs::read_dir(".")?.count(), 1);
+        let mut w = Workspace {
+            root: root.clone(),
+            id: "demo".into(),
+            actor: "demo".into(),
+            role: "full",
+            head: 0,
+            data: json!({"versions":[],"leaves":{},"goal":"","revision":"init"}),
+            acl_dir: root.join("acl"),
+            active: vec![],
+            past: HashMap::new(),
+            archived: vec![],
+        };
+        let n = "model.v2";
+        w.work("create_experiment", &json!({"experiment":n}))?;
+        w.active = names("experiments")?;
+        assert_eq!(w.active, [n]);
+        w.work("extend_layout", &json!({"area":"model","name":"family-M0"}))?;
+        assert!(Path::new("models/family-M0").is_dir());
+        let alias = w.session_name(n);
+        let fake = |name: &str, script: &str| -> R<()> {
+            fs::write(name, format!("#!/bin/sh\n{script}\n"))?;
+            fs::set_permissions(name, fs::Permissions::from_mode(0o755))?;
+            Ok(())
+        };
+        fake(
+            "nvidia-smi",
+            r#"case "$1" in
+        --query-gpu=*) echo '0,GPU-1,RTX,50,30,300,0,P1,100,200,55';;
+        *) echo 'GPU-1,42,[Not Found]';;
+        esac"#,
+        )?;
+        fake("ps", "echo '42 user 20 4 1:00 python3'")?;
+        fake(
+            "tmux",
+            &format!(
+                r#"case "$2" in
+           list-panes)
+             printf '{alias}\t%s\t%%1\t1\t1\t0\t%s\t\t0\t\tbash\t80\t24\t0\t1\n' "$PWD" "$PWD"
+             printf '{alias}\t%s\t%%2\t1\t0\t0\t/\t\t1\t\tpython\t80\t24\t0\t1\n' "$PWD";;
+           capture-pane) echo 'epoch 12';;
+           *) exit 1;;
+        esac"#
+            ),
+        )?;
+        let frame = w.monitor("monitor_frame", &json!({"experiment":n}))?;
+        assert_eq!(frame["processes"][0]["command"], "python3");
+        assert_eq!(frame["frames"][0]["text"], "epoch 12");
+        assert_eq!(frame["running"], false);
+        for path in ["raw/a", "child/raw/b"] {
+            let p = Path::new("outputs").join(n).join(path);
+            fs::create_dir_all(p.parent().unwrap())?;
+            fs::write(p, path)?;
+        }
+        for action in ["archive", "restore"] {
+            let mut args = json!({"experiment":n,"action":action});
+            args["revision"] = w.lifecycle("experiment_prepare", &args)?["revision"].take();
+            w.lifecycle("experiment_confirm", &args)?;
+            w.active = names("experiments")?;
+            w.archived = names(".archive")?;
+            let base = if action == "archive" {
+                format!(".archive/{n}/outputs")
+            } else {
+                format!("outputs/{n}")
+            };
+            for path in ["raw/a", "child/raw/b"] {
+                assert_eq!(fs::read_to_string(format!("{base}/{path}"))?, path);
+            }
+        }
+        let mut args = json!({"experiment":n,"content":"结论".repeat(10000)});
+        args["revision"] = w.tree("explore_conclusion_read", &args)?["revision"].take();
+        let report = w.tree("explore_conclusion_save", &args)?;
+        assert_eq!(report["text"], args["content"]);
+        let res=w.tree("explore_leaf_save",&json!({"experiment":n,"summary":"short","sourceStamp":report["sourceStamp"],"sourceVerdict":"active","sourcePurpose":""}))?;
+        assert_eq!(res["leaf"]["summary"], "short");
+        assert_eq!(res["leaf"]["included"], false);
+        let enc = |s: &str| STANDARD.encode(s);
+        for v in [1, 2] {
+            let mut files =
+                json!({"mainline.md":enc("same text"),"evolution.md":enc("background")});
+            if v == 2 {
+                files["baseline.md"] = json!(enc("new baseline"));
+            }
+            w.publish(&json!({"action":"publish","version":v,"files":files,"basis":[],"scope":[w.active,w.archived]}))?;
+            w.head = v;
+        }
+        w.publish(&json!({"action":"revise","version":2,"files":{"mainline.md":enc("new"),"baseline.md":enc("updated")}}))?;
+        assert_eq!(fs::read_to_string(".explore/1/mainline.md")?, "same text");
+        assert_eq!(fs::read_to_string(".explore/2/baseline.md")?, "updated");
+        Ok(())
     }
 }

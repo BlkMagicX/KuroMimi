@@ -17,6 +17,10 @@ export interface LeafMeta {
   included: boolean;
   modified?: number;
   summary?: string;
+  previousSummary?: string;
+  historyVisible?: boolean;
+  conclusionDeferred?: boolean;
+  reviewCard?: {claims:Claim[];revision:string};
   hypothesis: string; // Persisted experiment purpose.
   evidence: string[];
 }
@@ -29,6 +33,7 @@ export interface EditionInfo {
   summary?: string;
   basis?: string[];
   baseline?: boolean;
+  evolution?: boolean;
   experiments: string[];
   archived?: string[];
   attachments: string[];
@@ -170,7 +175,7 @@ export interface HostBridge {
   citeInTheoryChat: (chat: ChatItem) => Promise<void>;
   togglePin: (experiment: string, binding?: string) => Promise<PinsState>;
   renameExperiment: (name: string) => Promise<void>;
-  changeExperimentLifecycle: (action: 'archive' | 'delete', name: string) => Promise<void>;
+  changeExperimentLifecycle: (action: 'archive' | 'recycle' | 'delete', name: string) => Promise<void>;
   openArchivesDialog: () => Promise<void>;
   inheritHistoricalExperiment: (version: number, name: string) => Promise<void>;
   openLocalFolder: (experiment: string) => Promise<void>;

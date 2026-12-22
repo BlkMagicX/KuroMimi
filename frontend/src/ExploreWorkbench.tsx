@@ -6,12 +6,12 @@ import { NodeInspector } from './NodeInspector';
 import { SpineLeafCanvas } from './SpineLeafCanvas';
 import { ChatItem, ExploreState, Plan, HostBridge, PinsState, SelectedNode } from './types';
 const planLabels: Record<string, string> = {
-  archive_experiment: '归档实验（将永久清除原始数据）',
+  archive_experiment: '归档实验（保留原始数据）',
   restore_experiment: '恢复实验',
   rename_experiment: '重命名实验',
   archive_chat: '归档对话',
   restore_chat: '恢复对话',
-  request_history: '授权此主线对话一次性查阅本机已保存的最近 100 条消息（最多 48000 字）',
+  request_history: '授权此主线对话在一小时内分页查阅此对话截至授权时的全部消息',
   goal: '修改研究目标',
   evolution_summary: '修改演进摘要',
   suggest_verdict: '裁决建议',
@@ -405,7 +405,7 @@ export function ExploreWorkbench({
       );
     }
     const effectiveMode = createMemo((): 'tree' | 'list' => (isNarrow() ? 'list' : viewPreference()));
-    const backfillBaseline = createMemo(() => head() === 1 && !headEdition()?.baseline);
+
     return (
       <div class="km-workbench">
         {/* Top Unified Toolbar */}
@@ -496,9 +496,9 @@ export function ExploreWorkbench({
               <button
                 type="button"
                 class="km-btn-evo"
-                onClick={() => setEvoModal(backfillBaseline() ? 'baseline' : 'publish')}
+                onClick={() => setEvoModal('publish')}
               >
-                {head() === 0 ? '发布主线 1' : backfillBaseline() ? '补齐实验底座' : '演进'}
+                {head() === 0 ? '发布主线 1' : '演进'}
               </button>
             )}
 
@@ -567,7 +567,7 @@ export function ExploreWorkbench({
                         setEvoModal('publish');
                       }}>核对草稿</button>
                     : <button class="accent" onClick={() => review(plan, 'accept')}>
-                        {plan.operation === 'request_history' ? '允许一次' : '确认'}
+                        {plan.operation === 'request_history' ? '授权一小时' : '确认'}
                       </button>)}
                 </div>
               </section>;

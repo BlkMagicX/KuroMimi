@@ -305,9 +305,11 @@ impl Project {
         if !found {
             return Err(StatusCode::GONE);
         }
-        let mut members = json!({"0":{"role":"admin"}});
+        let mut members = json!({});
+        let admin = a.seat(&digest(&a.admin)).ok_or(DENIED)?;
+        members[admin.to_string()] = json!({"role":"admin"});
         for (k, v) in &a.members {
-            if let Some(i) = a.seat(&digest(k)).filter(|i| *i > 0) {
+            if let Some(i) = a.seat(&digest(k)) {
                 members[i.to_string()] =
                     json!({"role":v["role"],"label":v["label"].as_str().unwrap_or("")})
             }

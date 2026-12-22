@@ -34,10 +34,8 @@ fn proof(h: &Host, workspace: &str, op: &str, a: &Value) -> Result<Value> {
     let id = device(&key)?;
     let mut proof = json!({"device":id});
     if id.is_empty()
-        || matches!(
-            op,
-            "list_experiments" | "workspace_status" | "panel_start" | "explore_state"
-        )
+        || matches!(op, "list_experiments" | "workspace_status" | "panel_start")
+            && a["overview"] != true
     {
         return Ok(proof);
     }
@@ -78,6 +76,7 @@ pub struct Connection {
     session: Session,
     selection: Value,
     pub operations: std::collections::HashMap<String, crate::lifecycle::Operation>,
+    pub uploads: std::collections::HashMap<String, crate::publication::Upload>,
     pub tickets: std::collections::HashMap<String, crate::publication::Ticket>,
 }
 impl Connection {
@@ -89,6 +88,18 @@ impl Connection {
         profile: &Value,
         op: &str,
         a: &Value,
+    ) -> Result<Value> {
+        self.rpc_stream(h, server, workspace, profile, op, a, vec![])
+    }
+    pub(crate) fn rpc_stream(
+        &mut self,
+        h: &Host,
+        server: &str,
+        workspace: &str,
+        profile: &Value,
+        op: &str,
+        a: &Value,
+        sources: Vec<fs::File>,
     ) -> Result<Value> {
         let config = h.root.join("private/ssh_config");
         let wsl = profile["transport"] != "linux";
@@ -142,7 +153,7 @@ impl Connection {
             let command = ssh_command(workspace, single);
             let spec = json!({"host":alias,"command":command,"config":config});
             if single {
-                let data = Session::once(&spec, &request)
+                let data = Session::once(&spec, &request, sources)
                     .map_err(|_| "未收到服务器确认，请先刷新核对，未自动重试。")?;
                 if let Some(error) = data["error"].as_str() {
                     return Err(error.to_string().into());
@@ -246,7 +257,7 @@ impl Connection {
             args.as_object_mut().unwrap().retain(|k, _| {
                 matches!(
                     k.as_str(),
-                    "session" | "experiment" | "component" | "planningEdition"
+                    "session" | "experiment" | "component" | "pane" | "planningEdition"
                 ) || k == "id" && a.get("planningEdition").is_some()
             })
         }
@@ -286,7 +297,7 @@ impl Connection {
             if !id.is_empty() {
                 data["sync"] = crate::reader::Local::load_id(h, server, &id, workspace)?.status();
             } else {
-                data["sync"] = json!({"enabled":crate::reader::enabled(h,server,workspace),"windows":cfg!(windows),"supported":cfg!(any(windows,target_os="macos")),"excluded":[]})
+                data["sync"] = json!({"enabled":crate::reader::enabled(h,server,workspace),"windows":cfg!(windows),"supported":cfg!(any(windows,target_os="macos",target_os="linux")),"excluded":[]})
             }
             let env = optional(&h.root.join("config/environments.json"))?;
             data["environment"] = json!(env[format!("{server}:{canonical}")]

@@ -16,8 +16,7 @@ def verify(request,home,area,send,workspace):
         token="1"*32
         send("","panel_session",dict(panelSession=token,action="claim"),False)
         return request("theory_review",ticket=p["ticket"],panelSession=token,action=action,fail=fail)
-    # Mainline planning checks the live role internally. Generic checks are forbidden.
-    send(tid, "workspace_status", dict(**area), True)
+    assert send(tid,"workspace_status",dict(**area),False)["scope"]=="bound_mainline"
     # Use the isolated host HOME for the user's local document, never the test server.
     directory=home.parent/"Documents/CPT"
     directory.mkdir(parents=True,exist_ok=True)
@@ -35,8 +34,10 @@ def verify(request,home,area,send,workspace):
     assert not updated["created"] and updated["revision"]!=original["revision"]
     plan("save_markdown",path=path,content="outdated",expectedRevision=original["revision"],fail=True)
     assert dest.read_text()==content+"补充"
+    for name in ("baseline.md","outputs/paper.tex","experiments/independent.txt","mainline.md","evolution.md","conclusion.md"):
+        assert plan("save_markdown",path=str(directory/name),content="")["created"]
     for folder in ("outputs","experiments",".explore"):
-        (directory/folder).mkdir()
+        (directory/folder).mkdir(exist_ok=True)
     (directory/"alias.md").symlink_to(dest)
     (directory/"alias").symlink_to(directory)
     for name in ["AGENTS.md","mainline.md","baseline.md","evolution.md","conclusion.md",
@@ -58,13 +59,17 @@ def verify(request,home,area,send,workspace):
     assert list((workspace/"outputs/pilot").iterdir()) == []
     plan("create_child",experiment="pilot",target="second")
     assert (workspace/"outputs/pilot/second").is_dir()
-    plan("create_child",experiment="pilot",target="second/third",fail=True)
+    plan("create_child",experiment="pilot",target="second/third")
+    assert (workspace/"outputs/pilot/second/third").is_dir()
+    assert (workspace/"experiments/pilot/second/third").is_dir()
+    plan("create_child",experiment="pilot",target="second/../outside",fail=True)
     plan("purpose",experiment="pilot",content="Updated")
     assert plan("conclusion",experiment="pilot",content="Result")["saved"] == "conclusion"
     assert (workspace/"outputs/pilot/conclusion.md").read_text() == "Result"
     saved = request("explore_state")["leaves"]["pilot"]
     assert saved.get("verdict","active") == "active" and not saved.get("included")
-    plan("summary",experiment="pilot",content="Cannot include",fail=True)
+    plan("summary",experiment="pilot",content="Private summary")
+    assert request("explore_state")["leaves"]["pilot"]["summary"]=="Private summary"
     plan("summary",experiment="study",content="Short summary")
     assert request("explore_state")["leaves"]["study"]["summary"]=="Short summary"
     (workspace/"outputs/pilot/second/evidence.md").write_text("Result")
@@ -88,8 +93,8 @@ def verify(request,home,area,send,workspace):
     history=plan("request_history",binding=chat)
     plan("read_history",ticket=history["ticket"],fail=True)
     review(history)
-    assert plan("read_history",ticket=history["ticket"])["privateExcerpts"]==[{"role":"user","text":"Private history"}]
-    plan("read_history",ticket=history["ticket"],fail=True)
+    assert plan("read_history",ticket=history["ticket"])["privateExcerpts"]==[{"role":"user","text":"Private history","continued":False}]
+    assert plan("read_history",ticket=history["ticket"],offset=8)["privateExcerpts"][0]["text"]=="history"
     for op in ["archive_chat","restore_chat"]:
         review(plan(op,binding=chat))
     goal=plan("goal",content="Specific goal")
@@ -110,7 +115,7 @@ def verify(request,home,area,send,workspace):
     nxt=plan("next_edition",mainline="Idea",baseline="Controls",evolution="Changes",basis=["study"])
     review(nxt,fail=True)
     review(nxt,"discard")
-    print("PASS bound planning, private task, one-time history, reviewed changes, no auto-publication")
+    print("PASS bound planning, private task, approved snapshot history, reviewed changes, no auto-publication")
     def verdict(**args):return request("explore_leaf_save",experiment="study",**args)
     verdict(verdict="refute")
     assert not request("explore_state")["leaves"]["study"]["included"]
@@ -153,12 +158,12 @@ def verify(request,home,area,send,workspace):
     fake_tmux.write_text("#!/bin/sh\necho probe >> \"$HOME/tmux-probes\"\nprintf 'study\\t0\\n'\n")
     fake_tmux.chmod(0o700)
     try:
-        request("experiment_prepare",experiment="study",action="archive",fail=True)
+        request("experiment_prepare",experiment="study",action="archive")
         assert checks.exists()
         checks.unlink()
         request("explore_confirm",**prepare("publish",2,docs,["study"]))
         assert not checks.exists() and path.read_bytes()==old
-        print("PASS M1 to M2 ignores live tmux names while archive still checks them")
+        print("PASS M1 to M2 ignores live tmux names and malformed session rows do not block archive")
     finally:
         fake_tmux.unlink()
     plan("create_experiment",experiment="frozen",fail=True)
@@ -209,5 +214,10 @@ def verify(request,home,area,send,workspace):
     assert lookup("documents",view="catalog")["version"]==1
     plan("save_markdown",path="~/Documents/CPT/frozen.md",content="frozen",fail=True)
     assert not (directory/"frozen.md").exists()
+    # This historical binding can still create independent personal notes.
+    frozen=plan("save_markdown",path="~/Documents/notes/frozen.tex",content="")
+    assert frozen["created"]
+    plan("save_markdown",path="~/Documents/notes/frozen.tex",content="v1",append=True,expectedRevision=frozen["revision"])
+    assert plan("read_markdown",path="~/Documents/notes/frozen.tex")["content"]=="v1"
     print("PASS M3 can discover included M1 evidence without a direct M2 basis")
     print("PASS verdict reset, basis selection, causal boundaries, frozen history and theory guard")

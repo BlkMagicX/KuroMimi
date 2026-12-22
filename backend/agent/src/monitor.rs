@@ -39,6 +39,16 @@ fn output(program: &str, args: &[&str]) -> R<String> {
         .trim_end_matches('\n')
         .into())
 }
+fn process_name(raw: &str) -> Option<&str> {
+    let name = raw.trim();
+    (!name.is_empty()
+        && !matches!(
+            name.to_ascii_lowercase().as_str(),
+            "[not found]" | "[unknown]" | "[n/a]" | "n/a" | "unknown" | "-"
+        ))
+    .then(|| name.rsplit('/').next().unwrap_or_default())
+    .filter(|s| !s.is_empty())
+}
 fn gpu(info: &mut V) {
     let mut indices = HashMap::new();
     let mut devices = vec![];
@@ -66,10 +76,7 @@ fn gpu(info: &mut V) {
         let Some(pid) = fields.next().and_then(|p| p.parse::<u32>().ok()) else {
             continue;
         };
-        let command = fields
-            .next()
-            .and_then(|p| p.rsplit('/').next())
-            .unwrap_or("—");
+        let command = fields.next().and_then(process_name).unwrap_or("—");
         let item=jobs.entry(pid).or_insert_with(||json!({"pid":pid,"user":"—","cpu":"—","mem":"—","time":"—","command":command,"devices":[]}));
         if let Some(id) = indices.get(uuid) {
             let cards = item["devices"].as_array_mut().unwrap();
@@ -84,10 +91,13 @@ fn gpu(info: &mut V) {
             .map(u32::to_string)
             .collect::<Vec<_>>()
             .join(",");
-        if let Ok(rows) = output("ps", &["-p", &pids, "-o", "pid=,user=,pcpu=,pmem=,etime="]) {
+        if let Ok(rows) = output(
+            "ps",
+            &["-p", &pids, "-o", "pid=,user=,pcpu=,pmem=,etime=,comm="],
+        ) {
             for line in rows.lines() {
                 let row = line.split_whitespace().collect::<Vec<_>>();
-                if row.len() != 5 {
+                if row.len() < 5 {
                     continue;
                 }
                 if let Some(job) = row[0]
@@ -95,6 +105,11 @@ fn gpu(info: &mut V) {
                     .ok()
                     .and_then(|pid| jobs.get_mut(&pid))
                 {
+                    if job["command"] == "—" {
+                        // comm has no arguments, even for processes owned by other users.
+                        let comm = row[5..].join(" ");
+                        job["command"] = json!(process_name(&comm).unwrap_or("进程名不可用"));
+                    }
                     for (key, v) in ["user", "cpu", "mem", "time"].iter().zip(&row[1..]) {
                         job[*key] = json!(v)
                     }
@@ -103,6 +118,19 @@ fn gpu(info: &mut V) {
         }
     }
     info["processes"] = json!(jobs.into_values().collect::<Vec<_>>());
+}
+// A cleared tmux screen may still contain color resets.
+fn visible_text(text: &str) -> bool {
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' && chars.peek() == Some(&'[') {
+            chars.next();
+            chars.by_ref().take_while(|v| *v != 'm').for_each(drop);
+        } else if !c.is_whitespace() && !c.is_control() {
+            return true;
+        }
+    }
+    false
 }
 fn sgr(text: &str) -> String {
     let mut chars = text.chars().peekable();
@@ -125,15 +153,24 @@ fn sgr(text: &str) -> String {
     out
 }
 impl Workspace {
+    pub(super) fn session_name(&self, name: &str) -> String {
+        use sha2::{Digest, Sha256};
+        let scope = format!("{}\0{name}", self.root.display());
+        format!("km-{:x}", Sha256::digest(scope.as_bytes()))
+    }
     fn panes(&self) -> R<BTreeMap<String, Vec<Vec<String>>>> {
         let fields="session_name session_path pane_id window_active pane_active pane_dead pane_current_path pane_start_path @kuromimi_task @kuromimi_title pane_current_command pane_width pane_height cursor_x cursor_y".split_whitespace().map(|s|format!("#{{{s}}}")).collect::<Vec<_>>().join("\t");
         let mut groups = BTreeMap::<String, Vec<Vec<String>>>::new();
-        let mut invalid = HashSet::new();
+        let aliases: HashMap<_, _> = self
+            .active
+            .iter()
+            .map(|n| (self.session_name(n), n))
+            .collect();
         let raw = output("tmux", &["list-panes", "-a", "-F", &fields])?;
         for line in raw.lines() {
             let r = line.split('\t').map(str::to_owned).collect::<Vec<_>>();
-            let n = &r[0];
-            if !self.active.contains(n) || !lifecycle::valid_exp(n) || n.contains('.') {
+            let n = aliases.get(&r[0]).copied().unwrap_or(&r[0]);
+            if !self.active.contains(n) || !lifecycle::valid_exp(n) {
                 continue;
             }
             if r.len() != 15
@@ -141,11 +178,10 @@ impl Workspace {
                     .strip_prefix('%')
                     .is_some_and(|v| v.parse::<u64>().is_ok())
             {
-                invalid.insert(n.clone());
                 continue;
             }
             let path = if r[5] == "1" {
-                if r[7].is_empty() && r[8] == "1" {
+                if r[7].is_empty() {
                     &r[1]
                 } else {
                     &r[7]
@@ -156,7 +192,11 @@ impl Workspace {
             let scope = || -> Option<bool> {
                 let session = fs::canonicalize(&r[1]).ok()?;
                 let cwd = fs::canonicalize(path).ok()?;
-                if session != self.root && session != self.root.join("experiments").join(n) {
+                if session != self.root
+                    && !session.starts_with(self.root.join("experiments").join(n))
+                    && !cwd.starts_with(self.root.join("experiments").join(n))
+                    && !cwd.starts_with(self.root.join("outputs").join(n))
+                {
                     return None;
                 }
                 let mut parts = cwd.strip_prefix(&self.root).ok()?.iter();
@@ -168,36 +208,27 @@ impl Workspace {
                 )
             };
             if scope() != Some(true) {
-                invalid.insert(n.clone());
                 continue;
             }
             groups.entry(n.clone()).or_default().push(r);
         }
-        groups.retain(|k, _| !invalid.contains(k));
         Ok(groups)
     }
-    fn frames(&self) -> R<BTreeMap<String, Vec<String>>> {
-        Ok(self
-            .panes()?
-            .into_iter()
-            .filter_map(|(n, panes)| {
-                panes
-                    .into_iter()
-                    .filter(|p| p[3] == "1" && p[9] != "nvitop" && p[10] != "nvitop")
-                    .max_by_key(|p| p[4] == "1")
-                    .map(|p| (n, p))
-            })
-            .collect())
+    pub fn running_in(&self, experiment: &str) -> bool {
+        self.panes()
+            .ok()
+            .and_then(|mut groups| groups.remove(experiment))
+            .is_some_and(|rows| rows.iter().any(|p| busy(p)))
     }
     pub fn busy(&self) -> R<Vec<String>> {
         if self.role == "pending" || self.active.is_empty() {
             return Ok(vec![]);
         }
         Ok(self
-            .frames()
+            .panes()
             .unwrap_or_default()
             .into_iter()
-            .filter(|(_, p)| busy(p))
+            .filter(|(_, rows)| rows.iter().any(|p| busy(p)))
             .map(|v| v.0)
             .collect())
     }
@@ -225,7 +256,16 @@ impl Workspace {
         if op == "gpu_status" || a["component"] == "gpu" {
             return Ok(info);
         }
-        let frames = self.frames()?;
+        let groups = self.panes()?;
+        let frames = groups
+            .iter()
+            .filter_map(|(name, rows)| {
+                rows.iter()
+                    .filter(|p| p[9] != "nvitop" && p[10] != "nvitop")
+                    .max_by_key(|p| (busy(p), p[8] == "1", p[3] == "1", p[4] == "1"))
+                    .map(|p| (name.clone(), p))
+            })
+            .collect::<BTreeMap<_, _>>();
         let session = get(a, "session");
         let exp = get(a, "experiment");
         check(
@@ -244,21 +284,60 @@ impl Workspace {
                 .or_else(|| self.active.first())
                 .map_or("", String::as_str)
         };
-        let pane = frames.get(target);
+        let rows = groups
+            .get(target)
+            .into_iter()
+            .flatten()
+            .filter(|p| p[9] != "nvitop" && p[10] != "nvitop")
+            .collect::<Vec<_>>();
+        let selected = get(a, "pane");
+        let pane = if selected.is_empty() {
+            frames.get(target).copied()
+        } else {
+            rows.iter().copied().find(|p| p[2] == selected)
+        };
+        info["tasks"] = json!(rows
+            .iter()
+            .map(|p| json!({"id":p[2],"command":p[10],"running":busy(p),"finished":p[5]=="1"}))
+            .collect::<Vec<_>>());
+        info["pane"] = json!(pane.map(|p| &p[2]));
         let status = json!({"connected":true,"experiments":self.active,"experiment":target,"sessions":frames.keys().collect::<Vec<_>>(),"selected":if pane.is_some(){target}else{""},"frames":[],"running":pane.is_some_and(|p|busy(p))});
         info.as_object_mut()
             .unwrap()
             .extend(status.as_object().unwrap().clone());
         if let Some(p) = pane.filter(|_| matches!(op, "monitor_frame" | "terminal_output")) {
-            let text = output(
-                "tmux",
-                &["capture-pane", "-p", "-e", "-S", "-120", "-t", &p[2]],
-            )?;
+            let capture = |id: &str| {
+                output(
+                    "tmux",
+                    &["capture-pane", "-p", "-e", "-S", "-120", "-t", id],
+                )
+                .map(|text| sgr(&text))
+            };
+            let mut p = p;
+            let mut text = capture(&p[2])?;
+            if selected.is_empty() && !visible_text(&text) {
+                // Only inspect the filtered panes of this experiment. Never change tmux focus.
+                for other in rows.iter().copied() {
+                    if other[2] == p[2] {
+                        continue;
+                    }
+                    if let Ok(candidate) = capture(&other[2]) {
+                        if visible_text(&candidate) {
+                            p = other;
+                            text = candidate;
+                            info["pane"] = json!(p[2]);
+                            info["running"] = json!(busy(p));
+                            break;
+                        }
+                    }
+                }
+            }
             check(
-                self.frames()?.get(target).is_some_and(|row| row[2] == p[2]),
+                self.panes()?
+                    .get(target)
+                    .is_some_and(|rows| rows.iter().any(|row| row[2] == p[2] && row[0] == p[0])),
                 "监控会话已变化。",
             )?;
-            let text = sgr(&text);
             let text = text
                 .lines()
                 .skip(text.lines().count().saturating_sub(600))
@@ -275,15 +354,18 @@ impl Workspace {
 }
 fn busy(p: &[String]) -> bool {
     p[5] == "0"
-        && !matches!(
-            p[10].trim_start_matches('-'),
-            "" | "bash" | "sh" | "zsh" | "fish" | "dash" | "tmux" | "login" | "nvitop"
-        )
+        && (p[8] == "1"
+            || !matches!(
+                p[10].trim_start_matches('-'),
+                "" | "bash" | "sh" | "zsh" | "fish" | "dash" | "tmux" | "login" | "nvitop"
+            ))
 }
 impl Workspace {
-    pub fn task(&self, op: &str, name: &str, cmd: &str) -> R<V> {
+    pub fn task(&self, op: &str, a: &V, cmd: &str) -> R<V> {
+        let name = field(a, "experiment")?;
+        let selected = get(a, "pane");
         check(
-            self.active.iter().any(|n| n == name) && !name.contains('.'),
+            self.active.iter().any(|n| n == name) && lifecycle::valid_exp(name),
             "请选择当前实验。",
         )?;
         let groups = self.panes()?;
@@ -293,6 +375,15 @@ impl Workspace {
             .flatten()
             .filter(|row| row[8] == "1")
             .collect::<Vec<_>>();
+        let existing = managed.first().map(|p| p[0].as_str());
+        let managed = managed
+            .into_iter()
+            .filter(|p| selected.is_empty() || p[2] == selected)
+            .collect::<Vec<_>>();
+        check(
+            selected.is_empty() || managed.len() == 1,
+            "任务窗格已变化，请刷新。",
+        )?;
         if op == "stop_experiment" {
             check(
                 managed.len() == 1 && managed[0][5] == "0",
@@ -301,7 +392,9 @@ impl Workspace {
             output("tmux", &["send-keys", "-t", &managed[0][2], "C-c"])?;
             return Ok(json!({"session":name,"interrupt_requested":true}));
         }
-        if rows.is_some() {
+        let additional = op == "start_experiment" && a["additional"] == true;
+        check(!additional || selected.is_empty(), "新任务不能指定旧窗格。")?;
+        if !managed.is_empty() && !additional {
             check(
                 op == "resume_experiment" && managed.len() == 1,
                 "已有同名会话。",
@@ -315,9 +408,15 @@ impl Workspace {
   sleep 0.1
 done
 exit 1"#;
-        let target = format!("={name}:");
-        let mut args = if rows.is_none() {
-            vec!["new-session", "-s", name]
+        let alias = self.session_name(name);
+        let session = managed
+            .first()
+            .map(|p| p[0].as_str())
+            .or(existing)
+            .unwrap_or(alias.as_str());
+        let target = format!("={session}:");
+        let mut args = if existing.is_none() {
+            vec!["new-session", "-s", session]
         } else {
             vec!["new-window", "-t", &target]
         };
@@ -338,7 +437,7 @@ exit 1"#;
         for (k, v) in [("remain-on-exit", "on"), ("@kuromimi_task", "1")] {
             output("tmux", &["set-option", "-p", "-t", &pane, k, v])?;
         }
-        if let Some(old) = managed.first() {
+        if let Some(old) = managed.first().filter(|_| !additional) {
             output("tmux", &["select-window", "-t", &pane])?;
             if output(
                 "tmux",
@@ -354,6 +453,25 @@ exit 1"#;
                 output("tmux", &["kill-pane", "-t", &old[2]])?;
             }
         }
-        Ok(json!({"session":name,"pane":pane,"state":if rows.is_none(){"started"}else{"resumed"}}))
+        Ok(
+            json!({"session":name,"pane":pane,"state":if managed.is_empty() || additional {"started"}else{"resumed"}}),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn empty_terminal_ignores_color_and_whitespace() {
+        assert!(!visible_text("\x1b[0m  \n\x1b[38;5;2m"));
+        assert!(visible_text("\x1b[38;5;2m训练\x1b[0m"));
+    }
+    #[test]
+    fn gpu_names_ignore_driver_placeholders() {
+        for value in ["[Not Found]", "[N/A]", "", "unknown"] {
+            assert_eq!(process_name(value), None);
+        }
+        assert_eq!(process_name("/opt/venv/bin/python3"), Some("python3"));
     }
 }

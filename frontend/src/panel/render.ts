@@ -2,12 +2,12 @@ import { markdownMath, reportMath, texArticle, typeset } from './math';
 // One offline rendering surface for Sync, Explore, drafts and evidence exports.
 import DOMPurify from 'dompurify';
 import { csvParseRows, tsvParseRows } from 'd3-dsv';
-import { unzipSync } from 'fflate';
+import { wordPages } from './word';
 import { decode as decodeTiff } from 'tiff';
-import { from64, icon, input, node, renderer } from './panel';
+import { ask, from64, icon, input, node, renderer } from './panel';
 
 export const extOf = (path: string) => path.split('.').pop().toLowerCase();
-export const imageTypes = { png: 'png', jpg: 'jpeg', jpeg: 'jpeg', webp: 'webp', svg: 'svg+xml', tif: 'tiff', tiff: 'tiff' };
+export const imageTypes = { gif: 'gif', png: 'png', jpg: 'jpeg', jpeg: 'jpeg', webp: 'webp', svg: 'svg+xml', tif: 'tiff', tiff: 'tiff' };
 export interface RenderTarget {
   body: HTMLElement;
   locator?: string;
@@ -41,21 +41,40 @@ function raster(page, scale: number) {
   canvas.height = Math.ceil(viewport.height);
   return { canvas, job: page.render({ canvas, viewport }) };
 }
-export async function pdfPages(data: string) {
+export function pageSelection(value:string, total:number) {
+  const selected=new Set<number>();
+  for(const part of value.split(/[,，]/)){
+    const match=part.trim().match(/^(\d+)(?:\s*-\s*(\d+))?$/);
+    if(!match)throw Error('请输入页码或范围，例如 1, 3-5。');
+    const first=Number(match[1]),last=Number(match[2] || match[1]);
+    if(first<1 || last<first || last>total)throw Error('页码超出文档范围。');
+    for(let i=first;i<=last;i++)selected.add(i);
+  }
+  return [...selected];
+}
+export async function pdfPages(data: string | Uint8Array, choose?: (total:number)=>Promise<string>, deliver?: (images:string[],numbers:number[])=>Promise<void>) {
   await renderer('pdf');
-  const task = openPdf(from64(data));
+  const task = openPdf(typeof data === 'string' ? from64(data) : data);
   const pages: string[] = [];
   try {
     const pdf = await task.promise;
-    if (pdf.numPages > 8) throw Error('一次最多引用 8 页，请改选较短的文档。');
-    for (let i = 1; i <= pdf.numPages; i++) {
+    const selection=choose?await choose(pdf.numPages):'1-'+Math.min(8,pdf.numPages);
+    if (!selection) return [];
+    const numbers:number[]=[];
+    let bytes=0;
+    for (const i of pageSelection(selection,pdf.numPages)) {
       const page = await pdf.getPage(i);
       const unit = page.getViewport({ scale: 1 });
       const { canvas, job } = raster(page, 1500 / Math.max(unit.width, unit.height));
       await job.promise;
-      pages.push(canvas.toDataURL('image/png').split(',')[1]);
+      const image=canvas.toDataURL('image/png').split(',')[1];
+      if(deliver && pages.length && (pages.length===8 || bytes+image.length>=(12<<20)-128)){
+        await deliver(pages,numbers);pages.length=0;numbers.length=0;bytes=0;
+      }
+      numbers.push(i);pages.push(image);bytes+=image.length;
       page.cleanup();
     }
+    if(deliver && pages.length) await deliver(pages,numbers);
     return pages;
   } finally {
     await task.destroy();
@@ -392,14 +411,24 @@ function tiffCanvas(bytes: Uint8Array) {
 }
 
 // Extract the main Word story only. No embedded objects or external relationships.
-function wordText(bytes: Uint8Array) {
-  const name = 'word/document.xml';
-  const xml = unzipSync(bytes, { filter: f => f.name === name && f.originalSize <= 8 << 20 })[name];
-  if (!xml) throw Error('无法读取 Word 正文，或正文超过 8 MiB。');
-  const doc = new DOMParser().parseFromString(new TextDecoder().decode(xml), 'application/xml');
-  const paragraphs = Array.from(doc.getElementsByTagNameNS('*', 'p'));
-  if (!paragraphs.length) throw Error('未找到可显示的 Word 正文。');
-  return paragraphs.map(p => Array.from(p.getElementsByTagNameNS('*', 't'), t => t.textContent).join('')).join('\n');
+function wordPreview(bytes: Uint8Array, body: HTMLElement, tools: HTMLElement) {
+  const pages = wordPages(bytes);
+  const page = node('pre', null, 'source-text');
+  const more = node('button','继续加载正文');
+  more.type = 'button';
+  function read() {
+    const next = pages.next();
+    if (next.done) {
+      more.remove();
+      if (!page.textContent) throw Error('未找到可显示的 Word 正文。');
+    } else page.append(String(next.value));
+  }
+  more.onclick = () => {
+    try { read(); } catch { more.replaceWith(node('small','正文读取中断。')); }
+  };
+  tools.append(more);
+  body.replaceChildren(page);
+  read();
 }
 
 function notebook(text: string) {
@@ -433,15 +462,45 @@ function notebook(text: string) {
   return view;
 }
 
-function records(text: string) {
-  const items = text.split(/\r?\n/).filter(s => s.trim()).map(s => {
-    const value = JSON.parse(s);
-    return value && typeof value === 'object' && !Array.isArray(value) ? value : { value };
-  });
-  const keys = [...new Set<string>(items.flatMap(o => Object.keys(o)))];
-  if (!keys.length || keys.length > 150 || keys.length * items.length > 1000000) return;
-  return [keys, ...items.map(o => keys.map(k =>
-    !Object.hasOwn(o, k) ? '' : typeof o[k] === 'string' ? o[k] : JSON.stringify(o[k])))];
+// Keep only visible lines in the DOM when a record set is too wide for
+// the table. The source toggle always exposes the unmodified original.
+function virtualLines(lines: string[]) {
+  if (lines.length < 200) return node('pre', lines.join('\n'), 'source-text');
+  const viewport = node('div'), spacer = node('div'), block = node('pre');
+  const step = 22;
+  viewport.tabIndex = 0;
+  viewport.style.cssText = 'overflow:auto;height:min(65vh,720px)';
+  const height = Math.min(lines.length * step, 16000000);
+  spacer.style.cssText = 'position:relative;height:' + height + 'px';
+  block.style.cssText = 'position:absolute;white-space:pre;margin:0;padding:0;line-height:22px';
+  function draw() {
+    const count = Math.ceil((viewport.clientHeight || 720) / step);
+    const position = viewport.scrollTop / Math.max(1, height - viewport.clientHeight);
+    const index = Math.floor(position * Math.max(0, lines.length - count));
+    const start = Math.max(0, index-5);
+    block.style.top = Math.max(0, viewport.scrollTop - (index-start)*step) + 'px';
+    block.textContent = lines.slice(start, index+count+5).join('\n');
+  }
+  viewport.onscroll = draw;
+  spacer.append(block);
+  viewport.append(spacer);
+  draw();
+  return viewport;
+}
+function records(text:string,body:HTMLElement,tools:HTMLElement) {
+  const lines = text.split(/\r?\n/).filter(s => s.trim());
+  const items = [], keys = new Set<string>();
+  for (const line of lines) {
+    const parsed = JSON.parse(line);
+    const row = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {value:parsed};
+    for (const key of Object.keys(row)) keys.add(key);
+    if (keys.size > 150 || keys.size * lines.length > 1000000) return virtualLines(lines);
+    items.push(row);
+  }
+  if (!keys.size) return virtualLines(lines);
+  const header = [...keys];
+  table([header,...items.map(o => header.map(k =>
+    !Object.hasOwn(o, k) ? '' : typeof o[k] === 'string' ? o[k] : JSON.stringify(o[k])))],body,tools);
 }
 
 function patch(text: string) {
@@ -454,31 +513,57 @@ function patch(text: string) {
 }
 
 function table(rows: string[][], body: HTMLElement, tools: HTMLElement) {
-  if (!rows?.length || rows[0].length > 1000) throw Error();
+  if (!rows?.length) throw Error();
+  if (rows.some(row => row.length > 1000)) {
+    body.replaceChildren(node('small','表格列数过多，按纯文本显示。'),node('pre',rows.map(r=>r.join('\t')).join('\n')));
+    return;
+  }
   tablePreview(rows, body, tools);
 }
-// Only a deliberate action runs a self-contained report. No same-origin
-// privilege, host bridge, popups, downloads, or external subresources.
+// Running scripts and granting network access are separate actions.
+// Neither grants same-origin privilege, host access, popups or downloads.
 function interactiveReport(source: string, body: HTMLElement, tools: HTMLElement, reset: () => void) {
   const run = node('button', '运行交互');
   run.title = '仅运行可信文件中的内嵌脚本，不加载外部依赖';
   run.type = 'button';
-  run.onclick = () => {
+  function start(origins: string[]) {
     const frame = node('iframe', null, 'report-frame');
     frame.title = '交互式 HTML 预览';
     frame.setAttribute('sandbox', 'allow-scripts');
     frame.referrerPolicy = 'no-referrer';
-    const policy = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; " +
-      "img-src data: blob:; media-src data: blob:; font-src data:; base-uri 'none'; form-action 'none'";
+    const allow = origins.join(' ');
+    const policy = `default-src 'none'; script-src 'unsafe-inline' ${allow}; style-src 'unsafe-inline' ${allow}; ` +
+      `img-src data: blob: ${allow}; media-src data: blob: ${allow}; font-src data: ${allow}; base-uri 'none'; form-action 'none'`;
     frame.srcdoc = '<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="' +
       policy + '"><meta name="referrer" content="no-referrer">' + source;
     const stop = node('button', '返回静态预览');
     stop.type = 'button';
     stop.onclick = reset;
-    tools.replaceChildren(stop, node('small', '仅限内嵌资源'));
+    tools.replaceChildren(stop, node('small', origins.length ? '已授权外部资源' : '仅限内嵌资源'));
     body.replaceChildren(frame);
   };
+  run.onclick = () => start([]);
   tools.append(run);
+  // A template is inert. Inspecting the report must not download dependencies.
+  const template = node('template');
+  template.innerHTML = source;
+  const origins = new Set<string>();
+  for (const element of template.content.querySelectorAll('script[src],link[rel=stylesheet][href],img[src],video[src],audio[src],source[src]')) {
+    try {
+      const url = new URL(element.getAttribute('src') || element.getAttribute('href'));
+      if (url.protocol === 'https:' && !url.username && !url.password && /^https:\/\/[a-z0-9.-]+(:\d+)?$/i.test(url.origin))
+        origins.add(url.origin);
+    } catch { /* Relative and malformed URLs are not granted access. */ }
+  }
+  if (origins.size) {
+    const trust = node('button', '授权外部资源');
+    trust.type = 'button';
+    trust.onclick = async () => {
+      const list = [...origins];
+      if (await ask('仅本次运行信任这些来源？', '外部脚本可读取报告内容并发送请求。宿主可能进一步限制网络访问。\n' + list.join('\n')) && trust.isConnected) start(list);
+    };
+    tools.append(trust);
+  }
 }
 function html(text: string) {
   const result = report(text);
@@ -505,8 +590,8 @@ register('md markdown', 'document', { math: true, format: markdown });
 register('tex latex', 'document', { math: true, format: texArticle });
 register('html htm', 'code', { math: true, format: html });
 register('ipynb', 'code', { math: true, format: notebook });
-register('json', 'code', { format: s => node('pre', JSON.stringify(JSON.parse(s), null, 2)) });
-register('jsonl', 'code', { format: (s, b, t) => table(records(s), b, t) });
+register('json', 'code', { format: s => virtualLines(JSON.stringify(JSON.parse(s), null, 2).split('\n')) });
+register('jsonl', 'code', { format: records });
 register('csv', 'spreadsheet', { format: (s, b, t) => table(csvParseRows(s), b, t) });
 register('tsv', 'spreadsheet', { format: (s, b, t) => table(tsvParseRows(s), b, t) });
 register('diff patch', 'code', { format: patch });
@@ -593,7 +678,8 @@ export async function renderContent(target: RenderTarget, path: string, data: Pr
     target.dispose = visualPreview(data, ext, body, tools, target.locator);
     return;
   }
-  let text = typeof data === 'string' ? data : ext === 'docx' ? wordText(data)
+  if (ext === 'docx' && typeof data !== 'string') return wordPreview(data, body, tools);
+  let text = typeof data === 'string' ? data
     : new TextDecoder('utf-8', { fatal: true }).decode(data);
   if (text.includes('\0')) throw Error('此文件暂不支持在线预览。');
   if (math && (ext === 'tex' || ext === 'latex' || /[\\$]/.test(text)))
@@ -610,12 +696,34 @@ export async function renderContent(target: RenderTarget, path: string, data: Pr
   location.onclick=()=>{located=!located;text=located?fragment:full;raw=false;draw()};
   const toggle = node('button', '原文', 'source-toggle');
   toggle.type = 'button';
-  let raw = false;
+  let raw = false, page = 0;
   function draw() {
     body.replaceChildren();
     tools.replaceChildren();
     if(unavailable)tools.append(node('small','定位失效 · 已打开全文'));
     else if(target.locator){location.textContent=located?'查看全文':'返回引用位置';tools.append(location);}
+    // Keep large publication previews responsive, including comparisons and detached views.
+    if (['md','markdown','tex','latex','txt'].includes(ext) && text.length > 1024 * 1024) {
+      const width = 64000, pages = Math.ceil(text.length / width);
+      const boundary = (index:number) =>
+        /[\uDC00-\uDFFF]/.test(text.charAt(index)) ? index - 1 : index;
+      const previous = node('button','上一段'), next = node('button','下一段');
+      const jump = input('跳到段落',String(page + 1));
+      previous.type = next.type = 'button';
+      previous.disabled = page === 0;
+      next.disabled = page >= pages - 1;
+      previous.onclick = () => { page--; draw(); };
+      next.onclick = () => { page++; draw(); };
+      jump.type = 'number';
+      jump.min = '1';
+      jump.max = String(pages);
+      jump.style.width = '6em';
+      jump.onchange = () => { page = Math.max(0,Math.min(pages-1,Math.floor(Number(jump.value)||1)-1)); draw(); };
+      tools.append(previous, jump, node('small','/ ' + pages + ' 段 · 长文原文'), next);
+      body.append(node('pre', text.slice(boundary(page*width),boundary((page+1)*width)), 'source-text'));
+      body.scrollTop = 0;
+      return;
+    }
     if (format && text.trim()) {
       toggle.textContent = raw ? '预览' : '原文';
       tools.append(toggle);

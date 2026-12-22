@@ -10,6 +10,26 @@ pub fn environments() -> V {
                 }
             }
         };
+        if let Ok(root) = std::env::current_dir() {
+            for v in [".venv", "venv", "env"] {
+                add(root.join(v));
+            }
+        }
+        // Optional list of virtual environment directories managed by the remote user.
+        if let Ok(lines) = fs::read_to_string(home.join(".config/kuromimi/environments.txt")) {
+            for line in lines
+                .lines()
+                .map(str::trim)
+                .filter(|s| !s.starts_with('#') && !s.is_empty())
+            {
+                add(line.into());
+            }
+        }
+        if let Ok(entries) = fs::read_dir(home.join(".virtualenvs")) {
+            for e in entries.flatten() {
+                add(e.path());
+            }
+        }
         for dir in [
             ".conda",
             "anaconda3",
@@ -40,14 +60,43 @@ pub fn registry(reg: &Path, op: &str, a: &V, proof: &V) -> R<V> {
     } else {
         json!({})
     };
+    use sha2::{Digest, Sha256};
+    let hash = |s: &str| URL_SAFE_NO_PAD.encode(Sha256::digest(s.as_bytes()));
+    let pointer = reg.join("access-root");
+    let base = if pointer.try_exists()? {
+        PathBuf::from(fs::read_to_string(pointer)?.trim())
+    } else {
+        reg.join("access")
+    };
     if op == "list_workspaces" {
-        return Ok(json!({"workspaces":map}));
+        let mut result = json!({"workspaces":map});
+        for (id, path) in map.as_object().ok_or("Invalid registry")? {
+            if valid(id) {
+                if let Ok(acl) = read(base.join(format!("{id}.json"))) {
+                    if acl["workspace"] == *path && acl["label"].is_string() {
+                        result["labels"][id] = acl["label"].clone();
+                    }
+                }
+            }
+        }
+        return Ok(result);
     }
     let root = std::env::current_dir()?;
-    let id = field(a, "id")?;
+    let label = field(a, "id")?;
+    let generated;
+    let id = if label.len() <= 180
+        && label
+            .chars()
+            .all(|c| c.is_alphanumeric() || "_-".contains(c))
+    {
+        label
+    } else {
+        generated = format!("ws-{}", hash(label));
+        &generated
+    };
     check(
-        !id.is_empty()
-            && id.chars().all(|c| c.is_alphanumeric() || "_-".contains(c))
+        !label.trim().is_empty()
+            && !label.chars().any(char::is_control)
             && root.parent().is_some()
             && a["workspace"] == json!(root),
         "请核对工作区。",
@@ -63,12 +112,12 @@ pub fn registry(reg: &Path, op: &str, a: &V, proof: &V) -> R<V> {
         field(proof, "signature")?,
         "kuromimi-workspace",
     )?;
-    let pointer = reg.join("access-root");
-    let base = if pointer.try_exists()? {
-        PathBuf::from(fs::read_to_string(pointer)?.trim())
-    } else {
-        reg.join("access")
-    };
+    let action = get(a, "succession");
+    let isolated = a["isolated"] == true;
+    let binding = reg.join(format!(
+        ".owner-{}.json",
+        hash(root.to_str().ok_or("Invalid path")?)
+    ));
     check(
         base.is_absolute() && !base.starts_with(&root),
         "Invalid access root",
@@ -83,11 +132,58 @@ pub fn registry(reg: &Path, op: &str, a: &V, proof: &V) -> R<V> {
         if exists {
             record = read(&acl)?;
             check(
-                record["admin"] == actor
+                (record["admin"] == actor || action == "accept")
                     && record["id"] == id
                     && record["workspace"] == json!(root),
                 "仅原管理员可以更改工作区注册。",
             )?;
+        }
+        if !action.is_empty() {
+            check(
+                op == "register_workspace"
+                    && exists
+                    && map[id] == json!(root)
+                    && record["isolated"] != true
+                    && a["accessRevision"].is_string()
+                    && record["accessRevision"] == a["accessRevision"],
+                "授权记录已变化，请刷新。",
+            )?;
+            match action {
+                "nominate" => {
+                    let key = field(a, "target")?;
+                    check(
+                        key != actor && record["members"][key]["role"] == "full",
+                        "只能指定已有完整权限的设备。",
+                    )?;
+                    record["successor"] = json!(key);
+                }
+                "cancel" => {
+                    record.as_object_mut().unwrap().remove("successor");
+                }
+                "accept" => {
+                    check(
+                        record["successor"] == actor && record["members"][actor]["role"] == "full",
+                        "本机未获管理员接管授权。",
+                    )?;
+                    let admin = field(&record, "admin")?.to_owned();
+                    if record.get("activityOwner").is_none() {
+                        record["activityOwner"] = json!(admin);
+                    }
+                    tree::publish::slots(&mut record)?;
+                    record["members"].as_object_mut().unwrap().remove(actor);
+                    record["members"][&admin] = json!({"role":"full","label":""});
+                    record["admin"] = json!(actor);
+                    record.as_object_mut().unwrap().remove("successor");
+                    record.as_object_mut().unwrap().remove("invitations");
+                }
+                _ => return Err("无效的管理员操作。".into()),
+            }
+            record["accessRevision"] = json!(format!(
+                "{:032x}",
+                SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
+            ));
+            write(&acl, &serde_json::to_vec(&record)?)?;
+            return Ok(json!({"workspaces":map,"id":id}));
         }
         if op == "register_workspace" {
             for (k, v) in map.as_object().ok_or("Invalid registry")? {
@@ -96,13 +192,48 @@ pub fn registry(reg: &Path, op: &str, a: &V, proof: &V) -> R<V> {
                     if id == k {
                         p == root && exists
                     } else {
-                        !p.starts_with(&root) && !root.starts_with(p)
+                        if p.starts_with(&root) || root.starts_with(p) {
+                            // Only explicitly private trees may overlap, outside all managed roots.
+                            let other = read(base.join(format!("{k}.json")))?;
+                            let (parent, child) = if p.starts_with(&root) {
+                                (root.as_path(), p)
+                            } else {
+                                (p, root.as_path())
+                            };
+                            valid(k)
+                                && other["workspace"] == *v
+                                && other["admin"] == actor
+                                && other["isolated"] == true
+                                && other["members"] == json!({})
+                                && (if exists {
+                                    record["isolated"] == true
+                                } else {
+                                    isolated
+                                })
+                                && child.starts_with(parent.join("workspaces"))
+                                && child != parent.join("workspaces")
+                        } else {
+                            true
+                        }
                     },
                     "工作区 ID 已占用或目录重叠。",
                 )?;
             }
             if !exists {
-                if safe(".explore")?.exists() {
+                let mut previous = V::Null;
+                if binding.try_exists()? {
+                    previous = read(&binding)?;
+                    check(
+                        previous["workspace"] == json!(root) && previous["admin"] == actor,
+                        "请使用最近一次取消注册的管理员设备。",
+                    )?;
+                    if safe(".explore")?.exists() {
+                        check(
+                            previous["revision"] == read(".explore/index.json")?["revision"],
+                            "注销后科研记录发生变化，请核对归属。",
+                        )?;
+                    }
+                } else if safe(".explore")?.exists() {
                     check(
                         read(".explore/index.json")?["devices"][0] == actor,
                         "请使用原发布设备注册。",
@@ -118,12 +249,36 @@ pub fn registry(reg: &Path, op: &str, a: &V, proof: &V) -> R<V> {
                     s.into()
                 };
                 record = json!({"workspace":root,"id":id,"admin":actor,"root":native,"members":{},"accessRevision":format!("{:032x}",SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos())});
+                if id != label {
+                    record["label"] = json!(label);
+                }
+                if isolated {
+                    record["isolated"] = json!(true);
+                }
+                if previous["id"] == id {
+                    for key in ["memberOrder", "activityOwner"] {
+                        if let Some(value) = previous.get(key) {
+                            record[key] = value.clone();
+                        }
+                    }
+                }
                 write(&acl, &serde_json::to_vec(&record)?)?;
             }
             map[id] = json!(root);
         } else {
             check(exists && map[id] == json!(root), "注册记录不匹配。")?;
             map.as_object_mut().unwrap().remove(id);
+            // Retain only verified ownership and activity slots, never stale grants or invites.
+            let mut owner = json!({"id":id,"workspace":root,"admin":actor});
+            if safe(".explore")?.exists() {
+                owner["revision"] = read(".explore/index.json")?["revision"].clone();
+            }
+            for key in ["memberOrder", "activityOwner"] {
+                if let Some(value) = record.get(key) {
+                    owner[key] = value.clone();
+                }
+            }
+            write(&binding, &serde_json::to_vec(&owner)?)?;
             fs::remove_file(&acl)?;
         }
         if let Err(e) = write(&index, &serde_json::to_vec_pretty(&map)?) {
@@ -134,13 +289,103 @@ pub fn registry(reg: &Path, op: &str, a: &V, proof: &V) -> R<V> {
             }
             return Err(e);
         }
-        Ok(json!({"workspaces":map}))
+        Ok(json!({"workspaces":map,"id":id}))
     })();
     fs::remove_dir(&guard)?;
     result
 }
 fn ok(s: &str) -> V {
     json!({"output":s,"exit":0,"truncated":false})
+}
+// Match the experiment path component, not a prefix of a different active
+// experiment (including a name reused with an edition-specific directory key).
+fn mentions_history(line: &str, past: &HashMap<String, usize>) -> bool {
+    let lower = fold(line);
+    ["experiments/", "outputs/"].iter().any(|folder| {
+        lower.match_indices(folder).any(|(i, _)| {
+            let path = &lower[i + folder.len()..];
+            past.keys().any(|n| {
+                path.strip_prefix(n).is_some_and(|rest| {
+                    rest.is_empty()
+                        || rest.starts_with(|c: char| !c.is_alphanumeric() && !"_-.+".contains(c))
+                })
+            })
+        })
+    })
+}
+
+// Parse literal path operations independently of shell expansion. A cleanup
+// group is accepted only if every operand is below an active experiment.
+fn literal_cleanup(line: &str, active: &[String]) -> bool {
+    let line = line.trim().trim_end_matches(';');
+    line.split("&&")
+        .flat_map(|part| part.split(';'))
+        .all(|part| {
+            let mut words = part.split_ascii_whitespace();
+            if !matches!(words.next(), Some("rm" | "rmdir" | "unlink")) {
+                return false;
+            }
+            let mut seen = false;
+            for word in words {
+                if !seen
+                    && (word == "--"
+                        || word.starts_with('-') && word[1..].chars().all(|c| "fvrRd".contains(c)))
+                {
+                    continue;
+                }
+                let p = word.trim_end_matches('/');
+                if !p
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || "_-./+".contains(c))
+                {
+                    return false;
+                }
+                let mut components = p.split('/');
+                if !matches!(components.next(), Some("experiments" | "outputs"))
+                    || !components
+                        .next()
+                        .is_some_and(|name| active.iter().any(|n| n == name))
+                {
+                    return false;
+                }
+                let parts = components.collect::<Vec<_>>();
+                if parts.is_empty() || !parts.iter().all(|c| valid(c)) || safe(p).is_err() {
+                    return false;
+                }
+                seen = true;
+            }
+            seen
+        })
+}
+// Read-only access to managed texts through fixed utilities. This does not
+// grant access to the private index, archives or a later edition.
+fn literal_document_read(cmd: &str, head: usize) -> bool {
+    if !cmd
+        .chars()
+        .all(|c| c.is_alphanumeric() || " _.-/".contains(c))
+    {
+        return false;
+    }
+    let mut words = cmd.split_whitespace();
+    if !matches!(words.next(), Some("cat" | "head" | "tail" | "wc")) {
+        return false;
+    }
+    let mut found = false;
+    for path in words {
+        if matches!(path, "--" | "-c" | "-l" | "-w") {
+            continue;
+        }
+        let pieces = path.split('/').collect::<Vec<_>>();
+        if !(path == "core/mainline.md"
+            || matches!(&pieces[..],
+            [".explore",k,"mainline.md"|"baseline.md"|"evolution.md"] if k.parse::<usize>().is_ok_and(|v|v>0&&v<=head&&v.to_string()==*k)))
+            || !safe(path).is_ok_and(|p| p.is_file())
+        {
+            return false;
+        }
+        found = true;
+    }
+    found
 }
 impl Workspace {
     fn layout(&self, op: &str, a: &V) -> R<V> {
@@ -159,7 +404,18 @@ impl Workspace {
         let args = list(&a["arguments"]).collect::<Vec<_>>();
         for pair in args.chunks(2) {
             let value = pair.get(1).and_then(|v| v.as_str()).ok_or("缺少目录名。")?;
-            check(valid(value) && !value.starts_with("__"), "无效的目录名。")?;
+            check(
+                value.split('/').all(|part| {
+                    valid(part)
+                        && !part.starts_with('~')
+                        && !part.chars().any(char::is_control)
+                        && !matches!(
+                            fold(part).as_str(),
+                            "__pycache__" | "node_modules" | "venv" | "raw"
+                        )
+                }),
+                "无效的目录名。",
+            )?;
             match pair[0].as_str() {
                 Some("--condition") => condition = value,
                 Some("--module") => module = value,
@@ -174,10 +430,7 @@ impl Workspace {
         check(
             condition.is_empty()
                 || matches!(area, "output" | "features")
-                    && !matches!(
-                        fold(condition).as_str(),
-                        "raw" | "fig" | "tab" | "report" | "venv" | "node_modules"
-                    ),
+                    && !matches!(fold(condition).as_str(), "raw" | "venv" | "node_modules"),
             "无效的子实验名。",
         )?;
         let mut dirs = vec![];
@@ -192,8 +445,7 @@ impl Workspace {
                 )?;
                 let exists = self.active.iter().any(|x| x == n);
                 check(
-                    (exists || !n.contains('.') && area == "experiment")
-                        && (op != "create_experiment" || !exists),
+                    (exists || area == "experiment") && (op != "create_experiment" || !exists),
                     "实验已存在或名称无效。",
                 )?;
                 let code = Path::new("experiments").join(n);
@@ -213,12 +465,7 @@ impl Workspace {
             "method" if valid(n) && !n.eq_ignore_ascii_case("mainline.md") => {
                 Path::new("core").join(n)
             }
-            "model" | "features"
-                if valid(n)
-                    && n.rsplit_once("-M").is_some_and(|(prefix, num)| {
-                        !prefix.is_empty() && num.parse::<u32>().is_ok_and(|i| i > 0)
-                    }) =>
-            {
+            "model" | "features" if valid(n) => {
                 let p = Path::new("models").join(n);
                 if area == "features" {
                     p.join("features")
@@ -299,7 +546,8 @@ impl Workspace {
                 Ok(ok(""))
             }
             _ => {
-                let mut cmd = field(a, "command")?.to_owned();
+                let original = field(a, "command")?;
+                let mut cmd = original.to_owned();
                 let envs = environments();
                 let env = a["environment"].as_str().unwrap_or("system");
                 if env != "system" {
@@ -314,53 +562,34 @@ impl Workspace {
                 }
                 let line = cmd.replace(['\'', '"', '\\'], "");
                 check(
-                    !line.contains(".explore")
-                        && !line.contains("core/mainline.md")
-                        && !line.contains(".archive")
-                        && !line.contains("tmux kill")
-                        && !self.past.keys().any(|n| {
-                            fold(&line).contains(&format!("experiments/{n}"))
-                                || fold(&line).contains(&format!("outputs/{n}"))
-                        }),
+                    op == "run_command"
+                        && self.role == "full"
+                        && literal_document_read(original, self.head)
+                        || !line.contains(".explore")
+                            && !line.contains("core/mainline.md")
+                            && !line.contains(".archive")
+                            && !line.contains("tmux kill")
+                            && !mentions_history(&line, &self.past),
                     "请通过探索页管理主线及历史实验。",
                 )?;
-                if line
-                    .split_whitespace()
-                    .any(|s| matches!(s, "rm" | "rmdir" | "unlink" | "-delete"))
+                if original
+                    .split(|c: char| c.is_whitespace() || ";|&()".contains(c))
+                    .any(|s| {
+                        matches!(
+                            s.rsplit('/').next(),
+                            Some("rm" | "rmdir" | "unlink" | "-delete")
+                        )
+                    })
                     || line.contains("rmtree(")
                 {
-                    let roots = self
-                        .active
-                        .iter()
-                        .flat_map(|n| [format!("experiments/{n}"), format!("outputs/{n}")])
-                        .collect::<Vec<_>>();
                     check(
-                        !line.contains("rmtree(")
-                            && !line.contains("-delete")
-                            && !line.contains("cd ")
-                            && line
-                                .split_whitespace()
-                                .filter(|s| {
-                                    !s.starts_with('-') && !matches!(*s, "rm" | "rmdir" | "unlink")
-                                })
-                                .all(|s| {
-                                    roots.iter().any(|r| {
-                                        s.strip_prefix(r)
-                                            .and_then(|v| v.strip_prefix('/'))
-                                            .is_some_and(|p| {
-                                                !p.is_empty()
-                                                    && !p.starts_with(['*', '?', '['])
-                                                    && !p.contains("..")
-                                                    && !p.contains([';', '&', '$', '|'])
-                                            })
-                                    })
-                                }),
-                        "整项删除必须由用户在面板确认。",
+                        literal_cleanup(original, &self.active),
+                        "请使用当前实验内的明确路径。整项删除必须由用户在面板确认。",
                     )?;
                 }
                 if op != "run_command" {
                     self.layout("ensure_layout", a)?;
-                    return self.task(op, field(a, "experiment")?, &cmd);
+                    return self.task(op, a, &cmd);
                 }
                 let proc = Command::new("bash")
                     .args(["-lc", &cmd])
@@ -370,12 +599,19 @@ impl Workspace {
                 if !proc.status.success() {
                     return Err(String::from_utf8_lossy(&proc.stderr)
                         .chars()
-                        .take(2000)
                         .collect::<String>()
                         .into());
                 }
+                // Preserve the first page for old clients. Remaining pages belong
+                // to the same execution, including for non-idempotent commands.
+                let mut chars = output.chars();
+                let first = chars.by_ref().take(120000).collect::<String>();
+                let mut pages = vec![];
+                while !chars.as_str().is_empty() {
+                    pages.push(chars.by_ref().take(120000).collect::<String>());
+                }
                 Ok(
-                    json!({"output":output.chars().take(120000).collect::<String>(),"exit":0,"truncated":output.chars().count()>120000}),
+                    json!({"output":first,"exit":0,"truncated":!pages.is_empty(),"continuation":pages,"stderr":String::from_utf8_lossy(&proc.stderr)}),
                 )
             }
         }
@@ -436,5 +672,43 @@ impl Workspace {
             &String::from_utf8_lossy(&output.stderr),
         )?;
         Ok(ok(&String::from_utf8_lossy(&output.stdout)))
+    }
+}
+
+#[cfg(test)]
+mod cleanup_tests {
+    use super::*;
+    #[test]
+    fn historical_path_components() {
+        let past = HashMap::from([("pilot".to_owned(), 1usize)]);
+        assert!(mentions_history("cat experiments/pilot/source", &past));
+        assert!(mentions_history("touch outputs/pilot", &past));
+        assert!(!mentions_history(
+            "python experiments/pilot--KM2/main.py",
+            &past
+        ));
+        assert!(!mentions_history(
+            "python experiments/pilot.v2/main.py",
+            &past
+        ));
+    }
+    #[test]
+    fn scoped_operands() {
+        let active = vec!["pilot".to_string()];
+        let ok = |s| literal_cleanup(s, &active);
+        assert!(ok(
+            "rm -rf outputs/pilot/scratch && rm experiments/pilot/result.csv"
+        ));
+        for cmd in [
+            "rm -rf experiments/pilot/",
+            "rm -rf outputs/pilot/.",
+            "rm outputs/pilot/*",
+            "rm outputs/pilot/../other/a",
+            "rm outputs/pilot/a; rm outputs/pilot",
+            "rm outputs/pilot/a && cd /",
+            "rm outputs/other/file",
+        ] {
+            assert!(!ok(cmd), "{cmd}");
+        }
     }
 }

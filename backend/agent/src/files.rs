@@ -1,3 +1,4 @@
+mod pointer;
 use super::*;
 use std::ffi::CString;
 fn entries(dir: &Path) -> R<Vec<PathBuf>> {
@@ -21,7 +22,7 @@ fn walk(dir: &Path, visit: &mut impl FnMut(&Path) -> R<bool>) -> R<()> {
 fn published(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     !lower.ends_with(".partial.csv") && !lower.ends_with(".tmp.csv") &&
-    lower.rsplit_once('.').is_some_and(|(_,ext)|"pdf png svg jpg jpeg eps tif tiff webp csv tsv json jsonl md markdown html htm txt docx tex rst ipynb".split_whitespace().any(|s|s==ext))
+    lower.rsplit_once('.').is_some_and(|(_,ext)|"pdf png svg jpg jpeg eps tif tiff webp csv tsv json jsonl md markdown html htm txt docx tex rst ipynb py rs cpp js ts yaml yml toml xml log xlsx parquet gif mp4 webm".split_whitespace().any(|s|s==ext))
 }
 impl Workspace {
     fn theory_visible(&self, p: &Path) -> bool {
@@ -123,20 +124,29 @@ impl Workspace {
         let visible = |p: &Path| {
             (!theory || self.theory_visible(p)) && cap.is_none_or(|n| self.visible(p, n))
         };
+        let offset = a["offset"].as_u64().unwrap_or_default() as usize;
         match op {
             "list_files" => {
                 let mut out = vec![];
-                for x in entries(&p)?.into_iter().filter(|p| visible(p)).take(1000) {
+                for x in entries(&p)?
+                    .into_iter()
+                    .filter(|p| visible(p))
+                    .skip(offset)
+                    .take(1001)
+                {
                     out.push(json!({"name":x.file_name().unwrap().to_str(),"folder":x.is_dir(),"link":x.is_symlink()}))
                 }
-                Ok(json!({"entries":out}))
+                let more = out.len() > 1000;
+                out.truncate(1000);
+                Ok(json!({"entries":out,"next":more.then_some(offset+1000)}))
             }
             "search_files" => {
                 let pattern = CString::new(field(a, "pattern")?)?;
                 let mut found = vec![];
+                let mut skip = offset;
                 walk(&p, &mut |x| {
                     let n = x.file_name().unwrap().to_str().ok_or("Invalid name")?;
-                    if found.len() >= 200 || !visible(x) {
+                    if found.len() > 200 || !visible(x) {
                         return Ok(false);
                     }
                     if x.is_dir() {
@@ -148,12 +158,19 @@ impl Workspace {
                     let name = CString::new(n)?;
                     // Both arguments own their terminating NUL for the duration of fnmatch.
                     if unsafe { libc::fnmatch(pattern.as_ptr(), name.as_ptr(), 0) } == 0 {
+                        if skip > 0 {
+                            skip -= 1;
+                            return Ok(false);
+                        }
                         found.push(x.strip_prefix(".").unwrap_or(x).to_owned())
                     }
                     Ok(false)
                 })?;
+                let more = found.len() > 200;
+                found.truncate(200);
                 let mut v = json!({"paths":found});
-                if found.len() == 200 {
+                if more {
+                    v["next"] = json!(offset + 200);
                     v["limited"] = json!(true)
                 }
                 Ok(v)
@@ -186,21 +203,21 @@ impl Workspace {
                     revision = json!(digest);
                 }
                 if let Some(pointer) = a["pointer"].as_str() {
-                    check(
-                        pointer.starts_with('/') && initial.2 <= 24 << 20,
-                        "请核对 JSON 路径或文件大小。",
-                    )?;
-                    let source = fs::read_to_string(&p)?;
-                    let record = match p.extension().and_then(|v| v.to_str()) {
-                        Some("json") => source.as_str(),
-                        Some("jsonl") => source
-                            .lines()
-                            .nth((a["start"].as_u64().unwrap_or(1) - 1) as usize)
-                            .ok_or("记录不存在。")?,
+                    let mut reader = io::BufReader::new(File::open(&p)?);
+                    let value = match p.extension().and_then(|v| v.to_str()) {
+                        Some("json") => pointer::read(reader, pointer)?,
+                        Some("jsonl") => {
+                            let index = a["start"].as_u64().unwrap_or(1).saturating_sub(1);
+                            for _ in 0..index {
+                                check(reader.skip_until(b'\n')? > 0, "记录不存在。")?;
+                            }
+                            let mut line = String::new();
+                            check(reader.read_line(&mut line)? > 0, "记录不存在。")?;
+                            pointer::read(line.as_bytes(), pointer)?
+                        }
                         _ => return Err("字段定位只支持 JSON 和 JSONL。".into()),
-                    };
-                    let doc: V = serde_json::from_str(record)?;
-                    let value = doc.pointer(pointer).ok_or("字段不存在。")?.to_string();
+                    }
+                    .to_string();
                     check(
                         value.len() <= 150000 && initial == stamp(&p)?,
                         "请缩小范围并复核文件版本。",
@@ -216,10 +233,12 @@ impl Workspace {
                     if matches!(ext.as_str(), "png" | "webp" | "jpg" | "jpeg" | "pdf") {
                         use std::io::Read;
                         let mut bytes = vec![];
-                        File::open(&p)?
-                            .take((6 << 20) + 1)
-                            .read_to_end(&mut bytes)?;
-                        check(bytes.len() <= 6 << 20, "文件超过 6 MiB，请使用预览。")?;
+                        let limit = if ext == "pdf" { 24 << 20 } else { 6 << 20 };
+                        File::open(&p)?.take(limit + 1).read_to_end(&mut bytes)?;
+                        check(
+                            bytes.len() as u64 <= limit,
+                            "文件超过单次传输预算，请使用预览。",
+                        )?;
                         let mime = match ext.as_str() {
                             "pdf" => "application/pdf".into(),
                             "jpg" => "image/jpeg".into(),
@@ -256,6 +275,7 @@ impl Workspace {
                     );
                 }
                 let start = a["start"].as_u64().unwrap_or(1).saturating_sub(1) as usize;
+                let column = a["column"].as_u64().unwrap_or(0) as usize;
                 let count = a["lines"].as_u64().unwrap_or(200).min(2000) as usize;
                 let mut content = String::new();
                 let mut reader = io::BufReader::new(File::open(&p)?);
@@ -266,14 +286,30 @@ impl Workspace {
                         break;
                     }
                     if index >= start {
-                        content.push_str(&String::from_utf8_lossy(&buf));
+                        let line = String::from_utf8_lossy(&buf);
+                        if index == start && column != 0 {
+                            content.extend(line.chars().skip(column));
+                        } else {
+                            content.push_str(&line);
+                        }
                     }
                     if content.len() > 600000 {
                         break;
                     }
                 }
                 check(initial == stamp(&p)?, "文件已变化。")?;
-                let mut output = json!({"text":content.chars().take(150000).collect::<String>()});
+                let page = content.chars().take(150000).collect::<String>();
+                let mut output = json!({"text":page});
+                let more = page.len() < content.len() || !reader.fill_buf()?.is_empty();
+                if more && !page.is_empty() {
+                    let lines = page.bytes().filter(|c| *c == b'\n').count();
+                    let next_column = if lines == 0 {
+                        column + page.chars().count()
+                    } else {
+                        page.rsplit('\n').next().unwrap_or_default().chars().count()
+                    };
+                    output["next"] = json!({"start":start+1+lines,"column":next_column});
+                }
                 if !revision.is_null() {
                     output["revision"] = revision;
                 }
@@ -318,7 +354,10 @@ impl Workspace {
                     k == self.head
                         && name.to_lowercase().ends_with(".pdf")
                         && self.member(n, k, true)
-                        && list(&self.data["leaves"][n]["evidence"]).any(|s| s == name),
+                        && self.active.iter().any(|exp| {
+                            (exp == n || self.data["leaves"][n]["included"] == true)
+                                && list(&self.data["leaves"][exp]["evidence"]).any(|s| s == name)
+                        }),
                     "请核对已绑定的证据。",
                 )?;
             }
@@ -334,10 +373,144 @@ impl Workspace {
             )?;
             safe(format!(".explore/{k}/{name}"))?
         };
-        check(
-            path.is_file() && path.metadata()?.len() <= 24 << 20,
-            "预览上限为 24 MiB。",
-        )?;
+        check(path.is_file(), "请选择普通文件。")?;
+        if !cite && !name.starts_with("outputs/") && a.get("offset").is_some() {
+            return citation_source(&path, a);
+        }
+        if cite
+            && (a.get("offset").is_some()
+                || a["textInfo"] == true
+                || a["verifyOnly"] == true
+                || a.get("excerptStart").is_some())
+        {
+            return citation_source(&path, a);
+        }
+        check(path.metadata()?.len() <= 24 << 20, "请通过同步页分段预览。")?;
         Ok(json!({"data":STANDARD.encode(fs::read(path)?)}))
+    }
+}
+
+// Re-check access in evidence() on every request. The initial read binds an
+// immutable digest; subsequent byte ranges additionally pin inode and timestamps.
+fn citation_source(path: &Path, a: &V) -> R<V> {
+    use sha2::{Digest, Sha256};
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = File::open(path)?;
+    let stamp = |m: fs::Metadata| {
+        format!(
+            "{}:{}:{}:{}:{}:{}:{}",
+            m.dev(),
+            m.ino(),
+            m.len(),
+            m.mtime(),
+            m.mtime_nsec(),
+            m.ctime(),
+            m.ctime_nsec()
+        )
+    };
+    let before = stamp(file.metadata()?);
+    let size = file.metadata()?.len();
+    let offset = a["offset"].as_u64().unwrap_or_default();
+    check(
+        offset <= size && (offset == 0 || a["sourceStamp"] == before),
+        "引用文件已变化，请重新选择。",
+    )?;
+    let mut result = json!({"size":size,"sourceStamp":before});
+    let text = a["textInfo"] == true || a.get("excerptStart").is_some();
+    if offset == 0 {
+        let mut hash = Sha256::new();
+        if text {
+            let start = a["excerptStart"].as_u64().unwrap_or_default();
+            let end = a["excerptEnd"]
+                .as_u64()
+                .unwrap_or(start.saturating_add(120000));
+            check(start < end && end - start <= 120000, "无效的文本选区。")?;
+            let mut count = 0u64;
+            let mut selected = String::new();
+            let mut buf = vec![0u8; 65536];
+            let mut carry = 0;
+            loop {
+                let n = file.read(&mut buf[carry..])?;
+                if n == 0 {
+                    check(carry == 0, "请选择 UTF-8 文本。")?;
+                    break;
+                }
+                hash.update(&buf[carry..carry + n]);
+                let total = carry + n;
+                let chunk = match std::str::from_utf8(&buf[..total]) {
+                    Ok(s) => s,
+                    Err(e) if e.error_len().is_none() => {
+                        std::str::from_utf8(&buf[..e.valid_up_to()])?
+                    }
+                    Err(_) => return Err("请选择 UTF-8 文本。".into()),
+                };
+                check(!chunk.contains('\0'), "请选择文本文件。")?;
+                for c in chunk.chars() {
+                    if count == 0 && c == '\u{feff}' && n as u64 == file.stream_position()? {
+                        continue;
+                    }
+                    if (start..end).contains(&count) && a["textInfo"] != true {
+                        selected.push(c);
+                    }
+                    count += 1;
+                }
+                let len = chunk.len();
+                buf.copy_within(len..total, 0);
+                carry = total - len;
+            }
+            result["characters"] = json!(count);
+            if a["textInfo"] != true {
+                result["data"] = json!(STANDARD.encode(selected));
+            }
+        } else {
+            io::copy(&mut file, &mut hash)?;
+        }
+        let revision = format!("{:x}", hash.finalize());
+        check(
+            a.get("expectedRevision").is_none_or(|v| v == &revision),
+            "引用文件已变化，已停止后续交付。",
+        )?;
+        result["revision"] = json!(revision);
+    }
+    if !text && a["verifyOnly"] != true {
+        file.seek(SeekFrom::Start(offset))?;
+        let mut bytes = Vec::new();
+        (&mut file).take(768 << 10).read_to_end(&mut bytes)?;
+        result["data"] = json!(STANDARD.encode(bytes));
+    }
+    check(
+        stamp(file.metadata()?) == before && stamp(path.metadata()?) == before,
+        "引用文件已变化，请重新选择。",
+    )?;
+    Ok(result)
+}
+
+#[cfg(test)]
+mod citation_tests {
+    use super::*;
+    #[test]
+    fn ranges_pin_content_and_preserve_utf8() -> R<()> {
+        let mut file = NamedTempFile::new()?;
+        let data = format!("{}你好", "x".repeat(65535));
+        file.write_all(data.as_bytes())?;
+        let info = citation_source(file.path(), &json!({"textInfo":true}))?;
+        assert_eq!(info["characters"], 65537);
+        let page = citation_source(
+            file.path(),
+            &json!({"excerptStart":65535,"expectedRevision":info["revision"]}),
+        )?;
+        assert_eq!(STANDARD.decode(get(&page, "data"))?, "你好".as_bytes());
+        file.write_all(b"x")?;
+        assert!(citation_source(
+            file.path(),
+            &json!({"verifyOnly":true,"expectedRevision":info["revision"]})
+        )
+        .is_err());
+        assert!(citation_source(
+            file.path(),
+            &json!({"offset":1,"sourceStamp":info["sourceStamp"]})
+        )
+        .is_err());
+        Ok(())
     }
 }

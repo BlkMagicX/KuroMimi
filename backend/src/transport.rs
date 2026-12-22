@@ -171,6 +171,15 @@ impl Client {
         params: &[(&str, &str)],
         body: Option<&Value>,
     ) -> Result<ureq::Response> {
+        self.request_range(route, params, body, None)
+    }
+    pub fn request_range(
+        &self,
+        route: &str,
+        params: &[(&str, &str)],
+        body: Option<&Value>,
+        range: Option<(u64, u64)>,
+    ) -> Result<ureq::Response> {
         for n in 0..2 {
             let token = self.login()?;
             let mut r = self
@@ -183,13 +192,18 @@ impl Client {
             for (k, v) in params {
                 r = r.query(k, v)
             }
+            if let Some((start, end)) = range {
+                r = r.set("Range", &format!("bytes={start}-{end}"));
+            }
             let response = if let Some(b) = body {
                 r.send_json(b.clone())
             } else {
                 r.call()
             };
             match response {
-                Ok(res) if res.status() == 200 => return Ok(res),
+                Ok(res) if res.status() == if range.is_some() { 206 } else { 200 } => {
+                    return Ok(res)
+                }
                 Err(ureq::Error::Status(401, _)) if n == 0 => {
                     let mut auth = self.token.lock().unwrap();
                     if auth.as_ref().is_some_and(|(_, old)| *old == token) {

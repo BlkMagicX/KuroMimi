@@ -1,3 +1,4 @@
+import { readDocument, uploadPublication, type PublicationFile } from './publicationUpload';
 import { chooseFiles, controlIcon } from './controls';
 import { createMemo, createSignal, onMount, createEffect, on } from 'solid-js';
 import { recentFirst } from './treeLayout';
@@ -13,7 +14,7 @@ export interface EvolutionModalProps {
 }
 interface UploadedFile {
   name: string;
-  base64: string;
+  file?: File;
   text?: string;
 }
 const DOC_LABELS: Record<DocKey, string> = {
@@ -21,20 +22,6 @@ const DOC_LABELS: Record<DocKey, string> = {
   'baseline.md': '实验底座',
   'evolution.md': '演进变量',
 };
-function toBase64Utf8(text: string): string {
-  const bytes = new TextEncoder().encode(text);
-  let binary = '';
-  for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
-  return btoa(binary);
-}
-function fileToBase64(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const r = new FileReader();
-    r.onerror = () => reject(new Error('文件读取失败。'));
-    r.onload = () => resolve(String(r.result).split(',')[1] || '');
-    r.readAsDataURL(file);
-  });
-}
 export function EvolutionModal({ bridge, data, mode, plan, onClose, onSuccess }: EvolutionModalProps) {
   const dialogRef = {
     current: null as HTMLDialogElement | null,
@@ -45,29 +32,31 @@ export function EvolutionModal({ bridge, data, mode, plan, onClose, onSuccess }:
   const head = createMemo(() => data.versions.length);
   const isBackfill = mode === 'baseline';
   const nextVersion = isBackfill ? 1 : head() + 1;
-  const slots: DocKey[] = isBackfill
-    ? ['baseline.md']
-    : head() === 0
-      ? ['mainline.md', 'baseline.md']
-      : ['mainline.md', 'baseline.md', 'evolution.md'];
-  const requiredSlots: DocKey[] = isBackfill
-    ? ['baseline.md']
-    : head() === 0
-      ? ['mainline.md']
-      : ['mainline.md', 'baseline.md', 'evolution.md'];
-  const validCandidates = (data.experiments || []).filter((exp) => {
-    return normalizeLeaf(data.leaves?.[exp]).included && Boolean(data.conclusions?.[exp]?.trim());
-  });
+  const slots: DocKey[] = isBackfill ? ['baseline.md'] : ['mainline.md','baseline.md','evolution.md'];
+  const requiredSlots: DocKey[] = isBackfill ? ['baseline.md'] : head() === 0 ? ['mainline.md'] : [
+    ...(!data.versions[head()-1]?.baseline ? ['baseline.md' as const] : []),
+    ...(head() === 1 && !data.versions[0]?.evolution ? ['evolution.md' as const] : []),
+  ];
+  const sourceVersion = new Map<string, number>();
+  for (const v of data.versions) {
+    if (v.version >= head()) continue;
+    for (const exp of v.experiments) {
+      if (!v.archived?.includes(exp)) sourceVersion.set(exp,v.version);
+    }
+  }
+  for (const exp of data.experiments || []) sourceVersion.set(exp,head());
+  const validCandidates = [...sourceVersion.keys()].filter(exp =>
+    normalizeLeaf(data.leaves?.[exp]).included && Boolean(data.conclusions?.[exp]?.trim()));
   const proposed: Record<string, UploadedFile> = {};
   if (plan) {
     for (const name of slots) {
       const text = plan[name.replace('.md', '') as 'mainline' | 'baseline' | 'evolution'];
-      if (text) proposed[name] = { name, text, base64: toBase64Utf8(text) };
+      if (text) proposed[name] = { name, text };
     }
   }
-  const [basis, setBasis] = createSignal(new Set(validCandidates.filter(e => !plan?.basis || plan.basis.includes(e))));
+  const [basis, setBasis] = createSignal(new Set(validCandidates.filter(e => plan?.basis ? plan.basis.includes(e) : sourceVersion.get(e) === head())));
   const [files, setFiles] = createSignal<Record<string, UploadedFile>>(proposed);
-  const [reviewed, setReviewed] = createSignal<Set<string>>(new Set());
+
   const [uploadTarget, setUploadTarget] = createSignal<string>('');
   const [editingSlot, setEditingSlot] = createSignal<DocKey | null>(null);
   const [previewSlot, setPreviewSlot] = createSignal<DocKey | null>(null);
@@ -93,52 +82,47 @@ export function EvolutionModal({ bridge, data, mode, plan, onClose, onSuccess }:
     setUploadTarget(slotName);
     const inp = fileInputRef.current;
     if (!inp) return;
-    chooseFiles(inp, slotName ? '.md' : '', !slotName);
+    chooseFiles(inp, slotName ? '.md,.markdown,.tex,.txt' : '', !slotName);
   };
   const handleFilesChosen = async (list: FileList | null) => {
     if (!list || !list.length) return;
     setBusy(true);
     setError('');
     try {
-      const nextFiles = {
-        ...files(),
-      };
-      const nextRev = new Set(reviewed());
+      const nextFiles: Record<string, UploadedFile> = Object.assign(Object.create(null), files());
+
       for (const file of Array.from(list)) {
-        if (file.size > 24 * 1024 * 1024) throw new Error('单个文件不能超过 24 MiB。');
-        const lower = file.name.toLowerCase();
+        const lower = file.name.toLowerCase().replace(/\.(markdown|tex|txt)$/, '.md');
         const isKnownDoc = lower === 'mainline.md' || lower === 'baseline.md' || lower === 'evolution.md';
         if (uploadTarget() && isKnownDoc && lower !== uploadTarget()) {
-          throw new Error(`请选择 ${uploadTarget()} 对应的 Markdown 文件。`);
+          throw new Error(`请选择 ${uploadTarget()} 对应的文稿。`);
         }
         const key = uploadTarget() || (isKnownDoc ? lower : file.name);
         if (isKnownDoc && !slots.includes(key as DocKey)) {
           throw new Error(`当前版本不需要 ${key}。`);
         }
-        const b64 = await fileToBase64(file);
         if (slots.includes(key as DocKey)) {
-          if (!lower.endsWith('.md')) throw new Error('请使用 .md 格式。');
-          const text = bridge.decodeBase64Utf8(b64).replace(/\r\n?/g, '\n');
+          if (!lower.endsWith('.md')) throw new Error('请使用 Markdown、LaTeX 或纯文本。');
+          const text = await readDocument(file);
           if (!text.trim() || text.includes('\0')) {
             throw new Error('文档需要非空的 UTF-8 正文。');
           }
           nextFiles[key] = {
             name: file.name,
-            base64: toBase64Utf8(text),
             text,
           };
-          nextRev.delete(key);
+
           setEditingSlot(null);
           setPreviewSlot(key as DocKey);
         } else {
           nextFiles[key] = {
             name: file.name,
-            base64: b64,
+            file,
           };
         }
       }
       setFiles(nextFiles);
-      setReviewed(nextRev);
+
     } catch (err: any) {
       setError(err?.message || '读取文件失败。');
     } finally {
@@ -156,15 +140,9 @@ export function EvolutionModal({ bridge, data, mode, plan, onClose, onSuccess }:
         ...prev,
         [slot]: {
           name: `继承自主线 ${head()}`,
-          base64: toBase64Utf8(text),
           text,
         },
       }));
-      setReviewed((prev) => {
-        const n = new Set(prev);
-        n.delete(slot);
-        return n;
-      });
       setPreviewSlot(null);
       setTextDraft(text);
       setEditingSlot(slot);
@@ -184,21 +162,15 @@ export function EvolutionModal({ bridge, data, mode, plan, onClose, onSuccess }:
       ...prev,
       [slot]: {
         name: slot,
-        base64: toBase64Utf8(clean),
         text: clean,
       },
     }));
-    setReviewed((prev) => {
-      const n = new Set(prev);
-      n.add(slot);
-      return n;
-    });
     setEditingSlot(null);
     setPreviewSlot(null);
     setError('');
   };
   const canSubmit = createMemo(
-    () => !busy() && !editingSlot() && requiredSlots.every((k) => Boolean(files()[k]) && reviewed().has(k)),
+    () => !busy() && !editingSlot() && requiredSlots.every((k) => Boolean(files()[k])),
   );
   const submitEvolution = async (e: Event) => {
     e.preventDefault();
@@ -207,10 +179,14 @@ export function EvolutionModal({ bridge, data, mode, plan, onClose, onSuccess }:
     setError('');
     try {
       const hostState = bridge.getState();
-      const encodedFiles: Record<string, string> = {};
+      const encodedFiles: Record<string, PublicationFile> = Object.create(null);
       for (const [k, item] of Object.entries(files())) {
-        encodedFiles[k] = item.base64;
+        encodedFiles[k] = await uploadPublication(item.file || new Blob([item.text || '']), content => {
+          if (bridge.getState() !== hostState) throw Error('工作区已切换。');
+          return bridge.call('explore_prepare', { id: hostState.id, action: 'upload', content });
+        });
       }
+      if (bridge.getState() !== hostState) throw Error('工作区已切换。');
       const payload: Record<string, any> = {
         revision: data.revision,
         accessRevision: data.accessRevision || '',
@@ -233,7 +209,9 @@ export function EvolutionModal({ bridge, data, mode, plan, onClose, onSuccess }:
         : head() > 0
           ? `主线 ${head()} 及其实验将冻结为只读历史，此操作不可撤销。`
           : '现有实验将归入主线 1。';
-      if (!(await bridge.ask(confirmTitle, confirmDetail))) {
+      const decisions = slots.map(k => DOC_LABELS[k] + (files()[k] ? "（提交）" : head() ? "（沿用）" : "（未提供）")).join("、");
+      if (!(await bridge.ask(confirmTitle, decisions + "。" + confirmDetail))) {
+        await bridge.call('explore_prepare', {id:hostState.id,action:'cancel',content:receipt.ticket}).catch(() => {});
         setBusy(false);
         return;
       }
@@ -303,7 +281,7 @@ export function EvolutionModal({ bridge, data, mode, plan, onClose, onSuccess }:
             <AgentFill bridge={bridge} field="summary" version={head()} extra={material}>
               <textarea
                 rows={2}
-                maxLength={400}
+
                 value={summary()}
                 placeholder="留空则在发布后自动生成"
                 onInput={(e) => setSummary(e.currentTarget.value)}
@@ -331,7 +309,7 @@ export function EvolutionModal({ bridge, data, mode, plan, onClose, onSuccess }:
                       <input type="checkbox" checked={checked} onChange={() => toggleBasis(exp)} />
                       <span class={`km-verdict-tag verdict-${meta.verdict}`}>{vm.short}</span>
                       <div class="km-basis-text">
-                        <strong>{exp}</strong>
+                        <strong>主线 {sourceVersion.get(exp)} · {exp}</strong>
                         {conc && <small>{conc.slice(0, 68)}</small>}
                       </div>
                     </label>
@@ -346,21 +324,21 @@ export function EvolutionModal({ bridge, data, mode, plan, onClose, onSuccess }:
           {slots.map((slot) => {
             const item = files()[slot];
             const isReq = requiredSlots.includes(slot);
-            const isRev = reviewed().has(slot);
+
             const isEditing = editingSlot() === slot;
             const isPreviewing = !isEditing && previewSlot() === slot && Boolean(item?.text);
             return (
-              <div class={`km-doc-slot ${isRev ? 'is-reviewed' : item ? 'has-file' : ''}`}>
+              <div class={`km-doc-slot ${item ? 'has-file' : ''}`}>
                 <div class="km-doc-slot-bar">
                   <div class="km-doc-slot-name">
-                    <span class={`km-slot-dot ${isRev ? 'is-done' : item ? 'is-pending' : ''}`} />
+                    <span class={`km-slot-dot ${item ? 'is-done' : ''}`} />
                     <strong>{DOC_LABELS[slot]}</strong>
-                    {!item && <span class="km-req-tag">{isReq ? '必填' : '可选'}</span>}
+                    {!item && <span class="km-req-tag">{isReq ? '必填' : head() > 0 ? '沿用上版' : '可选'}</span>}
                   </div>
 
                   <div class="km-slot-controls">
                     <button type="button" class="km-btn-subtle" onClick={() => triggerUpload(slot)}>
-                      {controlIcon('upload')} 导入 .md
+                      {controlIcon('upload')} 导入文档
                     </button>
                     <button
                       type="button"
@@ -391,20 +369,6 @@ export function EvolutionModal({ bridge, data, mode, plan, onClose, onSuccess }:
                         {isPreviewing ? '收起' : '预览'}
                       </button>
                     )}
-                    {item && isReq && (
-                      <button
-                        type="button"
-                        class={`km-review-pill ${isRev ? 'is-done' : ''}`}
-                        onClick={() => {
-                          const next = new Set(reviewed());
-                          if (isRev) next.delete(slot);
-                          else next.add(slot);
-                          setReviewed(next);
-                        }}
-                      >
-                        {isRev ? '已核对' : '请核对'}
-                      </button>
-                    )}
                   </div>
                 </div>
 
@@ -424,7 +388,7 @@ export function EvolutionModal({ bridge, data, mode, plan, onClose, onSuccess }:
                         取消
                       </button>
                       <button type="button" class="accent" onClick={() => applyInlineDraft(slot)}>
-                        核对并保存
+                        保存草稿
                       </button>
                     </div>
                   </div>

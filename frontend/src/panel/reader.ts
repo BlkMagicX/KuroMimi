@@ -286,12 +286,13 @@ function publishedBytes(scope, file, current) {
   return result;
 }
 async function readChunks(scope, file, current) {
+  if (file.size>24*1024*1024 && !(await ask('分段载入大文件？',size(file.size)+'，完整预览将占用本机内存。'))) throw Error('已取消载入。');
   let bytes,
     offset = 0;
   do {
     const part = await call('published_read', { ...scope, ...(offset ? { start: offset } : {}) });
     if (!current()) return;
-    if (part.size !== file.size || part.size > 24 * 1024 * 1024) throw Error('文件已更新，请刷新。');
+    if (part.size !== file.size) throw Error('文件已更新，请刷新。');
     bytes ??= new Uint8Array(part.size);
     const block = atob(part.data);
     if (offset + block.length > part.size || (!block.length && offset < part.size)) throw Error('预览中断，请重试。');
@@ -300,8 +301,52 @@ async function readChunks(scope, file, current) {
   return bytes;
 }
 
+// Range-backed text panes never concatenate the entire source. Carry at
+// most three bytes of a split UTF-8 scalar into the following page.
+async function remoteText(item: Preview, scope, file, refresh) {
+  const original = item.controls, offsets = [0];
+  async function page(index: number) {
+    const start = offsets[index];
+    let part;
+    try {
+      part = await call('published_read', {...scope,...(start ? {start} : {})});
+    } catch (e) {
+      if (!e.message?.includes('文件列表已过期') || !refresh) throw e;
+      await refresh();
+      if (!item.current()) return;
+      part = await call('published_read', {...scope,...(start ? {start} : {})});
+    }
+    if (!item.current()) return;
+    if (part.size !== file.size) throw Error('文件已更新，请刷新。');
+    const data = from64(part.data);
+    let size = data.length;
+    const more = start + size < part.size;
+    const decoder = new TextDecoder('utf-8', {fatal:true,ignoreBOM:start>0});
+    let text: string;
+    for (;;) {
+      try {
+        text = decoder.decode(data.subarray(0,size));
+        break;
+      } catch {
+        if (!more || data.length-size >= 3) throw Error('此文件不是 UTF-8 文本。');
+        size--;
+      }
+    }
+    if (size <= 0) throw Error('预览中断，请重试。');
+    item.controls = [...original, node('small', (start+1) + '–' + (start+size) + ' / ' + part.size + ' B')];
+    if (index) item.controls.push(btn('上一段', () => page(index-1)));
+    if (more) {
+      offsets[index+1] = start+size;
+      item.controls.push(btn('下一段', () => page(index+1)));
+    }
+    await renderFile(item, file.path+'.txt', text);
+    item.body.scrollTop=0;
+  }
+  await page(0);
+}
+
 // Keep the listing and edition from the user's click, including on fallback.
-export async function previewOutput(scope, file, fresh, inline = false) {
+export async function previewOutput(scope, file, fresh, inline = false, refresh = undefined) {
   if (!fresh()) return false;
   if (activatePreview(scope)) return true;
   if (!inline && await nativeFirst(scope, fresh)) return true;
@@ -311,8 +356,25 @@ export async function previewOutput(scope, file, fresh, inline = false) {
   item.nativeScope = scope;
   try {
     if (scope.action === 'diff') {
-      const result = await call('review_diff', { path: file.path });
-      if (item.current()) await renderFile(item, file.path + '.diff', (result.patch || '文件内容相同。') + (result.limited ? '\n…差异已截断。' : ''));
+      const pages = [0], baseControls = item.controls;
+      let revision: string;
+      async function showPage(n: number) {
+        const result = await call('review_diff', { path: file.path, start: pages[n], ...(revision ? {revision} : {}) });
+        if (!item.current()) return;
+        if (revision && result.revision !== revision) throw Error('差异已变化，请重新打开。');
+        revision = result.revision;
+        const controls: HTMLElement[] = [...baseControls];
+        if (n) controls.push(btn('上一页', () => showPage(n-1)));
+        if (result.limited) {
+          pages[n+1] = result.next;
+          controls.push(btn('下一页', () => showPage(n+1)));
+        }
+        item.controls = controls;
+        await renderFile(item, file.path + '.diff', result.patch || '文件内容相同。');
+      }
+      await showPage(0);
+    } else if (file.size > 24*1024*1024 && /\.(?:jsonl?|csv|tsv|txt|log|md|markdown|rst|tex|py|rs|cpp|js|ts|ya?ml|toml|xml|html?|ipynb)$/i.test(file.path)) {
+      await remoteText(item, scope, file, refresh);
     } else {
       const bytes = await publishedBytes(scope, file, item.current);
       if (item.current()) await renderFile(item, file.path, bytes);
@@ -325,7 +387,7 @@ export async function previewOutput(scope, file, fresh, inline = false) {
       throw error;
     }
     item.body.replaceChildren(node('p', error.message || '预览失败。', 'error'),
-      btn('重试', () => { removeTab(item); return previewOutput(scope, file, fresh, true); }));
+      btn('重试', () => { removeTab(item); return previewOutput(scope, file, fresh, true, refresh); }));
     return false;
   }
 }
@@ -380,7 +442,7 @@ async function renderDraft(target, path, text) {
 }
 // Share the experiment disclosure with the chat list. Only index the open experiment.
 async function syncView(reuse = false, deliberate = false) {
-  if (!state.sync.supported) return add(node('p', '同步功能需要 macOS 或 Windows。'));
+  if (!state.sync.supported) return add(node('p', '同步功能需要 macOS、Windows 或 Linux。'));
   const current = state,
     old = state.filterVersion || 0,
     pane = content;
@@ -397,7 +459,8 @@ async function syncView(reuse = false, deliberate = false) {
   let data,
     request = 0,
     refreshed = 0;
-  const key = (name) => JSON.stringify(['Sync', old, name]);
+  let manual = false;
+  const key = (name) => JSON.stringify(['Sync', old, name, manual]);
   const branches = new Map(),
     folders = (state.openFolders ??= new Set());
   const view = node('div', null, 'reader'),
@@ -478,7 +541,76 @@ async function syncView(reuse = false, deliberate = false) {
   resume.classList.add('reader-resume');
   controls.append(pillGroup, resume, reload);
   if (!old) controls.append(auto);
-  actions.append(find, count);
+  async function editPolicy() {
+    const settings = await call('published_policy',{id:current.id});
+    if (!active() || settings.id !== current.id) return;
+    const dialog = node('dialog', null, 'chat-dialog line-dialog');
+    dialog.setAttribute('aria-label','成果共享设置');
+    const form = node('form'), extra = input('附加扩展名',settings.policy.extensions.join(', '));
+    const paths = node('textarea');
+    paths.setAttribute('aria-label','仅手动查看的文件');
+    paths.rows = 6;
+    paths.placeholder = (exp || 'demo') + '/raw/sample.csv';
+    paths.value = settings.policy.manual.join('\n');
+    const cancel=node('button','取消'), save=node('button','核对修改','accent');
+    cancel.type='button';
+    cancel.onclick=()=>dialog.close();
+    save.value='ok';
+    form.method='dialog';
+    form.append(node('h3','成果共享设置'),
+      node('p','工作区内所有获授权设备都能读取这些文件。已同步的副本不会随设置删除。'),
+      node('label','附加扩展名（逗号分隔，参与自动同步）'),extra,
+      node('label','仅手动查看的文件（每行一个，从实验名开始）'),paths,
+      node('small','可指定隐藏文件、备份或 raw 内的文件。请确认其中没有个人资料或密钥。'),
+      row(cancel,save));
+    dialog.append(form);
+    document.querySelector('main').append(dialog);
+    dialog.showModal();
+    await new Promise<void>(ok=>dialog.onclose=()=>ok());
+    dialog.remove();
+    if (dialog.returnValue !== 'ok' || !active()) return;
+    const extensions=[...new Set(extra.value.toLowerCase().split(/[\s,，]+/).map(s=>s.replace(/^\./,'')).filter(Boolean))];
+    const manualPaths=[...new Set(paths.value.split(/\r?\n/).map(p=>p.trim()).filter(Boolean))];
+    if (extensions.some(s=>!/^[a-z0-9]+$/.test(s))) throw Error('扩展名只能包含英文和数字。');
+    if (manualPaths.some(p=>!p.includes('/') || p.split('/').some(n=>!n || n==='.' || n==='..')))
+      throw Error('请输入工作区 outputs 下的完整相对路径。');
+    const detail = '自动同步扩展名 ' + (extensions.join('、') || '无') + '\n仅手动查看 ' + (manualPaths.join('、') || '无');
+    if (!await ask('向整个工作区应用这些设置？',detail) || !active()) return;
+    await call('published_policy',{id:current.id,revision:settings.revision,extensions,manual:manualPaths});
+    manual=manualPaths.length>0;
+    current.pages?.clear();
+    await load(false);
+    info('设置已保存。服务正在更新文件列表。');
+  }
+  const rangeMenu = moreButton('成果范围',entry=>{
+    if (!data) return;
+    entry(manual ? '隐藏临时文件和例外文件' : '显示临时文件和已授权的例外文件','preview',async()=>{
+      manual=!manual;
+      changedOnly=false;
+      await load(false);
+    });
+    if (old) return;
+    if (data.canPublish && !state.shared) entry('配置格式和手动例外','pencil',editPolicy);
+    const selected: string[] = data.automatic || [];
+    const schedule = async (names: string[]) => {
+      const detail = names.length ? '仅同步 ' + names.join('、') : '同步所有未排除的实验，包括之后新建的实验。';
+      if (!(await ask('启用自动同步？',detail + ' 可能覆盖本地同名文件。')) || !active()) return;
+      await call('enable_sync', {experiments:names});
+      current.pages?.clear();
+      await load(false);
+    };
+    if (exp && !data.excluded?.includes(exp)) {
+      entry('仅自动同步「' + exp + '」', 'play', () => schedule([exp]));
+      if (selected.length && !selected.includes(exp))
+        entry('将此实验加入自动同步', 'play', () => schedule([...selected,exp]));
+      if (selected.length > 1 && selected.includes(exp))
+        entry('将此实验移出自动同步', 'pause', () => schedule(selected.filter(n => n !== exp)));
+    }
+    entry('自动同步整个工作区', 'sync', () => schedule([]));
+  });
+  rangeMenu.className='tool-icon';
+  controls.append(rangeMenu);
+  actions.append(find,count);
   if (!old) actions.append(diff, reveal, pull);
   setPillsDisabled(true);
   auto.disabled = true;
@@ -500,6 +632,7 @@ async function syncView(reuse = false, deliberate = false) {
   const inventory = (name) => ({
     id: current.id,
     ...(name ? { experiment: name } : {}),
+    includeManual: manual,
     ...(old ? { version: String(old) } : {}),
   });
   function selectName(name) {
@@ -633,9 +766,10 @@ async function syncView(reuse = false, deliberate = false) {
     outline(packet.experiments, packet.versionCount);
     data = packet;
     state.sync = packet;
-    setPillsDisabled(!exp || (!old && packet.excluded.includes(exp)));
+    setPillsDisabled(!exp);
     auto.disabled = false;
-    auto.title = packet.enabled ? '暂停工作区自动同步' : '启用工作区自动同步';
+    auto.title = packet.enabled ? '暂停自动同步' : '启用整个工作区的自动同步';
+    if (packet.enabled && packet.automatic?.length) auto.title += ' · ' + packet.automatic.join('、');
     auto.setAttribute('aria-label', auto.title);
     auto.setAttribute('aria-pressed', String(packet.enabled));
     auto.replaceChildren(icon(packet.enabled ? 'pause' : 'play'));
@@ -741,7 +875,6 @@ async function syncView(reuse = false, deliberate = false) {
     if (!state.history) state.history = await views.explore.lineCall('state');
     const prev = state.history?.leaves?.[name]?.evidence || [];
     const exists = prev.includes(evPath);
-    if (!exists && prev.length >= 16) throw Error('单个实验最多绑定 16 项关键证据。');
     const next = exists ? prev.filter((x) => x !== evPath) : [...prev, evPath];
     const res = await call('explore_leaf_save', { id: state.id, experiment: name, evidence: next });
     if (state !== current) return;
@@ -757,11 +890,6 @@ async function syncView(reuse = false, deliberate = false) {
   function browse() {
     const branch = branches.get(exp);
     if (!branch) return;
-    if (!old && data.excluded.includes(exp)) {
-      actions.remove();
-      branch.rows.replaceChildren(node('p', '此实验已移除本地副本。请在实验菜单中恢复同步。'));
-      return;
-    }
     const loading = branch.rows.firstElementChild?.classList.contains('reader-spin');
     const start = loading && branch.detail.offsetHeight;
     pull.disabled = diff.disabled = !data.files.some((f) => f.pending);
@@ -790,7 +918,7 @@ async function syncView(reuse = false, deliberate = false) {
   });
   function draw() {
     const branch = branches.get(exp);
-    if (!branch || !branch.detail.contains(actions) || (!old && data.excluded.includes(exp))) return;
+    if (!branch || !branch.detail.contains(actions)) return;
     const keyword = query.trim().toLocaleLowerCase();
     const index = experimentFolders;
     const units = index.keys(exp);
@@ -833,7 +961,7 @@ async function syncView(reuse = false, deliberate = false) {
       for (const { name, file } of rows) {
         const label = duplicates.has(name) ? pathOf(file).join('/') : name;
         const b = node('button', null, 'browser-item');
-        b.title = file.path;
+        b.title = file.path + (file.manual ? ' · 仅供手动预览' : '');
         if (reading?.path === file.path) b.setAttribute('aria-current', 'true');
         b.append(fileIcon(file.path), node('span', label));
         if (file.pending && !old) {
@@ -845,7 +973,7 @@ async function syncView(reuse = false, deliberate = false) {
         const previewFile = (diff = false, inline = false) => read(file, diff, inline);
         b.onclick = event => previewFile(false, event.altKey).catch((e) => info(e.message, true));
         const extras = [];
-        if (writable()) {
+        if (writable() && !file.manual) {
           const bound = evSet.has('outputs/' + file.path);
           const evBtn = node('button', null, 'km-pin-evidence' + (bound ? ' is-bound' : ''));
           evBtn.append(icon('attach'));
@@ -859,6 +987,17 @@ async function syncView(reuse = false, deliberate = false) {
         {
           const menu = moreButton('文件操作 ' + label, (entry) => {
             entry('在面板中预览', 'preview', () => previewFile(false, true));
+            if (old || file.manual || !file.local) entry('导出独立副本', 'download', async () => {
+              const scope = {id: current.id, experiment: exp, listing: data.listing, path: file.path};
+              const fresh = () => active() && exp === scope.experiment;
+              const bytes = await publishedBytes(scope,file,fresh);
+              if (!fresh() || !bytes) return;
+              const link = node('a');
+              link.download = file.path.split('/').pop();
+              link.href = URL.createObjectURL(new Blob([bytes],{type:'application/octet-stream'}));
+              link.click();
+              setTimeout(() => URL.revokeObjectURL(link.href),60000);
+            });
             if (file.diff) entry('查看修改', 'diff', () => previewFile(true));
             if (file.local)
               entry(fileLabel(), data.windows ? 'folder' : 'finder', () =>
@@ -922,17 +1061,20 @@ async function syncView(reuse = false, deliberate = false) {
     const scope = { id: state.id, experiment: exp, listing: data.listing, path: file.path,
       ...(showDiff ? { action: 'diff' } : {}) };
     const fresh = () => active() && exp === scope.experiment;
+    const refresh = async () => {
+      const packet = await call('published_files', inventory(scope.experiment));
+      if (!fresh() || packet.id !== scope.id || !packet.files.some((f) =>
+        f.path === file.path && f.size === file.size && f.mtime === file.mtime))
+        throw Error('文件或工作区已变化，请重新选择。');
+      scope.listing = data.listing = packet.listing;
+    };
     try {
       try {
-        if (!(await previewOutput(scope, file, fresh, inline))) return;
+        if (!(await previewOutput(scope, file, fresh, inline, refresh))) return;
       } catch (error) {
         if (!fresh() || !error.message.includes('文件列表已过期')) throw error;
-        const packet = await call('published_files', inventory(scope.experiment));
-        if (!fresh()) return;
-        if (packet.id !== scope.id || !packet.files.some((f) => f.path === file.path && f.size === file.size))
-          throw error;
-        scope.listing = data.listing = packet.listing;
-        if (!(await previewOutput(scope, file, fresh, inline))) return;
+        await refresh();
+        if (!(await previewOutput(scope, file, fresh, inline, refresh))) return;
       }
       if (!fresh()) return;
       void participation.visit('e:' + scope.experiment);

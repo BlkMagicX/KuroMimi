@@ -315,6 +315,11 @@ export function NodeInspector(props: NodeInspectorProps) {
   const [concOrig, setConcOrig] = createSignal('');
   const [concRev, setConcRev] = createSignal('');
   const [concBusy, setConcBusy] = createSignal(false);
+  const [confirmClear, setConfirmClear] = createSignal(false);
+  const [includeNext, setIncludeNext] = createSignal(false);
+  const [manualPath, setManualPath] = createSignal('');
+  const [approveRaw, setApproveRaw] = createSignal(false);
+  const rawPath = (path:string) => path.split('/').slice(2).some(p=>p.toLowerCase()==='raw');
   const [concError, setConcError] = createSignal('');
   const concFileRef = {
     current: null as HTMLInputElement | null,
@@ -372,10 +377,6 @@ export function NodeInspector(props: NodeInspectorProps) {
   const [candidate, setCandidate] = createSignal('');
   const changeEvidence = (path: string, add: boolean) => {
     const next = new Set(pickerSelection());
-    if (add && next.size >= 16) {
-      props.bridge.info('最多绑定 16 项关键证据。', true);
-      return;
-    }
     if (add) next.add(path);
     else next.delete(path);
     setPickerSelection(next);
@@ -397,6 +398,7 @@ export function NodeInspector(props: NodeInspectorProps) {
         setMainlineMenuOpen(false);
         setLeafMenuOpen(false);
         setPickerOpen(false);
+        setIncludeNext(false);
         setFlash('');
         if (props.selected.kind === 'mainline') {
           const v = props.data.versions[props.selected.version - 1];
@@ -484,14 +486,14 @@ export function NodeInspector(props: NodeInspectorProps) {
                   <AgentFill bridge={props.bridge} field="goal" version={head()}>
                     <textarea
                       rows={3}
-                      maxLength={300}
+
                       value={goalDraft()}
                       placeholder="输入研究目标"
                       onInput={(e) => setGoalDraft((e.currentTarget as HTMLTextAreaElement).value)}
                     />
                   </AgentFill>
                   <div class="km-editor-actions">
-                    <small>{Array.from(goalDraft()).length} / 300</small>
+                    <small>{Array.from(goalDraft()).length} 字符</small>
                     <button type="button" onClick={() => setEditingGoal(false)}>
                       取消
                     </button>
@@ -575,7 +577,7 @@ export function NodeInspector(props: NodeInspectorProps) {
         );
       }
       const docKey: DocKey =
-        selected.doc === 'evolution.md' && version > 1
+        selected.doc === 'evolution.md' && (version > 1 || v.evolution)
           ? 'evolution.md'
           : selected.doc === 'baseline.md' && v.baseline
             ? 'baseline.md'
@@ -673,7 +675,7 @@ export function NodeInspector(props: NodeInspectorProps) {
                             修改实验底座
                           </button>
                         )}
-                        {version > 1 && (
+                        {(version > 1 || v.evolution) && (
                           <button
                             type="button"
                             onClick={() => {
@@ -750,14 +752,14 @@ export function NodeInspector(props: NodeInspectorProps) {
                   <AgentFill bridge={props.bridge} field="summary" version={head()}>
                     <textarea
                       rows={2}
-                      maxLength={400}
+
                       value={summaryDraft()}
                       placeholder="输入演进摘要"
                       onInput={(e) => setSummaryDraft((e.currentTarget as HTMLTextAreaElement).value)}
                     />
                   </AgentFill>
                   <div class="km-editor-actions">
-                    <small>{Array.from(summaryDraft()).length} / 400</small>
+                    <small>{Array.from(summaryDraft()).length} 字符</small>
                     <button type="button" onClick={() => setEditingSummary(false)}>
                       取消
                     </button>
@@ -784,7 +786,7 @@ export function NodeInspector(props: NodeInspectorProps) {
                             props.onSelect({
                               kind: 'leaf',
                               experiment: expName,
-                              version: Math.max(1, version - 1),
+                              version: data.versions.find(row=>row.version<version && row.experiments.includes(expName))?.version ?? Math.max(1, version - 1),
                             })
                           }
                         >
@@ -817,7 +819,7 @@ export function NodeInspector(props: NodeInspectorProps) {
                   实验底座
                 </button>
               )}
-              {version > 1 && (
+              {(version > 1 || v.evolution) && (
                 <button
                   type="button"
                   class={docKey === 'evolution.md' ? 'is-active' : ''}
@@ -923,7 +925,9 @@ export function NodeInspector(props: NodeInspectorProps) {
       included?: boolean;
       hypothesis?: string;
       evidence?: string[];
+      rawIndex?: boolean;
     }) => {
+      let saved = false;
       await props.bridge.guard(async () => {
         const res = await props.bridge.call('explore_leaf_save', {
           id: hostState.id,
@@ -938,9 +942,12 @@ export function NodeInspector(props: NodeInspectorProps) {
             [expName]: normalizeLeaf(res.leaf),
           },
         }));
+        saved = true;
+        if (patch.verdict) setIncludeNext(false);
         if (patch.verdict && patch.included === undefined) setFlash(patch.verdict);
         if (patch.included || (patch.hypothesis !== undefined && res.leaf.included)) void summarize();
       });
+      return saved;
     };
     const openEvidencePicker = async () => {
       await props.bridge.guard(async () => {
@@ -955,6 +962,8 @@ export function NodeInspector(props: NodeInspectorProps) {
         });
         if (activeScope.current !== requestScope || props.bridge.getState() !== hostState) return;
         const files: string[] = (packet.files || []).map((f: { path: string }) => 'outputs/' + f.path).sort();
+        setManualPath('');
+        setApproveRaw(false);
         setPickerFiles(files);
         setPickerSelection(new Set(meta.evidence));
         setPickerFilter('');
@@ -962,6 +971,20 @@ export function NodeInspector(props: NodeInspectorProps) {
         setPickerOpen(true);
       });
     };
+    const loadFullConclusion = () => props.bridge.guard(async () => {
+      const current=await props.bridge.call('conclusion_read',{
+        id:hostState.id,experiment:expName,...(isCurrentLeaf?{}:{version:String(leafVersion)}),
+      });
+      if (activeScope.current !== requestScope || props.bridge.getState() !== hostState) return;
+      if(current.sourceRevision!==meta.sourceRevision) {
+        await props.onReload(true);
+        throw new Error('结论已变化，请重新核对。');
+      }
+      props.onPatchExploreState(prev=>({
+        ...prev,conclusions:{...prev.conclusions,[expName]:current.text},
+        leaves:{...prev.leaves,[expName]:{...prev.leaves[expName],conclusionDeferred:false}},
+      }));
+    });
     const openInlineConclusion = async () => {
       await props.bridge.guard(async () => {
         setConcError('');
@@ -971,6 +994,7 @@ export function NodeInspector(props: NodeInspectorProps) {
         });
         if (activeScope.current !== requestScope || props.bridge.getState() !== hostState) return;
         const txt = current?.text || '';
+        setConfirmClear(false);
         setConcOrig(txt);
         setConcDraft(txt);
         setConcRev(current?.revision || '');
@@ -985,8 +1009,8 @@ export function NodeInspector(props: NodeInspectorProps) {
         if (!lower.endsWith('.md') && !lower.endsWith('.txt')) {
           throw new Error('请选择 .md 或 .txt 文件。');
         }
-        if (file.size > 4 * 1500 + 3) {
-          throw new Error('文件超过 1500 个字符，未替换当前内容。');
+        if (file.size > 24 * 1024 * 1024) {
+          throw new Error('文件超过 24 MiB，未替换当前内容。');
         }
         const text = new TextDecoder('utf-8', {
           fatal: true,
@@ -996,17 +1020,14 @@ export function NodeInspector(props: NodeInspectorProps) {
         if (!text.trim() || text.includes('\0')) {
           throw new Error('请选择非空的 UTF-8 文档。');
         }
-        if (Array.from(text).length > 1500) {
-          throw new Error('文件超过 1500 个字符，未替换当前内容。');
-        }
         setConcDraft(text);
       } catch (err: any) {
         setConcError(err instanceof TypeError ? '请使用 UTF-8 编码。' : err?.message || '读取失败。');
       }
     };
     const saveInlineConclusion = async () => {
-      const len = Array.from(concDraft()).length;
-      if (concBusy() || len > 1500 || !concDraft().trim() || concDraft() === concOrig()) return;
+      const clear = !concDraft().trim();
+      if (concBusy() || (clear && !confirmClear()) || concDraft() === concOrig()) return;
       setConcBusy(true);
       setConcError('');
       try {
@@ -1014,10 +1035,12 @@ export function NodeInspector(props: NodeInspectorProps) {
           id: hostState.id,
           experiment: expName,
           revision: concRev(),
-          content: concDraft(),
+          content: clear ? '' : concDraft(),
+          ...(clear ? {clear:true} : {}),
         });
         props.onPatchExploreState((prev) => ({
           ...prev,
+          revision: res.treeRevision || prev.revision,
           conclusions: {
             ...prev.conclusions,
             [expName]: res.text,
@@ -1027,12 +1050,19 @@ export function NodeInspector(props: NodeInspectorProps) {
             [expName]: {
               ...meta,
               modified: res.modified,
+              included: clear ? false : meta.included,
+              knowledge: undefined,
+              sourceRevision: res.sourceRevision,
+              conclusionDeferred: false,
+              needsReview: Boolean(meta.knowledge),
+              previousSummary: meta.summary || meta.previousSummary,
               summary: undefined,
             },
           },
         }));
         setEditingConc(false);
-        if (meta.included) {void summarize(); await props.onReload(true);}
+        await props.onReload(true);
+        if (!clear && meta.included) void summarize();
         props.bridge.info('实验结论已保存。');
       } catch (err: any) {
         setConcError(err?.message || '保存失败。');
@@ -1178,6 +1208,17 @@ export function NodeInspector(props: NodeInspectorProps) {
                           </button>
                           <button
                             type="button"
+                            onClick={() => {
+                              setLeafMenuOpen(false);
+                              props.bridge.guard(() =>
+                                props.bridge.changeExperimentLifecycle('recycle', expName),
+                              );
+                            }}
+                          >
+                            移入服务器回收站
+                          </button>
+                          <button
+                            type="button"
                             class="is-danger"
                             onClick={() => {
                               setLeafMenuOpen(false);
@@ -1244,10 +1285,26 @@ export function NodeInspector(props: NodeInspectorProps) {
                     });
                   }}
                 />
-                纳入上下文
+                纳入上下文并共享知识卡
               </label>
             )}
           </div>
+          {leafEditable && conclusionText.trim() && !editingConc() && <label class="km-inclusion">
+            <input type="checkbox" checked={includeNext()} onChange={e=>setIncludeNext(e.currentTarget.checked)} />
+            下一次选择证明、证伪或反常时同时纳入并共享知识卡
+          </label>}
+          {!isCurrentLeaf && canEditLeaf() && !meta.included && meta.sourceRevision && <label class="km-inclusion">
+            <input type="checkbox" checked={meta.historyVisible === true} onChange={e=>{
+              const historyVisible=e.currentTarget.checked;
+              e.currentTarget.checked=meta.historyVisible === true;
+              void props.bridge.guard(async()=>{
+                await props.bridge.call('explore_leaf_save',{id:hostState.id,experiment:expName,
+                  revision:data.revision,sourceRevision:meta.sourceRevision,historyVisible});
+                await props.onReload(true);
+              });
+            }}/>
+            允许本设备当前主线按需查阅此历史实验（演进后失效）
+          </label>}
           <div class="km-verdict-pills" role="radiogroup" aria-label="实验裁决状态">
             <span
               aria-hidden="true"
@@ -1265,16 +1322,13 @@ export function NodeInspector(props: NodeInspectorProps) {
                   role="radio"
                   aria-checked={active}
                   disabled={!leafEditable}
-                  title={vm.eligible && !conclusionText.trim() ? '请先填写实验结论' : vm.label}
+                  title={vm.label}
                   class={`km-verdict-pill verdict-${key} ${active ? 'is-active' : ''}`}
                   onClick={() => {
                     if (active || !leafEditable) return;
-                    if (vm.eligible && !conclusionText.trim()) {
-                      void openInlineConclusion();
-                      return;
-                    }
                     void saveLeafPatch({
                       verdict: key,
+                      ...(includeNext() && !editingConc() && vm.eligible && conclusionText.trim() ? {included:true} : {}),
                     });
                   }}
                 >
@@ -1337,14 +1391,14 @@ export function NodeInspector(props: NodeInspectorProps) {
                 <AgentFill bridge={props.bridge} field="purpose" version={head()} experiment={expName}>
                   <textarea
                     rows={2}
-                    maxLength={500}
+
                     value={purposeDraft()}
                     placeholder="输入实验目的"
                     onInput={(e) => setPurposeDraft((e.currentTarget as HTMLTextAreaElement).value)}
                   />
                 </AgentFill>
                 <div class="km-editor-actions">
-                  <small>{Array.from(purposeDraft()).length} / 500</small>
+                  <small>{Array.from(purposeDraft()).length} 字符</small>
                   <button type="button" onClick={() => setEditingPurpose(false)}>
                     取消
                   </button>
@@ -1376,11 +1430,11 @@ export function NodeInspector(props: NodeInspectorProps) {
           </div>
         )}
 
-        {/* 3. Experiment Conclusion (inline in sidebar, preserving file import & 1500-char validation) */}
+        {/* 3. Experiment Conclusion (inline in sidebar, preserving file import) */}
         <div class="km-inspector-block">
           <div class="km-block-head">
             <strong>实验结论</strong>
-            {leafEditable && !editingConc() && meta.included && conclusionText.trim() && (
+            {leafEditable && !editingConc() && conclusionText.trim() && (
               <button
                 type="button"
                 class="km-btn-subtle km-summary-trigger"
@@ -1424,6 +1478,7 @@ export function NodeInspector(props: NodeInspectorProps) {
                   placeholder="输入实验结论"
                   onInput={(e) => {
                     setConcError('');
+                    setConfirmClear(false);
                     setConcDraft((e.currentTarget as HTMLTextAreaElement).value);
                   }}
                 />
@@ -1434,6 +1489,10 @@ export function NodeInspector(props: NodeInspectorProps) {
                 </p>
               )}
               <div class="km-editor-actions">
+                {concOrig().trim() && !concDraft().trim() && <label>
+                  <input type="checkbox" checked={confirmClear()} onChange={e=>setConfirmClear(e.currentTarget.checked)}/>
+                  确认清空结论并取消纳入
+                </label>}
                 <button
                   type="button"
                   class="km-btn-subtle"
@@ -1443,8 +1502,8 @@ export function NodeInspector(props: NodeInspectorProps) {
                 >
                   {controlIcon('upload')} 导入文件
                 </button>
-                <small class={Array.from(concDraft()).length > 1500 ? 'km-count-over' : ''}>
-                  {Array.from(concDraft()).length} / 1500
+                <small >
+                  {Array.from(concDraft()).length} 字符
                 </small>
                 <button
                   type="button"
@@ -1461,22 +1520,23 @@ export function NodeInspector(props: NodeInspectorProps) {
                   class="accent"
                   disabled={
                     concBusy() ||
-                    Array.from(concDraft()).length > 1500 ||
-                    !concDraft().trim() ||
+                    (!concDraft().trim() && !confirmClear()) ||
                     concDraft() === concOrig()
                   }
                   onClick={saveInlineConclusion}
                 >
-                  保存
+                  {concDraft().trim() ? '保存' : '清空结论'}
                 </button>
               </div>
             </div>
           ) : (
             <>
+              {meta.previousSummary && <details><summary>旧摘要待更新</summary><p>{meta.previousSummary}</p></details>}
               {meta.summary && meta.summary !== conclusionText.trim() && (
                 <p class="km-abstract">{meta.summary}</p>
               )}
-              {conclusionText.trim() && (
+              {meta.conclusionDeferred && <button type="button" class="km-btn-subtle" onClick={loadFullConclusion}>加载完整结论</button>}
+              {meta.conclusionDeferred ? <p>{conclusionText}</p> : conclusionText.trim() && (
                 <InlinePreview
                   bridge={props.bridge}
                   version={leafVersion}
@@ -1515,9 +1575,10 @@ export function NodeInspector(props: NodeInspectorProps) {
                       class="km-chip-open"
                       title={ev}
                       aria-expanded={preview() === ev}
+                      disabled={rawPath(ev)}
                       onClick={() => togglePreview(ev)}
                     >
-                      {controlIcon('file')} {shortLabel}
+                      {controlIcon('file')} {shortLabel}{rawPath(ev) ? ' · 仅索引' : ''}
                     </button>
                     {leafEditable && (
                       <button
@@ -1565,16 +1626,27 @@ export function NodeInspector(props: NodeInspectorProps) {
               )}
               {leafEditable && candidate() && !pickerSelection().has(candidate()) &&
                 <button type="button" class="km-btn-subtle"
-                  disabled={pickerSelection().size >= 16}
+
                   onClick={() => changeEvidence(candidate(), true)}>
                   {controlIcon('attach')} 加入关键证据
                 </button>}
+              {leafEditable && <>
+                <input type="text" aria-label="补充证据路径" placeholder="outputs/实验名/文件路径"
+                  value={manualPath()} onInput={e=>setManualPath(e.currentTarget.value)} />
+                <button type="button" class="km-btn-subtle" disabled={!manualPath().trim().startsWith('outputs/')}
+                  onClick={()=>{changeEvidence(manualPath().trim(),true);setManualPath('')}}>按路径加入证据</button>
+                <small>可引用本版已纳入的其他实验。原始数据仅记录路径与文件状态。</small>
+                {[...pickerSelection()].some(p=>rawPath(p) && !meta.evidence.includes(p)) && <label>
+                  <input type="checkbox" checked={approveRaw()} onChange={e=>setApproveRaw(e.currentTarget.checked)} />
+                  授权建立所选原始数据的索引，不读取正文
+                </label>}
+              </>}
               {leafEditable && <div class="km-chip-list">
                 {[...pickerSelection()].map(path => {
-                  const rel = path.slice(expName.length + 9);
+                  const rel = path.replace('outputs/'+expName+'/','');
                   return <span class="km-evidence-chip">
                     <button type="button" class="km-chip-open" title={path} aria-expanded={preview()===path}
-                      onClick={() => { setCandidate(''); togglePreview(path); }}>{controlIcon('file')} {rel}</button>
+                      disabled={rawPath(path)} onClick={() => { setCandidate(''); togglePreview(path); }}>{controlIcon('file')} {rel}</button>
                     <button type="button" class="km-chip-remove" aria-label={'移除所选 ' + rel}
                       onClick={() => changeEvidence(path, false)}>{controlIcon('close')}</button>
                   </span>;
@@ -1595,7 +1667,7 @@ export function NodeInspector(props: NodeInspectorProps) {
                 )}
                 {leafEditable && (
                   <>
-                    <small>已选 {pickerSelection().size} / 16</small>
+                    <small>已选 {pickerSelection().size} 项</small>
                     <button type="button" onClick={() => setPickerOpen(false)}>
                       取消
                     </button>
@@ -1603,10 +1675,10 @@ export function NodeInspector(props: NodeInspectorProps) {
                       type="button"
                       class="accent"
                       onClick={async () => {
-                        await saveLeafPatch({
+                        if (await saveLeafPatch({
                           evidence: [...pickerSelection()],
-                        });
-                        setPickerOpen(false);
+                          ...(approveRaw() ? {rawIndex:true} : {}),
+                        })) setPickerOpen(false);
                       }}
                     >
                       应用绑定
@@ -1616,7 +1688,7 @@ export function NodeInspector(props: NodeInspectorProps) {
               </div>
             </div>
           )}
-          {preview() && (
+          {preview() && !rawPath(preview()) && (
             <div>
               <div class="km-block-head">
                 <span class="km-chip-open" title={preview()}>

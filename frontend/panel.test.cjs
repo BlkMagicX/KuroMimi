@@ -91,7 +91,8 @@ function panel(sidecar = false) {
         calls.push(name);
         if (name === 'panel_session' && window.testLease) {
           const {action, panelSession: id} = args;
-          const key = sidecar ? 'agy' : 'codex';
+          const key = (sidecar ? 'agy:' : 'codex:') + id;
+          window.leaseKey = key;
           if (action === 'claim') localStorage.setItem(key, id);
           if (action === 'release' && localStorage.getItem(key) === id) localStorage.removeItem(key);
           calls.push('lease:' + action);
@@ -123,7 +124,9 @@ function panel(sidecar = false) {
             chat_list: { chats:data.chats, pins: data.pins },
             explore_files: {files:{'alpha/table.csv':12,'beta/table.csv':24,'beta/notes.md':18}},
 
+            published_policy: {id:data.id,revision:'revision-1',policy:{extensions:['abc'],manual:['alpha/.example.md']}},
             published_files: {
+              canPublish:true,
               ...data,
               ...data.sync,
               listing: 'token',
@@ -137,7 +140,14 @@ function panel(sidecar = false) {
             native_preview: { path: '/cache/' + args.path },
             activity_panel: { items: {}, members: {} },
             explore_read: { data: bytes || btoa('doc') },
-            monitor_frame: { devices: [], processes: [] },
+            monitor_frame: args.component==='gpu' ? {
+              devices:[{index:0,name:'RTX A6000',usedMiB:812,totalMiB:49140,utilization:85,temperature:57,power:70,limit:300}],
+              processes:[{pid:42,user:'demo',cpu:19.3,mem:18.8,time:'43:10',command:'python3',devices:[0]}]
+            } : {
+              experiments:data.experiments,experiment:args.experiment||'alpha',selected:args.experiment||'alpha',connected:true,running:true,
+              tasks:[{id:'%1',command:'python3',running:true},{id:'%2',command:'bash'}],
+              frames:[{cols:80,rows:24,text:args.pane==='%2'?'':'epoch 12',cursor:[0,1]}]
+            },
           }[name] || {};
         return { structuredContent: result };
       };
@@ -214,13 +224,13 @@ function panel(sidecar = false) {
     await outputs.selectOption('outputs/alpha/memo.md');
     await inspector.locator('.km-inline-preview').getByText('Revision',{exact:true}).waitFor();
     await inspector.getByRole('button',{name:'加入关键证据'}).click();
-    await inspector.getByText('已选 2 / 16').waitFor();
+    await inspector.getByText('已选 2 项').waitFor();
     await inspector.getByRole('searchbox',{name:'筛选成果'}).fill('table.csv');
     assert.equal(await outputs.locator('option').count(),2);
     await outputs.selectOption('outputs/alpha/table.csv');
     await inspector.locator('.km-inline-preview table').waitFor();
     await inspector.getByRole('button',{name:'移除所选 memo.md'}).click();
-    await inspector.getByText('已选 1 / 16').waitFor();
+    await inspector.getByText('已选 1 项').waitFor();
     await inspector.getByRole('searchbox',{name:'筛选成果'}).clear();
     assert.equal(await outputs.inputValue(),'');
     await inspector.locator('.km-inline-preview table').waitFor();
@@ -274,6 +284,17 @@ function panel(sidecar = false) {
       if (process.env.KM_TEST_SHOTS) await page.screenshot({path:join(process.env.KM_TEST_SHOTS,name+'.png'),animations:'disabled'});
     };
     await tab('Sync');
+    await fileRow('figure.png').waitFor();
+    await action(page,'成果范围');
+    await page.getByRole('menuitem',{name:'配置格式和手动例外'}).click();
+    const sharing = page.getByRole('dialog',{name:'成果共享设置'});
+    assert.equal(await sharing.getByLabel('仅手动查看的文件').inputValue(),'alpha/.example.md');
+    await sharing.getByLabel('附加扩展名').fill('h5');
+    await action(sharing,'核对修改');
+    await page.locator('#confirm').getByText(/自动同步扩展名 h5/).waitFor();
+    await action(page.locator('#confirm'),'取消');
+    assert.equal(await page.evaluate(()=>calls.filter(v=>v==='published_policy').length),1);
+    console.log('PASS cancelled publication settings are read-only');
     const beforeNative = await page.evaluate(() => calls.filter(v => v==='published_read').length);
     await fileRow('figure.png').click();
     await page.waitForFunction(() => calls.some(v => v.startsWith('opened:/cache/') && v.endsWith('/figure.png')));
@@ -289,6 +310,15 @@ function panel(sidecar = false) {
     await page.waitForFunction(() => calls.some(v => v.startsWith('opened:/cache/') && v.endsWith('/figure.png')));
     await tab('Monitor');
     await page.waitForSelector('#content .device-panel');
+    await page.locator('.gpu-jobs button.command').filter({hasText:'python3'}).waitFor();
+    await page.locator('.terminal-host .xterm-rows').filter({hasText:'epoch 12'}).waitFor();
+    await shot('monitor-fixture');
+    const taskPane=page.getByRole('combobox',{name:'任务窗格'});
+    await taskPane.selectOption('%2');
+    await page.getByText('此会话暂无实验输出',{exact:true}).waitFor();
+    await taskPane.selectOption('%1');
+    await page.locator('.terminal-host .xterm-rows').filter({hasText:'epoch 12'}).waitFor();
+    console.log('PASS GPU process name, terminal output, empty pane and switching tasks');
     await tab('Settings');
     const transport=page.getByRole('combobox',{name:'连接方式'});
     assert.equal(await transport.evaluate(el=>el.tagName),'SELECT');
@@ -428,6 +458,12 @@ function panel(sidecar = false) {
     await active.locator('.math-inline .katex').waitFor();
     assert.equal(await active.locator('script,iframe,style,img[src],a[href]').count(),0);
     assert.equal(await page.evaluate(()=>!!window.reportRan),false);
+    await action(active,'授权外部资源');
+    await page.locator('#confirm').getByText(/https:\/\/invalid\.test/).waitFor();
+    await action(page.locator('#confirm'),'取消');
+    assert.equal(await active.locator('iframe').count(),0);
+    assert.equal(await page.evaluate(()=>!!window.reportRan),false);
+    console.log('PASS declined external origins do not start interactive reports');
     await page.emulateMedia({colorScheme:'dark'});
     await shot('report');
     const natives = await page.evaluate(()=>calls.filter(c=>c==='native_preview').length);
@@ -510,7 +546,7 @@ function panel(sidecar = false) {
     assert.deepEqual(await previewCounts(), [5, 5, 7]);
     await action(dock,'关闭 conclusion.md');
     console.log('PASS AGY Sync single preview: global sidebar, conversation, delayed response, rejection and timeout');
-    // Separate instances of the same host must yield even across module entrypoints.
+    // Each window keeps its own lease and can recover after suspension.
     const context = await b.newContext();
     const markup = [panel(), panel(true)];
     await context.route('https://panel.test/**', route => {
@@ -533,20 +569,24 @@ function panel(sidecar = false) {
     const firstPanel = await openPanel('codex/Explore');
     const otherHost = await openPanel('agy/Explore');
     const nextPanel = await openPanel('codex/Sync');
-    await firstPanel.waitForFunction(() => calls.includes('close'));
-    assert(await otherHost.locator('main').isVisible());
     const lastPanel = await openPanel('agy/Monitor');
     for (const [old, current] of [[firstPanel,nextPanel],[otherHost,lastPanel]]) {
-      await old.locator('main').waitFor({state:'hidden'});
+      assert(await old.locator('main').isVisible());
       assert(await current.locator('main').isVisible());
-      assert(!await old.getByText('在这里接管').count());
-      await old.evaluate(() => window.dispatchEvent(new Event('focus')));
-      await old.locator('main').waitFor({state:'visible'});
-      await current.locator('main').waitFor({state:'hidden'});
-      assert.equal(await old.evaluate(() => calls.filter(c => c === 'panel_start').length), 1);
+      assert.notEqual(await old.evaluate(() => leaseKey), await current.evaluate(() => leaseKey));
+      const before = await old.evaluate(() => {
+        localStorage.removeItem(leaseKey);
+        return calls.filter(c => c === 'lease:claim').length;
+      });
+      await old.waitForFunction(count => calls.filter(c => c === 'lease:claim').length > count, before);
+      for (const pane of [old, current]) {
+        assert(await pane.locator('main').isVisible());
+        assert(await pane.evaluate(() => localStorage.getItem(leaseKey) && !calls.includes('close')));
+        assert.equal(await pane.evaluate(() => calls.filter(c => c === 'panel_start').length), 1);
+      }
     }
     await context.close();
-    console.log('PASS automatic panel handoff, focus return, cross-module and client isolation');
+    console.log('PASS independent panel windows and automatic lease recovery across clients');
     assert.deepEqual(errors, []);
     console.log('PASS panel startup, navigation, preview, refresh, zoom and drafts');
   } finally {

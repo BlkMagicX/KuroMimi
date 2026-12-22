@@ -131,8 +131,10 @@ fn serve(
         ("POST", "login" | "invite") => {
             return Ok(Json(proof(&a, &data, op == "invite")?).into_response())
         }
-        ("POST", "activity" | "batch")
-        | ("GET", "activity" | "summary" | "index" | "events" | "file" | "document") => (),
+        ("POST", "activity" | "batch" | "policy")
+        | ("GET", "activity" | "summary" | "index" | "events" | "file" | "document" | "policy") => {
+            ()
+        }
         _ => return Err(MISSING),
     }
     let token = h
@@ -142,6 +144,14 @@ fn serve(
         .ok_or(StatusCode::UNAUTHORIZED)?;
     let key = lookup(&a, token, false)?;
     let p = project(&a)?;
+    if op == "policy" {
+        return Ok(Json(index::policy(
+            &a,
+            &key,
+            (method == Method::POST).then_some(data.as_ref()),
+        )?)
+        .into_response());
+    }
     if op == "events" {
         return Ok(events(p, token.into(), q));
     }
@@ -197,7 +207,7 @@ fn serve(
                 .get(exp)
                 .and_then(|u| u.files.get(name))
                 .ok_or(MISSING)?;
-            if (!conclusion && v != 0) || meta[0] > (if conclusion { 24004 } else { 1 << 20 }) {
+            if (!conclusion && v != 0) || meta[0] > (if conclusion { 24 << 20 } else { 1 << 20 }) {
                 return Err(BAD);
             }
             let (file, m) = x.file(&a, name, v, meta[1])?;
@@ -213,7 +223,11 @@ fn serve(
             index::check(&file, m)?;
             Ok(Json(json!({"id":a.id,"workspace":a.workspace,"text":text})).into_response())
         }
-        "index" => Ok(Json(x.list(&a, &q, v)?).into_response()),
+        "index" => {
+            let mut packet = x.list(&a, &q, v)?;
+            packet["canPublish"] = json!(key == a.admin);
+            Ok(Json(packet).into_response())
+        }
         "batch" => {
             let items: Vec<Item> = serde_json::from_slice(&data).map_err(|_| BAD)?;
             if items.is_empty() || items.len() > 48 || items.iter().any(|i| i.size > 256 << 10) {
@@ -252,11 +266,23 @@ fn serve(
                 index::open(&a.root, &format!(".explore/{v}/{path}"))?
             };
             let size = f.metadata().map_err(|_| STALE)?.len();
-            if op == "document" && size > 24 << 20 {
+            if op == "document" && size > 128 << 20 {
                 return Err(STALE);
             }
             let mut response = Response::builder().header("accept-ranges", "bytes");
             let mut can_range = !h.contains_key("if-range");
+            if op == "document" {
+                let modified = f
+                    .metadata()
+                    .and_then(|m| m.modified())
+                    .map_err(|_| STALE)?
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_err(|_| STALE)?
+                    .as_nanos();
+                let tag = format!("\"{size}-{modified}\"");
+                response = response.header("etag", &tag);
+                can_range |= h.get("if-range").is_some_and(|v| v == tag.as_str());
+            }
             if op == "file" {
                 let tag = format!("\"{}-{}\"", size, param(&q, "mtime"));
                 response = response.header("etag", &tag);

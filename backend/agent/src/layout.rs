@@ -14,25 +14,6 @@ fn stamp(p: &Path) -> R<V> {
 fn route(path: &Path, exp: &str) -> Option<PathBuf> {
     let name = path.file_name()?.to_str()?;
     let lower = name.to_lowercase();
-    let tokens = lower
-        .split(|c: char| !c.is_ascii_alphabetic())
-        .collect::<Vec<_>>();
-    if tokens.iter().any(|s| {
-        matches!(
-            *s,
-            "input"
-                | "example"
-                | "sample"
-                | "source"
-                | "template"
-                | "dataset"
-                | "reference"
-                | "target"
-                | "demo"
-        )
-    }) {
-        return None;
-    }
     let ext = lower.rsplit_once('.')?.1;
     let figure = matches!(ext, "png" | "jpg" | "jpeg" | "pdf" | "svg" | "webp");
     let code = path.starts_with("experiments");
@@ -47,22 +28,26 @@ fn route(path: &Path, exp: &str) -> Option<PathBuf> {
     }
     if !raw
         && (matches!(ext, "db" | "sqlite" | "sqlite3" | "log")
-            || code
-                && matches!(ext, "json" | "jsonl")
-                && matches!(
-                    tokens[0],
-                    "metrics" | "observations" | "records" | "results"
-                ))
+            || code && matches!(ext, "json" | "jsonl"))
     {
         dst.push("raw");
     } else if !(raw && figure
         || code
             && (figure
-                || lower == "report.md"
-                || ext == "csv"
-                    && tokens
-                        .iter()
-                        .any(|s| matches!(*s, "summary" | "ablation" | "table"))))
+                || matches!(ext, "md" | "markdown" | "tex" | "txt")
+                    && !matches!(
+                        lower.as_str(),
+                        "agents.md"
+                            | "agents.override.md"
+                            | "claude.md"
+                            | "gemini.md"
+                            | "skill.md"
+                            | "conclusion.md"
+                            | "mainline.md"
+                            | "baseline.md"
+                            | "evolution.md"
+                    )
+                || ext == "csv"))
     {
         return None;
     }
@@ -87,7 +72,14 @@ fn candidates(dir: &Path, depth: usize, exp: &str, out: &mut Vec<V>) -> R<()> {
         {
             continue;
         }
-        if kind.is_dir() && depth < 2 {
+        if kind.is_dir()
+            && depth
+                < std::env::var("KUROMIMI_LAYOUT_DEPTH")
+                    .ok()
+                    .and_then(|s| s.parse::<usize>().ok())
+                    .unwrap_or(8)
+                    .min(64)
+        {
             candidates(&path, depth + 1, exp, out)?
         }
         if !kind.is_file() {
@@ -107,7 +99,14 @@ fn candidates(dir: &Path, depth: usize, exp: &str, out: &mut Vec<V>) -> R<()> {
     }
     Ok(())
 }
-fn references(dir: &Path, budget: &mut u64, docs: &mut String) -> R<()> {
+fn references(
+    dir: &Path,
+    candidates: &mut HashSet<String>,
+    blocked: &mut HashSet<String>,
+) -> R<()> {
+    if candidates.is_empty() {
+        return Ok(());
+    }
     for entry in fs::read_dir(dir)? {
         let item = entry?;
         let p = item.path();
@@ -123,7 +122,7 @@ fn references(dir: &Path, budget: &mut u64, docs: &mut String) -> R<()> {
             continue;
         }
         if kind.is_dir() {
-            references(&p, budget, docs)?;
+            references(&p, candidates, blocked)?;
         } else if matches!(
             p.extension().and_then(|s| s.to_str()),
             Some(
@@ -142,12 +141,64 @@ fn references(dir: &Path, budget: &mut u64, docs: &mut String) -> R<()> {
                     | "cfg"
             )
         ) {
-            check(kind.is_file(), "无法检查引用")?;
-            *budget = budget
-                .checked_sub(item.metadata()?.len())
-                .ok_or("引用检查超出预算")?;
-            docs.push_str(&fs::read_to_string(&p)?.to_lowercase());
-            docs.push('\n');
+            if !kind.is_file() {
+                continue;
+            }
+            let origin = p.strip_prefix(".").unwrap_or(&p);
+            let owner = origin.iter().nth(1);
+            let relevant = |source: &str, line: &str| {
+                let path = Path::new(source);
+                if line.contains(source) {
+                    return true;
+                }
+                let same = matches!(
+                    origin.iter().next().and_then(|v| v.to_str()),
+                    Some("experiments" | "outputs")
+                ) && owner == path.iter().nth(1);
+                let basename = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
+                let local = origin.parent() == path.parent()
+                    || same
+                    || origin.iter().count() == 1
+                    || origin.starts_with("core");
+                // A bare relative reference can refer to an adjacent file.
+                // A qualified reference to another experiment cannot.
+                local
+                    && line.match_indices(basename).any(|(index, _)| {
+                        let before = &line[..index];
+                        !before.ends_with(['/', '\\']) || before.ends_with("./")
+                    })
+            };
+            let scan = || -> R<HashSet<String>> {
+                let mut found = HashSet::new();
+                let mut reader = io::BufReader::new(File::open(&p)?);
+                let mut line = Vec::new();
+                while reader.read_until(b'\n', &mut line)? > 0 {
+                    let body = String::from_utf8_lossy(&line);
+                    for source in candidates.iter() {
+                        if relevant(source, &body) {
+                            found.insert(source.clone());
+                        }
+                    }
+                    line.clear();
+                }
+                Ok(found)
+            };
+            match scan() {
+                Ok(found) => blocked.extend(found),
+                Err(_) => blocked.extend(
+                    candidates
+                        .iter()
+                        .filter(|s| {
+                            owner == Path::new(s).iter().nth(1)
+                                || !matches!(
+                                    origin.iter().next().and_then(|v| v.to_str()),
+                                    Some("experiments" | "outputs")
+                                )
+                        })
+                        .cloned(),
+                ),
+            }
+            candidates.retain(|s| !blocked.contains(s));
         }
     }
     Ok(())
@@ -188,7 +239,11 @@ impl Workspace {
                 }
                 candidates(&p, 0, exp, &mut rows)?;
             }
-            let batch = &history["batches"][exp];
+            let saved = &history["batches"][exp];
+            let batch = saved
+                .as_array()
+                .and_then(|items| items.last())
+                .unwrap_or(saved);
             if batch["revision"] == *rev {
                 let mut list = vec![];
                 for m in super::list(&batch["moves"]) {
@@ -212,16 +267,19 @@ impl Workspace {
                 }
             }
         }
-        let mut docs = self.data.to_string().to_lowercase();
-        let need = rows.iter().any(|v| v["move"].is_object()) || undo != json!({});
-        let uncertain = need && references(Path::new("."), &mut (16 << 20), &mut docs).is_err();
-        let referenced = |m: &V| {
-            uncertain
-                || get(m, "source")
-                    .rsplit('/')
-                    .next()
-                    .is_none_or(|n| docs.contains(&n.to_lowercase()))
-        };
+        let mut candidates: HashSet<_> = rows
+            .iter()
+            .map(|v| &v["move"])
+            .chain(undo.as_object().unwrap().values().flat_map(list))
+            .filter_map(|m| m["source"].as_str().map(str::to_owned))
+            .collect();
+        let mut blocked = HashSet::new();
+        if !candidates.is_empty() {
+            references(Path::new("."), &mut candidates, &mut blocked)?;
+        }
+        let docs = self.data.to_string();
+        let referenced =
+            |m: &V| blocked.contains(get(m, "source")) || docs.contains(get(m, "source"));
         let mut counts = HashMap::new();
         for row in &rows {
             if row["move"].is_object() {
@@ -255,23 +313,16 @@ impl Workspace {
             )?;
         }
         let mut grouped = HashMap::<String, Vec<V>>::new();
-        let mut names = HashSet::new();
+        let mut paths = vec![];
         for m in moves {
             check(
                 reverse || rows.iter().any(|r| r["move"] == *m && m.is_object()),
                 "整理方案已变化。",
             )?;
-            let n = field(m, "experiment")?;
-            if names.insert(n) {
-                lifecycle::idle(
-                    n,
-                    &[
-                        Path::new("experiments").join(n),
-                        Path::new("outputs").join(n),
-                    ],
-                )?;
-            }
+            paths.push(safe(field(m, "source")?)?);
+            paths.push(safe(field(m, "target")?)?);
         }
+        lifecycle::idle(&paths)?;
         fs::create_dir_all(&dir)?;
         let mut stage = lifecycle::Stage::new(Path::new("."))?;
         let result = (|| -> R<()> {
@@ -300,13 +351,28 @@ impl Workspace {
                     .push(record);
             }
             for (n, items) in grouped {
+                let item = &mut history["batches"][&n];
+                // Convert the original single-batch format on first use.
+                if !item.is_array() {
+                    let mut old = item.take();
+                    let mut prior = vec![];
+                    while old.is_object() {
+                        let previous = old
+                            .as_object_mut()
+                            .unwrap()
+                            .remove("previous")
+                            .unwrap_or_default();
+                        prior.push(old);
+                        old = previous;
+                    }
+                    prior.reverse();
+                    *item = V::Array(prior);
+                }
+                let batches = item.as_array_mut().ok_or("Invalid history")?;
                 if reverse {
-                    history["batches"]
-                        .as_object_mut()
-                        .ok_or("Invalid history")?
-                        .remove(&n);
+                    batches.pop();
                 } else {
-                    history["batches"][n] = json!({"revision":rev,"moves":items});
+                    batches.push(json!({"revision":rev,"moves":items}));
                 }
             }
             write(&log, &serde_json::to_vec(&history)?)

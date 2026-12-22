@@ -47,7 +47,7 @@ def check_bundle(root, agy, catalogue):
     instructions = host["initialize"]["instructions"]
     for name in ("theory_read", "math_check", "theory_manage"):
         require(name in tools and name in instructions and f"`{name}`" in guide, f"missing {name}")
-    require("Never call `workspace_status` from this chat" in guide, "missing mainline exception")
+    require("Use `workspace_status` for the bound scope only" in guide, "missing mainline exception")
     require("Only the user decides verdicts, inclusion, publication and deletion" in guide,
             "missing human decision boundary")
     require("Never replace a conclusion" in occam and "../kuromimi/SKILL.md" in occam,
@@ -72,7 +72,7 @@ def check_bundle(root, agy, catalogue):
                "archive_chat", "restore_chat", "goal", "evolution_summary", "propose_document", "next_edition"):
         require("Explore" in documented[op], f"{op} needs review in Explore")
     for op in ("request_history", "read_history"):
-        require("approval" in documented[op] and "once" in documented[op], f"missing privacy rule: {op}")
+        require("approval" in documented[op] and "offset" in documented[op], f"missing privacy rule: {op}")
 
     refs = km / "references"
     desktop = (refs / "desktop.md").read_text(encoding="utf8")

@@ -6,8 +6,9 @@ def verify(call):
 
     for first, second in [('Explore','Explore'), ('Explore','Sync'), ('Sync','Monitor'), ('Monitor','Explore')]:
         assert lease(first,'claim','a') and lease(second,'claim','b')
-        assert call('panel_start',server='demo',workspace='/demo',panelModule=first,panelSession='a'*32)['structuredContent']['inactive']
-        assert not lease(first,'renew','a')
+        assert lease(first,'renew','a')
         assert not lease(first,'release','a')
+        assert not lease(first,'renew','a')
+        assert call('panel_start',server='demo',workspace='/demo',panelModule=first,panelSession='a'*32)['structuredContent']['inactive']
         assert lease(second,'renew','b')
         assert not lease(second,'release','b')

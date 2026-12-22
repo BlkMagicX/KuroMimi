@@ -1,3 +1,4 @@
+import { experimentKey } from '../experimentIdentity';
 import {
   views,
   state,
@@ -29,7 +30,7 @@ import {
 import { participation } from './activity';
 
 // All actions stay scoped to the experiment row. Notes come directly from the user.
-const chatName = (name, note) => 'KuroMimi-' + name.replace(/^@mainline-/, '主线') + '-' + note;
+const chatName = (name, note) => 'KuroMimi-' + name.replace(/^@mainline-/, '主线') + '-' + note.split('\n')[0].trimEnd();
 function noteScope(name) {
   if (name.startsWith('@mainline-')) return { version: Number(name.split('-')[1]) };
   const edition = (state.history?.versions || state.versions || []).find((v) => v.experiments?.includes(name));
@@ -42,10 +43,11 @@ function chatPrompt(existing?: string, remove?: string, which = '') {
   const title = remove ? '删除对话？' : theory ? '新建主线对话' : existing ? '新建对话' : '新建实验';
   dlg.setAttribute('aria-label', title);
   const name = input('实验名称', existing || ''),
-    note = input('自定义注释 · 本次要解决的问题'),
+    note = node('textarea'),
     check = input('输入完整对话名');
-  name.maxLength = 80;
-  note.maxLength = 80;
+  note.placeholder='首行为对话标题，后续行填写说明';
+  note.rows=2;
+  note.setAttribute('aria-label','自定义注释 · 本次要解决的问题');
   for (const el of [name, note, check]) {
     el.autocomplete = 'off';
     el.spellcheck = false;
@@ -77,7 +79,7 @@ function chatPrompt(existing?: string, remove?: string, which = '') {
       form.append(node('p', '用于梳理思路、数学推导和建立直觉。可规划实验并预置对话任务，运行实验请前往实验对话。'));
   }
   const update = () => {
-    ok.disabled = remove ? check.value !== remove : !name.value.trim() || !note.value.trim();
+    ok.disabled = remove ? check.value !== remove : !name.value.trim() || (!!existing && !note.value.trim());
   };
   form.oninput = update;
   update();
@@ -231,8 +233,16 @@ async function refreshChats(force = false) {
 async function createChat(existing?: string) {
   const scope = await chatPrompt(existing);
   if (!scope) return;
+  if(!existing)scope.experiment=experimentKey(scope.experiment,state.history?.versions);
   let result;
   try {
+    if (!existing && !scope.note) {
+      await call('create_experiment', {experiment:scope.experiment});
+      checks.delete(state);
+      selectExperiment(scope.experiment);
+      await show('Explore');
+      return;
+    }
     result = await chatCommit(existing ? 'add' : 'new', scope, { environment: state.environment });
   } catch (error) {
     if (!existing?.startsWith('@mainline-')) await show('Explore');

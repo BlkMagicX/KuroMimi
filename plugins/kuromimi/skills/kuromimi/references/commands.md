@@ -22,7 +22,7 @@ Development agents can use `mainline_read` and `mainline_propose`. Pass server, 
 
 Explore unifies the bottom-up Spine & Leaf research tree (`M1 -> ... -> Mn -> Goal`) and top-level experiment leaves (`support`, `refute`, `anomaly`, `active`, `pruned`) in one workbench. Select a mainline node or leaf to inspect its documents, verdict, context inclusion status, purpose, conclusion, key evidence (`📎`) and linked host chats. Use the embedded module tabs to switch views. Manage workspaces from Settings. Select a historical result for reading, or inherit source with a new name. Only the current version allows experiment execution.
 
-Use the chat menu to cite a published figure, table or report. Citations are explicit snapshots. A PDF citation uses at most eight rendered pages. Attaching evidence sends no prompt. For bound mainline chats follow [KuroMimi permissions](../SKILL.md). The CLI examples below are for development and experiment work.
+Use the chat menu to cite a published figure, table or report. Citations are explicit snapshots. Select PDF pages for citation and send large selections in batches. Attaching evidence sends no prompt. For bound mainline chats follow [KuroMimi permissions](../SKILL.md). The CLI examples below are for development and experiment work.
 
 Publication uses a separate local key under the private runtime directory and signed requests verified with OpenSSH on the remote host. For a second device, copy its publication public key from the Explore menu and approve it from the workspace administrator. Never distribute the private key. These controls govern KuroMimi operations. Independent clients with direct filesystem access require separate operating system permissions.
 
@@ -40,7 +40,7 @@ Use the same release on every client. These roles apply to KuroMimi operations. 
 
 Select an experiment leaf in Explore, choose a folder in the Monitor terminal dropdown or choose an experiment in Sync. The current panel carries the selection across these views. Returning to Explore focuses that leaf. A workspace change clears the selection. The selection stays local to the panel. Use the `kuromimi` tool with server, workspace and experiment for an explicitly scoped opening.
 
-Use a direct folder such as `experiments/ablation/`. Its chats address individual questions. They share one tmux session named `ablation` and one result tree in `outputs/ablation/`. The panel shows an idle experiment even if no session or result exists. Only a same-name session rooted in the project or its matching experiment directory can supply the terminal. Nonmatching sessions remain untouched. Use letters, numbers, underscores, spaces and hyphens for new experiment names. Start with a letter, number or underscore and avoid a double underscore prefix.
+Use a direct folder such as `experiments/ablation/`. Its chats address individual questions. They share results under outputs/ablation/. The panel shows an idle experiment even if no session or result exists. Managed sessions are mapped by workspace and experiment. Monitor filters panes individually. Experiment names can include periods.
 
 Manual review and transfer in the panel use one experiment and, optionally, one module. The automatic sync switch controls the workspace watcher, which handles eligible experiments separately. The explicit CLI batch command remains available.
 
@@ -74,7 +74,7 @@ set-hook -g after-new-session[8765] 'run-shell "$HOME/.local/bin/kuromimi-tmux-l
 set-hook -g after-new-window[8765] 'run-shell "$HOME/.local/bin/kuromimi-tmux-layout #{q:socket_path} #{q:pane_id}"'
 ```
 
-When launching a task manually from the project root, use the exact experiment name as the session name. Check for an existing session first. The hook splits its window horizontally, places nvitop on the left and keeps the task selected on the right. Each additional window uses the same pair. The nvitop pane exits when the task ends. This optional layout is independent of the SSH monitor.
+For manual tasks, choose the working directory required by the entry point and a session name that avoids collisions. Managed tasks use workspace-specific identifiers. Check existing panes first. The hook splits its window horizontally, places nvitop on the left and keeps the task selected on the right. Each additional window uses the same pair. The nvitop pane exits when the task ends. This optional layout is independent of the SSH monitor.
 
 ## Desktop output sync
 
@@ -96,10 +96,10 @@ Use `sync EXPERIMENT` to pull one unit-cohesive experiment folder (`outputs/<exp
 
 `sync --enable` starts a macOS login job or a Windows user task for the selected registered workspace. The initial connection and reconnects reconcile published results. While connected, server-sent events invalidate affected modules. Coalesce writes, reconcile on reconnect and batch small transfers over reusable HTTPS connections. Never switch a configured workspace to SSH on a sync error. A sleeping or offline client catches up after reconnection. Use `sync --disable` to stop the login job even offline and preserve local results. Removing registration stops active transfers on the next registration check. Never enable a paused workspace merely because a new chat opens.
 
-Only normal readable artifact files under matching `outputs/<experiment>/` directories are eligible (`conclusion.md`, figures, CSV/JSON/JSONL tables, HTML (.html and .htm), Markdown/PDF/text/notebook notes and nested `<subexp>/` subdirectories; legacy `fig/tab/report` subdirectories remain naturally compatible). Export PNG at 600 DPI by default and PDF only on explicit request. Write tables as CSV and experiment notes as Markdown (.md) only. Links, hidden files and `raw/` subtrees at any depth are excluded. Report links to raw data, models and source files work on the server only.
+Use the configured artifact formats for files under matching `outputs/<experiment>/` directories. Default to 600 DPI PNG and choose vector PDF when useful. Choose suitable table and note formats. Keep links and `raw/` trees out of sync. Preview and transfer are separate actions.
 
 
-Allow at most one subexperiment level. A direct child code directory or explicit registration defines a subexperiment. Keep existing first-level codes, including output-only units. Never recycle or renumber them. Deeper paths are ordinary files or folders. A child shares its parent's conversations, tmux session and verdict. Bind its evidence to the parent. Write readable artifacts directly to outputs/<experiment>/ or outputs/<experiment>/<child>/. Keep heavy data under raw/. Read legacy fig/, tab/ and report/ paths in place.
+Use ordinary nested folders for stages that share an experiment. A direct subexperiment can share the parent’s chat and verdict. For a unit needing its own chat, tasks and verdict, choose a parent in New experiment and use the separate experiment identifier shown there. Groups can be nested. Preserve existing folder identities. Bind evidence to the owning experiment and keep heavy data under `raw/`.
 
 Sync lists files by edition and experiment. Search by name, path or code. Use the attachment control to toggle key evidence. File clicks prefer the host viewer. Option or Alt opens an embedded preview. Explore keeps inline evidence inspection. See [desktop behavior](desktop.md) for viewer availability. A preview never enables sync. Historical editions have no download or sync controls.
 

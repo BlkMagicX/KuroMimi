@@ -450,7 +450,7 @@ function monitorPane(title, toggle, chooser = null) {
     screen.scrollTop = screen.scrollLeft = 0;
   }
   function render(frame, reason?) {
-    if (!frame) {
+    if (!frame || !String(frame.text || "").replace(/\x1b\[[0-9;:]*m/g, "").trim()) {
       if (term) reset();
       empty.textContent = reason ?? '此会话暂无实验输出';
       return;
@@ -503,6 +503,8 @@ function mountMonitor(scope, deliberate = false) {
     split = node('div', null, 'terminal-split');
   let selected = state.experiment || '',
     known = '',
+    task = '',
+    taskKey = '',
     revision = 0,
     timer,
     disposed = false,
@@ -516,12 +518,18 @@ function mountMonitor(scope, deliberate = false) {
     if (selected === name) return;
     selectExperiment(name);
     state.monitorTab = selected = name;
+    task = '';
+    taskChooser.hidden = true;
+    taskKey = '';
     deliberate = true;
     restart();
   }
   const chooser = select({}, '', selectSession, '会话');
   status.setAttribute('role', 'status');
   const panes = [monitorPane('计算资源', toggle), monitorPane('终端', toggle, chooser)];
+  const taskChooser=select({},'',id=>{task=id;restart();},'任务窗格');
+  taskChooser.hidden=true;
+  chooser.after(taskChooser);
   stack.append(panes[0].pane, split, panes[1].pane);
   stack.hidden = true;
   add(status, stack);
@@ -654,7 +662,7 @@ function mountMonitor(scope, deliberate = false) {
     try {
       const data = await call(
         'monitor_frame',
-        { ...scope, component: 'terminal', ...(selected ? { experiment: selected } : {}) },
+        { ...scope, component: 'terminal', ...(task ? {pane:task}:{}), ...(selected ? { experiment: selected } : {}) },
         false,
       );
       if (!active() || revision !== token) return;
@@ -666,6 +674,16 @@ function mountMonitor(scope, deliberate = false) {
       }
       mimi.frame(data.connected, data.experiment === selected && data.running);
       updateChoices(names, selected);
+      const tasks=data.tasks || [];
+      if(task && !tasks.some(t=>t.id===task)){task='';restart();return;}
+      const key=JSON.stringify(tasks);
+      if(key!==taskKey){
+        taskKey=key;
+        const list={'':'自动选择任务'};
+        for(const entry of tasks)list[entry.id]=entry.id+' · '+(entry.command||'终端')+(entry.finished?' · 已结束':'');
+        options(taskChooser,list,task);
+        taskChooser.hidden=tasks.length<2 && !task;
+      }
       if (!names.length || !names.includes(selected)) {
         panes[1].render(null, names.length ? '实验目录已变化，请重新选择。' : '');
         return;
@@ -680,7 +698,7 @@ function mountMonitor(scope, deliberate = false) {
         void participation.visit('e:' + selected);
       }
       if (!data.selected) {
-        panes[1].render(null, '此实验暂无同名 tmux 会话。');
+        panes[1].render(null, '此实验暂无可查看的任务窗格。');
         return;
       }
       if (data.selected !== selected || data.experiment !== selected) throw Error('session');

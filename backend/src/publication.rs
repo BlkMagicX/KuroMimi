@@ -6,15 +6,64 @@ use base64::{
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
     Engine,
 };
-use rusqlite::{params, OptionalExtension};
+use rusqlite::params;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::{
+    fs::File,
+    io::{Read, Seek, Write},
+};
+
+pub(crate) const DOCUMENT_BYTES: usize = 128 << 20;
+const ATTACHMENT_BYTES: u64 = 4 << 30;
+const CHUNK: usize = 768 << 10;
+
+pub struct Upload {
+    touched: Instant,
+    scope: Value,
+    profile: Value,
+    size: u64,
+    bytes: u64,
+    hash: Sha256,
+    file: File,
+}
+
+impl Upload {
+    fn append(&mut self, offset: u64, data: &str) -> Result<()> {
+        if offset != self.bytes || data.is_empty() || data.len() > CHUNK * 4 / 3 {
+            return Err("上传位置或分块大小不正确。".into());
+        }
+        let bytes = STANDARD.decode(data)?;
+        if offset + bytes.len() as u64 > self.size {
+            return Err("文件长度不匹配。".into());
+        }
+        self.file.write_all(&bytes)?;
+        self.hash.update(&bytes);
+        self.bytes += bytes.len() as u64;
+        self.touched = Instant::now();
+        Ok(())
+    }
+}
+
 pub struct Ticket {
+    sources: Vec<File>,
     issued: Instant,
     scope: Value,
     profile: Value,
     confirm: String,
     payload: Value,
+}
+pub(crate) fn draft_prefix(scope: &Value, p: &Value) -> String {
+    let mut key = wire(&json!([
+        scope["server"],
+        scope["workspace"],
+        scope["id"],
+        p["host"]
+    ]));
+    key.pop();
+    key.push_str(", ");
+    key
 }
 fn draft(
     h: &Host,
@@ -40,16 +89,28 @@ fn draft(
     ]));
     let mut db = rusqlite::Connection::open(path)?;
     db.execute_batch("CREATE TABLE IF NOT EXISTS drafts(scope TEXT PRIMARY KEY,ticket TEXT,path TEXT,content TEXT,created REAL)")?;
-    let tx = db.transaction()?;
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    if tx.query_row(
+        "SELECT pk FROM pragma_table_info('drafts') WHERE name='scope'",
+        [],
+        |r| r.get::<_, i64>(0),
+    )? == 1
+    {
+        tx.execute_batch(
+            "ALTER TABLE drafts RENAME TO drafts_v1;
+        CREATE TABLE drafts(scope TEXT,ticket TEXT PRIMARY KEY,path TEXT,content TEXT,created REAL);
+        INSERT INTO drafts SELECT * FROM drafts_v1; DROP TABLE drafts_v1;
+        CREATE INDEX drafts_scope ON drafts(scope,created);",
+        )?;
+    }
     if let Some(ticket) = discard {
         tx.execute(
-            "DELETE FROM drafts WHERE scope=? AND ticket=?",
-            params![key, ticket],
+            "DELETE FROM drafts WHERE substr(scope,1,length(?1))=?1 AND ticket=?2",
+            params![draft_prefix(scope, p), ticket],
         )?;
     }
     if let Some((name, content)) = save {
         let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs_f64();
-        tx.execute("DELETE FROM drafts WHERE created<?", [now - 604800.0])?;
         let ticket = URL_SAFE_NO_PAD.encode(rand::random::<[u8; 18]>());
         if tx.execute(
             "INSERT OR IGNORE INTO drafts VALUES(?,?,?,?,?)",
@@ -59,12 +120,40 @@ fn draft(
             return Err("已有待确认的草稿，请先在探索页处理。".into());
         }
     }
-    let result=tx.query_row("SELECT ticket,path,content FROM drafts WHERE scope=?",[key],|r|Ok(json!({"ticket":r.get::<_,String>(0)?,"path":r.get::<_,String>(1)?,"content":r.get::<_,String>(2)?}))).optional()?;
+    let mut items = vec![];
+    if save.is_none() && discard.is_none() {
+        let mut stmt=tx.prepare("SELECT ticket,path,content,created,scope=?2 FROM drafts WHERE substr(scope,1,length(?1))=?1 ORDER BY scope=?2 DESC,created,rowid")?;
+        for row in stmt.query_map(params![draft_prefix(scope, p), key], |r| {
+            Ok(json!({
+                "ticket":r.get::<_,String>(0)?,"path":r.get::<_,String>(1)?,
+                "content":r.get::<_,String>(2)?,"created":r.get::<_,f64>(3)?,
+                "stale":!r.get::<_,bool>(4)?
+            }))
+        })? {
+            items.push(row?);
+        }
+    }
     tx.commit()?;
-    Ok(result.unwrap_or_default())
+    Ok(Value::Array(items))
 }
-fn decode(v: &Value) -> Result<String> {
-    let body = String::from_utf8(STANDARD.decode(v.as_str().ok_or("缺少主线文档。")?)?)?;
+fn decode(v: &Value, streams: &[File]) -> Result<String> {
+    let body = if let Some(index) = v["stream"].as_u64() {
+        let mut file = streams.get(index as usize).ok_or("缺少上传文件。")?;
+        if file.metadata()?.len() > DOCUMENT_BYTES as u64 {
+            return Err("主线正文超过 128 MiB。".into());
+        }
+        let mut body = String::new();
+        file.rewind()?;
+        file.read_to_string(&mut body)?;
+        file.rewind()?;
+        body
+    } else {
+        let value = v.as_str().ok_or("缺少主线文档。")?;
+        if value.len() > DOCUMENT_BYTES * 4 / 3 + 4 {
+            return Err("主线正文超过 128 MiB。".into());
+        }
+        String::from_utf8(STANDARD.decode(value)?)?
+    };
     let body = body.strip_prefix('\u{feff}').unwrap_or(&body);
     if body.trim().is_empty() || body.contains('\0') {
         return Err("请提供非空的主线文档。".into());
@@ -78,8 +167,78 @@ impl Connection {
         let scope = json!({"server":server,"workspace":workspace,"id":field(a,"id")?});
         let key = h.root.join("private/publication");
         let id = device(&key)?;
-        self.tickets
-            .retain(|_, t| t.issued.elapsed().as_secs() < 150);
+        // Confirmation is single use. The signed command is always issued at
+        // confirmation time and revalidated by the agent under its write lock.
+        if op == "explore_prepare" && a["action"] == "stage" {
+            let draft: Value = serde_json::from_str(field(a, "content")?)?;
+            let mut request = scope.clone();
+            for key in ["revision", "path", "content"] {
+                request[key] = draft[key].clone();
+            }
+            return self.publication(h, "mainline_propose", &request, p);
+        }
+        if op == "explore_prepare" && a["action"] == "cancel" {
+            let token = field(a, "content")?;
+            if self
+                .tickets
+                .get(token)
+                .is_some_and(|t| t.scope == scope && t.profile == *p)
+            {
+                self.tickets.remove(token);
+            }
+            return Ok(result(json!({"discarded":true})));
+        }
+        self.uploads
+            .retain(|_, u| u.touched.elapsed().as_secs() < 1800);
+        if op == "explore_prepare" && a["action"] == "upload" {
+            let part: Value = serde_json::from_str(field(a, "content")?)?;
+            let size = part["size"].as_u64().ok_or("缺少文件长度。")?;
+            let offset = part["offset"].as_u64().ok_or("缺少上传位置。")?;
+            let token = if offset == 0 {
+                let files = self.tickets.values().flat_map(|t| t.sources.iter());
+                let reserved = files
+                    .clone()
+                    .map(|file| file.metadata().map_or(ATTACHMENT_BYTES, |m| m.len()))
+                    .sum::<u64>();
+                if !(1..=ATTACHMENT_BYTES).contains(&size)
+                    || self.uploads.len() + files.count() >= 128
+                    || self.uploads.values().map(|v| v.size).sum::<u64>() + reserved + size
+                        > 8u64 << 30
+                {
+                    return Err("上传暂存空间不足，请减少本批文件。".into());
+                }
+                let state = self.rpc(h, server, workspace, p, "workspace_status", &scope)?;
+                if state["role"] != "full" || state["id"] != scope["id"] || id.is_empty() {
+                    return Err("没有主线上传权限。".into());
+                }
+                let token = URL_SAFE_NO_PAD.encode(rand::random::<[u8; 24]>());
+                self.uploads.insert(
+                    token.clone(),
+                    Upload {
+                        scope: scope.clone(),
+                        profile: p.clone(),
+                        size,
+                        bytes: 0,
+                        touched: Instant::now(),
+                        file: tempfile::tempfile()?,
+                        hash: Sha256::new(),
+                    },
+                );
+                token
+            } else {
+                field(&part, "upload")?.to_owned()
+            };
+            let upload = self
+                .uploads
+                .get_mut(&token)
+                .filter(|u| u.scope == scope && u.profile == *p && u.size == size)
+                .ok_or("上传已过期或工作区已切换。")?;
+            if let Err(e) = upload.append(offset, field(&part, "data")?) {
+                self.uploads.remove(&token);
+                return Err(e);
+            }
+            return Ok(result(json!({"upload":token,"offset":upload.bytes})));
+        }
         if op == "explore_discard" {
             draft(
                 h,
@@ -97,24 +256,35 @@ impl Connection {
                 .remove(field(a, "ticket")?)
                 .filter(|t| t.scope == scope && t.profile == *p && t.confirm == a["confirm"])
                 .ok_or("确认已过期，请重新操作。")?;
-            let payload = ticket.payload;
+            let mut payload = ticket.payload;
+            // The agent rechecks the signed registration, role, scope, ACL
+            // and revision under its write lock. Refresh only the expiry.
+            payload["expires"] =
+                json!(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() + 180);
             if payload["device"] != id {
                 return Err("本机设备已变化。".into());
             }
             let mut request = scope.clone();
             request["signature"] = json!(sign(&key, &payload, "kuromimi-explore")?);
             request["payload"] = payload;
-            let data = self.rpc(h, server, workspace, p, "explore_apply", &request)?;
+            let data = self.rpc_stream(
+                h,
+                server,
+                workspace,
+                p,
+                "explore_apply",
+                &request,
+                ticket.sources,
+            )?;
             let payload = &request["payload"];
             if payload["action"] == "revise" {
-                let rev = &payload["revision"];
-                if let Ok(row) = draft(h, &scope, p, rev, None, None) {
-                    if row["path"]
-                        .as_str()
-                        .is_some_and(|path| payload["files"].get(path).is_some())
-                    {
-                        let _ = draft(h, &scope, p, rev, None, row["ticket"].as_str());
-                    }
+                for ticket in payload["draftTickets"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                {
+                    let _ = draft(h, &scope, p, &payload["revision"], None, Some(ticket));
                 }
             }
             return Ok(result(data));
@@ -131,27 +301,30 @@ impl Connection {
                 return Err("主线或授权已变化，请刷新。".into());
             }
             if op == "explore_draft" {
-                return Ok(result(json!({"draft":draft(h,&scope,p,rev,None,None)?})));
+                let drafts = draft(h, &scope, p, rev, None, None)?;
+                return Ok(result(json!({"draft":drafts[0],"drafts":drafts})));
             }
             if head == 0 {
                 return Err("请先建立主线并授权本机。".into());
             }
-            let docs = self.rpc(h, server, workspace, p, "explore_documents", &scope)?;
             let path = field(a, "path")?;
+            let mut query = scope.clone();
+            query["review"] = json!({"action":"revise","files":{(path):true}});
+            let docs = self.rpc(h, server, workspace, p, "explore_documents", &query)?;
             let content = field(a, "content")?;
-            if docs["revision"] != *rev || !docs["documents"][path].is_string() {
+            if docs["revision"] != *rev || !docs["guard"]["documents"][path].is_string() {
                 return Err("请选择当前主线的现有文档。".into());
             }
             if content.trim().is_empty()
                 || content.contains('\0')
-                || content.len() > 24 << 20
-                || docs["documents"][path] == content
+                || content.len() > DOCUMENT_BYTES
+                || docs["guard"]["documents"][path] == format!("{:x}", Sha256::digest(content))
             {
                 return Err("请提供有效且有变化的 Markdown 正文。".into());
             }
             draft(h, &scope, p, rev, Some((path, content)), None)?;
             return Ok(text_result(
-                json!({"version":docs["version"],"path":path,"status":"pending_user_review","message":"草稿已保存在本机，请在探索页核对并确认。服务器尚未修改。"}),
+                json!({"version":head,"path":path,"status":"pending_user_review","message":"草稿已保存在本机，请在探索页核对并确认。服务器尚未修改。"}),
             ));
         }
         let action = field(a, "action")?;
@@ -186,9 +359,69 @@ impl Connection {
                 payload[k] = v.clone()
             }
         }
+        if action == "inherit" {
+            if let Some(paths) = data.get("sources") {
+                if !paths.is_array() {
+                    return Err("请核对继承文件。".into());
+                }
+                payload["sources"] = paths.clone();
+            }
+        }
         payload["files"] = data.get("files").cloned().unwrap_or(json!({}));
         payload["scope"] = data["scope"].clone();
         payload["basis"] = data.get("basis").cloned().unwrap_or(json!([]));
+        // Streams are sent in the same sorted map order used by the signed request.
+        let mut sources = vec![];
+        for (name, data) in payload["files"].as_object_mut().ok_or("无效的文件列表。")? {
+            if data.is_string() {
+                continue;
+            }
+            let token = field(data, "upload")?;
+            let mut upload = self
+                .uploads
+                .remove(token)
+                .filter(|u| u.scope == scope && u.profile == *p && u.size == u.bytes)
+                .ok_or("上传未完成或已过期。")?;
+            if matches!(
+                name.as_str(),
+                "mainline.md" | "baseline.md" | "evolution.md"
+            ) && upload.size > DOCUMENT_BYTES as u64
+            {
+                return Err("主线正文超过 128 MiB。".into());
+            }
+            upload.file.rewind()?;
+            *data = json!({"stream":sources.len(),"size":upload.size,"sha256":format!("{:x}",upload.hash.finalize())});
+            sources.push(upload.file);
+        }
+        if action == "publish" && head > 0 {
+            let previous = &state["versions"][head - 1];
+            for name in ["mainline.md", "baseline.md", "evolution.md"] {
+                let exists = name == "mainline.md"
+                    || name == "baseline.md" && previous["baseline"] == true
+                    || name == "evolution.md" && (head > 1 || previous["evolution"] == true);
+                if exists && payload["files"].get(name).is_none() {
+                    payload["files"][name] = json!({"inherit":true});
+                }
+            }
+        }
+        if matches!(action, "publish" | "baseline" | "revise") {
+            let mut query = scope.clone();
+            let mut review = json!({"action":action,"basis":payload["basis"],"files":{}});
+            for name in ["mainline.md", "baseline.md", "evolution.md"] {
+                if payload["files"].get(name).is_some() {
+                    review["files"][name] = json!(true);
+                }
+            }
+            if payload.get("summary").is_some() {
+                review["summary"] = json!(true);
+            }
+            query["review"] = review;
+            let checked = self.rpc(h, server, workspace, p, "explore_documents", &query)?;
+            if checked["revision"] != *rev || !checked["guard"].is_object() {
+                return Err("主线已变化，请刷新。".into());
+            }
+            payload["publicationScope"] = checked["guard"].clone();
+        }
         let files = payload["files"].as_object().ok_or("无效的文件列表。")?;
         match action {
             "approve" => {
@@ -206,31 +439,85 @@ impl Connection {
                 payload["label"] = json!(data["label"].as_str().unwrap_or("").trim())
             }
             "revise" => {
-                if version != head as u64 || head == 0 || files.len() != 1 {
+                if version != head as u64 || head == 0 || files.is_empty() {
                     return Err("只能修改当前版本。".into());
                 }
-                let (path, encoded) = files.iter().next().unwrap();
-                let docs = self.rpc(h, server, workspace, p, "explore_documents", &scope)?;
-                if docs["revision"] != *rev || !docs["documents"][path].is_string() {
-                    return Err("文档已变化，请刷新。".into());
+
+                let expected = &payload["publicationScope"]["documents"];
+                let mut tickets = vec![];
+                if let Some(selected) = data["draftTickets"].as_array() {
+                    let drafts = draft(h, &scope, p, rev, None, None)?;
+                    for ticket in selected {
+                        let row = drafts
+                            .as_array()
+                            .and_then(|rows| rows.iter().find(|r| r["ticket"] == *ticket))
+                            .ok_or("草稿已变化。")?;
+                        let path = field(row, "path")?;
+                        if files.get(path).is_some_and(|v| {
+                            decode(v, &sources).ok().as_deref() == row["content"].as_str()
+                        }) {
+                            tickets.push(ticket.clone());
+                        }
+                    }
+                } else {
+                    // A legacy client can identify an applied draft by its complete body.
+                    let drafts = draft(h, &scope, p, rev, None, None)?;
+                    let mut matched = drafts.as_array().into_iter().flatten().filter(|row| {
+                        row["stale"] == false
+                            && row["path"]
+                                .as_str()
+                                .and_then(|path| files.get(path))
+                                .is_some_and(|v| {
+                                    decode(v, &sources).ok().as_deref() == row["content"].as_str()
+                                })
+                    });
+                    if let (Some(row), None) = (matched.next(), matched.next()) {
+                        tickets.push(row["ticket"].clone());
+                    }
                 }
-                if docs["documents"][path] == decode(encoded)? {
-                    return Err("请检查文档内容是否有变化。".into());
+                for (path, encoded) in files {
+                    if !expected[path].is_string() {
+                        return Err("文档已变化，请刷新。".into());
+                    }
+                    if expected[path] == format!("{:x}", Sha256::digest(decode(encoded, &sources)?))
+                    {
+                        return Err("请检查文档内容是否有变化。".into());
+                    }
                 }
+                payload["draftTickets"] = json!(tickets);
             }
             "publish" | "baseline" => {
                 if action == "publish" {
                     for name in payload["basis"].as_array().ok_or("无效的演进依据。")? {
                         let experiment = name.as_str().ok_or("无效的演进依据。")?;
-                        if !state["experiments"]
+                        let current = state["experiments"]
                             .as_array()
-                            .is_some_and(|v| v.contains(name))
+                            .is_some_and(|v| v.contains(name));
+                        let historical =
+                            state["versions"]
+                                .as_array()
+                                .into_iter()
+                                .flatten()
+                                .any(|row| {
+                                    row["version"]
+                                        .as_u64()
+                                        .is_some_and(|k| k > 0 && k + 1 < version)
+                                        && row["experiments"]
+                                            .as_array()
+                                            .is_some_and(|v| v.contains(name))
+                                        && !row["archived"]
+                                            .as_array()
+                                            .is_some_and(|v| v.contains(name))
+                                });
+                        if !(current || historical)
                             || state["leaves"][experiment]["included"] != true
                             || state["conclusions"][experiment]
                                 .as_str()
                                 .is_none_or(|t| t.trim().is_empty())
                         {
-                            return Err("演进依据需为当前主线中已有结论的有效实验。".into());
+                            return Err(
+                                "演进依据需为当前或历史主线中已纳入、未归档且有结论的实验。".into(),
+                            );
                         }
                     }
                 }
@@ -242,16 +529,29 @@ impl Connection {
                     &["mainline.md", "baseline.md", "evolution.md"]
                 };
                 for name in required {
-                    decode(&payload["files"][*name])?;
+                    if payload["files"][*name]["inherit"] != true {
+                        decode(&payload["files"][*name], &sources)?;
+                    }
                 }
             }
             _ => (),
         }
         let token = URL_SAFE_NO_PAD.encode(rand::random::<[u8; 24]>());
         let confirm = format!("{action}-{version}");
+        if self.tickets.len() >= 128 {
+            if let Some(old) = self
+                .tickets
+                .iter()
+                .min_by_key(|(_, t)| t.issued)
+                .map(|(key, _)| key.clone())
+            {
+                self.tickets.remove(&old);
+            }
+        }
         self.tickets.insert(
             token.clone(),
             Ticket {
+                sources,
                 issued: Instant::now(),
                 scope,
                 profile: p.clone(),

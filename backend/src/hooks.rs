@@ -17,8 +17,25 @@ fn selector(value: &Value) -> Option<std::borrow::Cow<'_, str>> {
     }
 }
 
-fn mainline_tool(name: &str) -> bool {
-    matches!(name, "theory_read" | "math_check" | "theory_manage")
+#[derive(PartialEq)]
+pub(crate) enum Impact {
+    LocalCalculation,
+    Binding,
+    ScopedRead,
+    MediatedChange,
+    Unverified,
+}
+pub(crate) fn impact(name: &str) -> Impact {
+    match name {
+        "math_check" => Impact::LocalCalculation,
+        "workspace_status" => Impact::Binding,
+        "theory_read" | "list_files" | "read_file" | "search_files" => Impact::ScopedRead,
+        "theory_manage" => Impact::MediatedChange,
+        _ => Impact::Unverified,
+    }
+}
+pub(crate) fn mainline_tool(name: &str) -> bool {
+    impact(name) != Impact::Unverified
 }
 
 fn kuromimi_server(name: &str) -> bool {
@@ -26,8 +43,8 @@ fn kuromimi_server(name: &str) -> bool {
 }
 
 // Antigravity loads a lazy tool's schema with read_file before calling it.
-// Only the three host-generated schema files are eligible for this exception.
-fn mainline_schema(args: &Value) -> bool {
+// Validate a schema against the same capability policy as the invocation.
+fn mainline_schema(policy: &Value, args: &Value) -> bool {
     let Some(home) = std::env::home_dir() else {
         return false;
     };
@@ -51,8 +68,9 @@ fn mainline_schema(args: &Value) -> bool {
     matches!(
         client,
         "antigravity" | "antigravity-cli" | "antigravity-ide"
-    ) && kuromimi_server(server)
-        && file.strip_suffix(".json").is_some_and(mainline_tool)
+    ) && file
+        .strip_suffix(".json")
+        .is_some_and(|tool| provider(policy, server, tool))
         && args.as_object().is_some_and(|o| {
             o.keys()
                 .all(|k| matches!(k.as_str(), "Path" | "StartLine" | "EndLine"))
@@ -61,20 +79,118 @@ fn mainline_schema(args: &Value) -> bool {
         && path.is_file()
 }
 
-fn mainline_call(name: &str, args: &Value) -> bool {
+// Trust declarations live in desktop configuration, never in the request.
+// Native providers are opt-in and must enforce their own read-only sandbox.
+fn provider(policy: &Value, server: &str, tool: &str) -> bool {
+    if kuromimi_server(server) {
+        return mainline_tool(tool);
+    }
+    !server.is_empty()
+        && !tool.is_empty()
+        && matches!(
+            policy["providers"][server][tool].as_str(),
+            Some("literature" | "calculation" | "readonly-analysis")
+        )
+}
+fn granted_file(policy: &Value, root: &Path, raw: &str) -> bool {
+    let path = Path::new(raw);
+    path.is_absolute()
+        && path.is_file()
+        && path
+            .canonicalize()
+            .is_ok_and(|p| p == path && !p.starts_with(root))
+        && !path.ancestors().any(|p| p.join(".explore").is_dir())
+        && policy["files"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|v| v == raw)
+}
+fn mainline_call(root: &Path, policy: &Value, name: &str, args: &Value) -> bool {
     match name {
         "call_mcp_tool" => {
-            args.as_object().is_some_and(|o| {
-                o.keys()
-                    .all(|k| matches!(k.as_str(), "ServerName" | "ToolName" | "Arguments"))
-            }) && selector(&args["ServerName"])
+            let route = |keys: &[&str]| {
+                let mut values = keys.iter().filter_map(|k| args.get(k));
+                let value = values.next()?;
+                if values.next().is_some() {
+                    return None;
+                }
+                selector(value)
+            };
+            let server = route(&["ServerName", "serverName", "server_name", "server"]);
+            let tool = route(&["ToolName", "toolName", "tool_name", "tool"]);
+            server
                 .as_deref()
-                .is_some_and(kuromimi_server)
-                && selector(&args["ToolName"])
-                    .as_deref()
-                    .is_some_and(mainline_tool)
+                .zip(tool.as_deref())
+                .is_some_and(|(s, t)| provider(policy, s, t))
+                && args.as_object().is_some_and(|o| {
+                    o.keys().all(|k| {
+                        matches!(
+                            k.as_str(),
+                            "ServerName"
+                                | "serverName"
+                                | "server_name"
+                                | "server"
+                                | "ToolName"
+                                | "toolName"
+                                | "tool_name"
+                                | "tool"
+                                | "Arguments"
+                                | "arguments"
+                                | "args"
+                                | "timeout"
+                        )
+                    })
+                })
         }
-        "read_file" => mainline_schema(args),
+        "read_file" | "view_file" | "view_image" => {
+            (name == "read_file" && mainline_schema(policy, args)) || {
+                let paths = ["Path", "AbsolutePath", "path", "file_path"].map(|key| args.get(key));
+                let mut paths = paths.into_iter().flatten();
+                paths
+                    .next()
+                    .and_then(selector)
+                    .is_some_and(|path| granted_file(policy, root, &path))
+                    && paths.next().is_none()
+                    && args.as_object().is_some_and(|o| {
+                        o.keys().all(|k| {
+                            matches!(
+                                k.as_str(),
+                                "Path"
+                                    | "AbsolutePath"
+                                    | "path"
+                                    | "file_path"
+                                    | "StartLine"
+                                    | "EndLine"
+                                    | "offset"
+                                    | "limit"
+                            )
+                        })
+                    })
+            }
+        }
+        "run_command" => {
+            // One literal read of a user-designated file. Reject shell syntax.
+            args["CommandLine"]
+                .as_str()
+                .and_then(|s| s.strip_prefix("/bin/cat -- "))
+                .is_some_and(|p| {
+                    p.chars().all(|c| c.is_alphanumeric() || "/._-".contains(c))
+                        && granted_file(policy, root, p)
+                })
+                && args.as_object().is_some_and(|o| {
+                    o.keys().all(|k| {
+                        matches!(
+                            k.as_str(),
+                            "CommandLine" | "Cwd" | "WaitMsBeforeAsync" | "SafeToAutoRun"
+                        )
+                    })
+                })
+        }
+        n if n.starts_with("mcp__") => n[5..]
+            .split_once("__")
+            .is_some_and(|(s, t)| provider(policy, s, t)),
+        "list_files" | "search_files" => false,
         _ => [
             "",
             "mcp_kuromimi_",
@@ -118,11 +234,12 @@ fn guard(root: &Path, e: &Value) -> Result<Value> {
         if has_db(root) && memory::open(root)?.query_row("SELECT EXISTS(SELECT 1 FROM antigravity_chats WHERE thread=? AND experiment LIKE '@mainline-%')",[tid],|r|r.get::<_,bool>(0))?{
             let public_url=name=="read_url_content" && ["Url","URL","url"].iter().find_map(|&k|args[k].as_str())
                 .is_some_and(|s|s.starts_with("https://")||s.starts_with("http://"));
-            if mainline_call(name, args) || public_url || matches!(name,"search_web"|"web_search"|"view_content_chunk"){
+            let policy=optional(&root.join("config/mainline.json"))?;
+            if mainline_call(root,&policy,name, args) || public_url || matches!(name,"search_web"|"web_search"|"view_content_chunk"){
                 return Ok(json!({"decision":"allow"}));
             }
             if name == "call_mcp_tool" {
-                return Ok(json!({"decision":"deny","reason":"主线仅可调用 KuroMimi 的 theory_read、math_check 和 theory_manage。请核对 ServerName 与 ToolName。"}));
+                return Ok(json!({"decision":"deny","reason":"无法核验服务和操作范围，请核对调用参数。"}));
             }
             return Ok(json!({"decision":"deny","reason":"独立 Markdown 请用 theory_manage 的 read_markdown 或 save_markdown，运行实验请前往实验对话。"}))
         }
@@ -343,7 +460,7 @@ fn agy(root: &Path, e: &Value) -> Result<Value> {
         }
         tx.execute("UPDATE chat_injections SET delivered=1 WHERE id=?", [key])?;
     }
-    if let Some(history) = memory::pending(&tx, "antigravity", &id, &local)? {
+    for history in memory::pending(&tx, "antigravity", &id, &local)? {
         steps.push(json!({"systemMessage":{"systemMessage":history}}));
     }
     if let Ok(Some(policy)) = crate::chats::resumed_policy(root, &tx, "antigravity", &id, &local) {
@@ -374,5 +491,34 @@ pub fn handle(root: Option<&Path>, event: &Value) -> Value {
         Err(_) => {
             json!({"decision":"deny","reason":"KuroMimi 无法检查工具权限，请检查插件安装和对话索引。"})
         }
+    }
+}
+
+#[cfg(test)]
+mod impact_tests {
+    use super::*;
+    #[test]
+    fn approved_scope() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("runtime");
+        let file = tmp.path().canonicalize().unwrap().join("notes.txt");
+        std::fs::write(&file, b"notes").unwrap();
+        let policy = json!({"files":[file],"providers":{"articles":{"search":"literature"}}});
+        let call = |name: &str, a: Value| mainline_call(&root, &policy, name, &a);
+        assert!(call("read_file", json!({"Path":file})));
+        assert!(!call("read_file", json!({"Path":file,"path":"other"})));
+        assert!(call(
+            "call_mcp_tool",
+            json!({"server":"articles","tool":"search"})
+        ));
+        assert!(!call(
+            "call_mcp_tool",
+            json!({"server":"articles","tool":"search","ToolName":"edit"})
+        ));
+        assert!(!call("mcp__articles__delete", json!({"readOnly":true})));
+        assert!(!call(
+            "run_command",
+            json!({"CommandLine":"/bin/cat -- /tmp/a; echo a"})
+        ));
     }
 }

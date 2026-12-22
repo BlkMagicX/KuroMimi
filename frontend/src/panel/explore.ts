@@ -1,3 +1,5 @@
+import { readDocument, uploadPublication } from '../publicationUpload';
+import { experimentKey } from '../experimentIdentity';
 import { chooseFiles, fillFiles } from '../controls';
 import { pdfPages, renderKnowledge } from './render';
 import { renderFile, nativeFirst } from './preview';
@@ -61,7 +63,20 @@ import { teamInvites } from './invites';
 
 // Version selection changes only the reader. Execution always follows the head.
 const lineCall = (op, args = {}) => call('explore_' + op, { id: state.id, ...args });
-const readDoc = async (n, path) => (await lineCall('read', { version: String(n), path })).data;
+async function readDoc(n, path) {
+  const owner = state;
+  const part = await lineCall('read', { version: String(n), path, offset: 0 });
+  if (part.size === undefined || !part.sourceStamp) return part.data;
+  if (part.size > 256 * 1024 ** 2) throw Error('附件过大，请在服务器上打开或下载。');
+  const chunks = [part.data];
+  for (let offset = 768 * 1024; offset < part.size; offset += 768 * 1024) {
+    if (owner !== state) throw Error('工作区已切换。');
+    const next = await lineCall('read', { version: String(n), path, offset, sourceStamp: part.sourceStamp });
+    if (next.sourceStamp !== part.sourceStamp || !next.data) throw Error('文档已变化，请重新打开。');
+    chunks.push(next.data);
+  }
+  return chunks.join('');
+}
 const decodeDoc = (data) => new TextDecoder('utf-8', { fatal: true }).decode(from64(data));
 const docTitles = {
   'mainline.md': '主干',
@@ -115,6 +130,12 @@ function createHostBridge() {
     editLine,
     editConclusionDialog: (experiment, current) => editConclusion({ id: state.id, experiment }, current),
     createExperimentWithPurpose: async ({ experiment, note, purpose }) => {
+      if (!note) {
+        await call('create_experiment', {experiment, ...(purpose ? {hypothesis:purpose} : {})});
+        checks.delete(state);
+        selectExperiment(experiment);
+        return;
+      }
       const scope = { experiment, note };
       const extra = { environment: state.environment, ...(purpose ? { hypothesis: purpose } : {}) };
       const result = await chatCommit('new', scope, extra);
@@ -182,21 +203,18 @@ function createHostBridge() {
     changeExperimentLifecycle: (action, name) => changeExperiment(action, name),
     openArchivesDialog: archivedExperiments,
     inheritHistoricalExperiment: async (version, name) => {
-      const target = await renamePrompt(
-        '继承实验代码',
-        '',
-        '只复制「' + name + '」的代码，使用新实验名，不带入结果、会话或对话。',
-        '继续',
-      );
-      if (!target) return;
+      const choice=await inheritanceTarget(name);
+      if(!choice)return;
+      const {sources}=choice;
       const latest = await lineCall('state');
+      const target=experimentKey(choice.target,latest.versions);
       state.history = latest;
       updateRole(latest.role);
       if (!canEditExperiment()) throw Error('当前设备仅可阅读和同步。');
       if (
         await commitLine(
           'inherit',
-          { version, experiment: name, target },
+          { version, experiment: name, target, sources },
           '创建「' + target + '」？',
           '新实验归入当前主线 ' + latest.versions.length + '。',
         )
@@ -497,11 +515,8 @@ function documentImport(label, accept, receive, error, setBusy, limit = 0) {
     try {
       if (!accept.split(',').some((ext) => file.name.toLowerCase().endsWith(ext)))
         throw Error('请选择 ' + accept + ' 文件。');
-      if (file.size > 24 * 1024 * 1024) throw Error('文件超过 24 MiB。');
-      if (limit && file.size > 4 * limit + 3) throw Error('文件超过 1500 个字符，未替换当前内容。');
-      const text = new TextDecoder('utf-8', { fatal: true })
-        .decode(await file.arrayBuffer())
-        .replace(/\r\n?/g, '\n');
+      if (limit && file.size > 4 * limit + 3) throw Error('文档过长，未替换当前内容。');
+      const text = await readDocument(file);
       if (!text.trim() || text.includes('\0')) throw Error('请选择非空的 UTF-8 文档。');
       await receive(text, file.name);
     } catch (e) {
@@ -516,8 +531,50 @@ async function editLine(path?: string) {
   const data = state.history,
     version = data.versions.length,
     revision = data.revision;
-  const draft = path ? null : (await lineCall('draft', { revision })).draft;
+  const response = path ? null : await lineCall('draft', { revision });
+  const drafts = response?.drafts || (response?.draft ? [response.draft] : []);
+  let draft = drafts[0];
   if (!path && (!draft || draft.ticket !== data.draft)) throw Error('草稿已变化，请刷新。');
+  const batch:typeof drafts = [];
+  if (drafts.length > 1 || draft?.stale) {
+    const list=node('form'), done=node('button','继续','accent'), cancel=node('button','取消');
+    list.method='dialog';done.value='ok';cancel.type='button';cancel.onclick=()=>list.closest('dialog').close();
+    list.append(node('h3','选择草稿'),node('p','同一文档请选择一份。旧草稿请先与当前正文核对。'));
+    const selected=new Set<any>();
+    for(const item of drafts) {
+      const check=node('input'), label=node('label');
+      check.type='checkbox';
+      check.onchange=()=>{if(check.checked)selected.add(item);else selected.delete(item);};
+      label.append(check,node('span',item.path+' · '+new Date(item.created*1000).toLocaleString()+(item.stale?' · 旧修订':'')));
+      const details=node('details');details.append(node('summary','查看正文'),node('pre',item.content));
+      list.append(label,details);
+    }
+    const discard=node('button','丢弃所选');discard.type='button';
+    discard.onclick=async()=>{
+      if(!selected.size || !await ask('丢弃所选草稿？','仅删除本机所选草稿。'))return;
+      for(const item of selected)await lineCall('discard',{revision,ticket:item.ticket});
+      list.closest('dialog').close();await show('Explore');
+    };
+    list.append(row(discard,cancel,done));
+    if(!await showForm(list,'选择草稿'))return;
+    batch.push(...selected);
+    if(!batch.length || new Set(batch.map(item=>item.path)).size!==batch.length)throw Error('请为每份要修改的文档选择一份草稿。');
+    draft=batch[0];
+    if(batch.length>1){
+      const files={};
+      const review=node('form'),ok=node('button','继续','accent'),back=node('button','取消');
+      ok.value='ok';back.type='button';back.onclick=()=>review.closest('dialog').close();review.method='dialog';
+      for(const item of batch) {
+        const previous=decodeDoc(await readDoc(version,item.path));
+        review.append(node('h3',item.path),node('strong','当前正文'),node('pre',previous),node('strong','拟修改为'),node('pre',item.content));
+        files[item.path]=await encodeUpload(new Blob([item.content]));
+      }
+      review.append(row(back,ok));
+      if(!await showForm(review,'查看联合修改'))return;
+      if(await commitLine('revise',{version,revision,files,draftTickets:batch.map(x=>x.ticket)},'确认联合修改？',Object.keys(files).join('、')))return show('Explore');
+      return;
+    }
+  }
   path = path || draft.path;
   const original = decodeDoc(await readDoc(version, path)).replace(/\r\n?/g, '\n');
   const form = node('form', null, 'publication revision'),
@@ -532,12 +589,13 @@ async function editLine(path?: string) {
   const error = node('p', null, 'error'),
     cancel = node('button', '取消'),
     ok = node('button', '继续', 'accent');
+  const stage=node('button','另存本机草稿');
   const discard = node('button', '丢弃草稿'),
     fileLabel = node('span');
-  for (const b of [generate, cancel, discard]) b.type = 'button';
+  for (const b of [generate, cancel, discard, stage]) b.type = 'button';
   let text = original,
     busy = false;
-  const { picker, choose } = documentImport('导入 Markdown 文件', '.md', render, error, update);
+  const { picker, choose } = documentImport('导入 Markdown 文件', '.md,.markdown,.tex,.txt', render, error, update);
   const selectFile = node('button', null, 'publication-file');
   selectFile.type = 'button';
   selectFile.append(fileIcon(path), fileLabel);
@@ -554,7 +612,7 @@ async function editLine(path?: string) {
   }
   function update(wait = false) {
     busy = wait;
-    ok.disabled = busy || !text.trim() || text === original;
+    stage.disabled = ok.disabled = busy || !text.trim() || text === original;
     choose.disabled = selectFile.disabled = discard.disabled = prompt.disabled = busy;
     generate.disabled = busy || !prompt.value.trim();
   }
@@ -593,7 +651,16 @@ async function editLine(path?: string) {
     e.preventDefault();
     if (!ok.disabled) form.closest('dialog').close('ok');
   };
-  const actions = row(choose, ...(draft ? [discard] : []), cancel, ok);
+  stage.onclick=async()=>{
+    update(true);
+    try{
+      await lineCall('prepare',{action:'stage',content:JSON.stringify({revision,path,content:text})});
+      form.closest('dialog').close('stage');
+      if(!draft) await show('Explore');
+    }catch(e){error.textContent=e.message;}
+    finally{update();}
+  };
+  const actions = row(choose, stage, ...(draft ? [discard] : []), cancel, ok);
   actions.classList.add('publication-actions');
   form.append(
     node('h3', '主线 ' + version + ' · ' + (docTitles[path] || path)),
@@ -613,7 +680,7 @@ async function editLine(path?: string) {
       if (
         !(await commitLine(
           'revise',
-          { version, files: { [path]: value } },
+          { version, revision, files: { [path]: value },draftTickets:draft?[draft.ticket]:[] },
           '确认修改主线 ' + version + '？',
           path + ' 将写入服务器，授权成员可见。版本号和实验归属不变。',
         ))
@@ -678,19 +745,17 @@ async function editConclusion(scope, data) {
     '导入实验结论',
     '.md,.txt',
     (text) => {
-      if (Array.from(text).length > 1500) throw Error('文件超过 1500 个字符，未替换当前内容。');
       editor.value = text;
     },
     error,
     update,
-    1500,
+    0,
   );
   function update(busy = false) {
     const length = Array.from(editor.value).length;
-    count.textContent = length + ' / 1500';
-    count.classList.toggle('error', length > 1500);
+    count.textContent = length + ' 字符';
     editor.readOnly = choose.disabled = busy;
-    save.disabled = busy || length > 1500 || !editor.value.trim() || editor.value === data.text;
+    save.disabled = busy || editor.value === data.text;
   }
   cancel.type = 'button';
   cancel.onclick = () => form.closest('dialog').close();
@@ -711,7 +776,9 @@ async function editConclusion(scope, data) {
   update();
   while (await showForm(form, '实验结论')) {
     try {
-      const result = await call('conclusion_save', { ...scope, revision: data.revision, content: editor.value });
+      const clear=!editor.value.trim();
+      if(clear && !await ask('清空实验结论？','将撤销纳入并标记摘要待更新。')) continue;
+      const result = await call('conclusion_save', { ...scope, revision: data.revision, content: clear?'':editor.value, ...(clear?{clear:true}:{}) });
       return result.text;
     } catch (e) {
       error.textContent = e.message;
@@ -727,7 +794,10 @@ async function commitLine(action, fields, title, detail) {
     ...fields,
   };
   const receipt = await lineCall('prepare', { action, content: JSON.stringify(payload) });
-  if (!(await ask(title, detail))) return false;
+  if (!(await ask(title, detail))) {
+    await lineCall('prepare', {action:'cancel', content:receipt.ticket}).catch(() => {});
+    return false;
+  }
   await lineCall('confirm', receipt);
   return true;
 }
@@ -744,12 +814,11 @@ function showForm(form, title) {
     };
   });
 }
-function encodeUpload(file) {
-  return new Promise((resolve, reject) => {
-    const r = new FileReader();
-    r.onerror = () => reject(Error('文件读取失败。'));
-    r.onload = () => resolve(String(r.result).split(',')[1]);
-    r.readAsDataURL(file);
+function encodeUpload(file: Blob) {
+  const owner = state;
+  return uploadPublication(file, content => {
+    if (owner !== state) throw Error('工作区已切换。');
+    return lineCall('prepare', {action:'upload', content});
   });
 }
 async function publicationForm(action) {
@@ -757,10 +826,9 @@ async function publicationForm(action) {
     fill = action === 'baseline',
     version = fill ? 1 : head + 1;
   const title = fill ? '补齐首版基线' : '发布主线 ' + version;
-  const slots = fill ? ['baseline.md'] : Object.keys(docHints).filter((name) => head || name !== 'evolution.md');
-  const required = slots.filter((name) => head || name === 'mainline.md');
-  const files = new Map(),
-    reviewed = new Set();
+  const slots = fill ? ['baseline.md'] : Object.keys(docHints);
+  const required = fill ? slots : !head ? ['mainline.md'] : slots.filter(name => name === 'baseline.md' ? !state.history.versions[head-1].baseline : name === 'evolution.md' && head === 1 && !state.history.versions[0].evolution);
+  const files = new Map();
   const form = node('form', null, 'publication'),
     list = node('div', null, 'publication-files');
   const error = node('p', null, 'error'),
@@ -775,7 +843,7 @@ async function publicationForm(action) {
     busy = false;
   function choose(name = '') {
     target = name;
-    chooseFiles(picker, name ? '.md' : '', !name);
+    chooseFiles(picker, name ? '.md,.markdown,.tex,.txt' : '', !name);
   }
   const plus = toolButton('添加文件', 'upload', () => choose(fill ? slots[0] : ''));
   plus.type = cancel.type = 'button';
@@ -784,12 +852,12 @@ async function publicationForm(action) {
   actions.classList.add('publication-actions');
   form.append(node('h3', title), picker, list, preview, error, actions);
   function update() {
-    ok.disabled = busy || !required.every((k) => files.has(k) && reviewed.has(k));
+    ok.disabled = busy || !required.every((k) => files.has(k));
     plus.disabled = busy;
     list.inert = busy;
   }
   async function read(name, item) {
-    if (files.get(name) === item) await renderDraft(preview, name, decodeDoc(item.data));
+    if (files.get(name) === item) await renderDraft(preview, name, item.text);
   }
   function draw() {
     list.replaceChildren();
@@ -815,29 +883,9 @@ async function publicationForm(action) {
         label.title = name;
       }
       line.append(label);
-      if (item && required.includes(name)) {
-        const check = node('button', null, 'publication-review');
-        check.type = 'button';
-        check.title = docHints[name];
-        check.setAttribute('aria-label', '核对 ' + name);
-        function mark() {
-          const done = reviewed.has(name);
-          check.setAttribute('aria-pressed', String(done));
-          check.replaceChildren(...(done ? [icon('check'), '已核对'] : ['核对']));
-        }
-        check.onclick = () => {
-          if (reviewed.has(name)) reviewed.delete(name);
-          else reviewed.add(name);
-          mark();
-          update();
-        };
-        mark();
-        line.append(check);
-      }
       if (item) {
         const remove = toolButton('移除 ' + name, 'close', () => {
           files.delete(name);
-          reviewed.delete(name);
           error.textContent = '';
           draw();
           plus.focus();
@@ -859,7 +907,7 @@ async function publicationForm(action) {
     update();
     try {
       for (const file of batch) {
-        const key = file.name.toLowerCase();
+        const key = file.name.toLowerCase().replace(/\.(markdown|tex|txt)$/, '.md');
         if (target && Object.hasOwn(docHints, key) && target !== key)
           throw Error('请选择 ' + target + ' 对应的文件。');
         const name = target || (Object.hasOwn(docHints, key) ? key : file.name);
@@ -869,19 +917,14 @@ async function publicationForm(action) {
         if (Object.hasOwn(docHints, name) && !slots.includes(name)) throw Error('当前版本不需要 ' + name);
         names.add(id);
         if (slots.includes(name)) {
-          if (!key.endsWith('.md')) throw Error('请选择 Markdown 文件。');
-          const data = await encodeUpload(file);
-          let text;
-          try {
-            text = decodeDoc(data);
-          } catch {}
-          if (!text?.trim() || text.includes('\0')) throw Error(name + ' 需要非空的 UTF-8 文档。');
-          pending.set(name, { file, data });
+          if (!key.endsWith('.md')) throw Error('请选择 Markdown、LaTeX 或纯文本文件。');
+          const text = await readDocument(file);
+          if (!text.trim() || text.includes('\0')) throw Error(name + ' 需要非空的 UTF-8 文档。');
+          pending.set(name, { file, text });
         } else pending.set(name, { file });
       }
       for (const [name, item] of pending) {
         files.set(name, item);
-        reviewed.delete(name);
       }
       draw();
     } catch (e) {
@@ -905,7 +948,7 @@ async function publicationForm(action) {
     const selected = Object.create(null);
     try {
       for (const [name, item] of files) {
-        selected[name] = item.data || (await encodeUpload(item.file));
+        selected[name] = await encodeUpload(item.text ? new Blob([item.text]) : item.file);
       }
     } catch {
       error.textContent = '无法读取文件，请重新添加。';
@@ -1063,15 +1106,23 @@ async function manageAccess() {
     }
   }
 }
+async function inheritanceTarget(name:string){
+  const form=node('form'),field=input('新实验名',''),paths=node('textarea');
+  const ok=node('button','继续','accent'),back=node('button','取消');
+  form.method='dialog';ok.value='ok';back.type='button';back.onclick=()=>form.closest('dialog').close();
+  field.required=true;
+  paths.placeholder='可选，每行一个代码目录内的相对文件路径';
+  paths.rows=5;
+  form.append(node('h3','继承「'+name+'」'),field,node('p','留空时自动选择源码。不会继承输出、会话或对话。'),paths,row(back,ok));
+  if(!await showForm(form,'继承实验代码') || !field.value.trim())return null;
+  return {target:field.value.trim(),sources:paths.value.split(/\r?\n/).map(p=>p.trim()).filter(Boolean)};
+}
 async function inheritExperiment(n, name) {
-  const target = await renamePrompt(
-    '继承实验代码',
-    '',
-    '只复制「' + name + '」的代码，使用新实验名，不带入结果、会话或对话。',
-    '继续',
-  );
-  if (!target) return;
+  const choice=await inheritanceTarget(name);
+      if(!choice)return;
+      const {sources}=choice;
   const data = await lineCall('state');
+  const target=experimentKey(choice.target,data.versions);
   state.history = data;
   if (data.versions.length !== state.versions.length) throw Error('主线已变化，请重新打开实验栏。');
   updateRole(data.role);
@@ -1079,7 +1130,7 @@ async function inheritExperiment(n, name) {
   if (
     await commitLine(
       'inherit',
-      { version: n, experiment: name, target },
+      { version: n, experiment: name, target, sources },
       '创建「' + target + '」？',
       '新实验归入当前主线 ' + data.versions.length + '。',
     )
@@ -1094,7 +1145,7 @@ async function resultPicker(n, name = '', cite = false) {
   const title = cite ? '引用实验成果' : name;
   const candidates = Object.keys(files).sort().filter(path =>
     (!name || path.split('/')[0] === name) &&
-    (!cite || /\.(pdf|png|webp|jpe?g|md|txt|jsonl?|csv|tex|rst|html?)$/i.test(path)));
+    (!cite || /\.(pdf|png|webp|jpe?g|md|markdown|txt|jsonl?|csv|tsv|tex|rst|html?|log|ya?ml|toml|xml|py|rs|cpp|js|ts)$/i.test(path)));
   if (!candidates.length) return info('暂无可用的实验成果。');
   const form = node('form');
   const search = input('筛选成果');
@@ -1213,16 +1264,87 @@ async function evidencePages(experiment, version) {
   }
   return Object.keys(pages).length ? JSON.stringify(pages) : undefined;
 }
+async function scaledEvidence(bytes: Uint8Array) {
+  const image = await createImageBitmap(new Blob([new Uint8Array(bytes)]));
+  try {
+    const canvas = node('canvas');
+    for (let scale = Math.min(1, 4096 / Math.max(image.width, image.height)); scale > 0; scale *= .75) {
+      canvas.width = Math.max(1, Math.floor(image.width * scale));
+      canvas.height = Math.max(1, Math.floor(image.height * scale));
+      const context = canvas.getContext('2d');
+      context.imageSmoothingQuality = 'high';
+      context.drawImage(image, 0, 0, canvas.width, canvas.height);
+      const data = canvas.toDataURL('image/png').split(',')[1];
+      if (data && data.length <= 8 << 20) return data;
+      if (canvas.width === 1 && canvas.height === 1) break;
+    }
+    throw Error('图片缩放失败。');
+  } finally { image.close(); }
+}
 async function citeResult(scope, binding) {
+  const owner = state;
   const n = Number(scope.experiment.split('-')[1]);
   const path = await resultPicker(n, '', true);
-  if (!path || !(await ask('引用到「' + scope.note + '」？', path))) return;
-  const args = { ...scope, binding, path };
-  if (extOf(path) === 'pdf') {
-    const pages = await pdfPages((await lineCall('read', { version: String(n), path, action: 'cite' })).data);
-    args.images = JSON.stringify(pages);
+  if (!path || owner !== state || !(await ask('引用到「' + scope.note + '」？', path))) return;
+  const guardWorkspace = () => {
+    if (owner !== state) throw Error('工作区已切换，停止后续引用。');
+  };
+  guardWorkspace();
+  const ext = extOf(path);
+  const visual = ['pdf','jpg','jpeg','png','webp'].includes(ext);
+  const source = {version:String(n),path,action:'cite'};
+  const first = await lineCall('read',{...source,...(visual ? {offset:0} : {textInfo:true})});
+  guardWorkspace();
+  if (!first.revision) throw Error('无法核验文件版本，请刷新。');
+  async function send(extra = {}) {
+    guardWorkspace();
+    const result = await call('chat_cite',{...scope,binding,path,expectedRevision:first.revision,...extra});
+    guardWorkspace();
+    await chatResult(result,scope,binding);
   }
-  await chatResult(await call('chat_cite', args), scope, binding);
+  if (!visual) {
+    const length = first.characters;
+    if (!Number.isSafeInteger(length) || !length) throw Error('请选择非空文本。');
+    const form = node('form'), start = input('开始字符','1'), end = input('结束字符',String(length));
+    const cancel = node('button','取消'), ok = node('button','引用','accent');
+    for (const field of [start,end]) {
+      field.type = 'number'; field.required = true; field.min = '1'; field.max = String(length);
+    }
+    cancel.type = 'button';
+    cancel.onclick = () => form.closest('dialog').close();
+    ok.value = 'ok';
+    form.method = 'dialog';
+    form.append(node('h3','引用文本选区'),node('p','共 '+length+' 个字符。默认全文，超过 120000 个字符会分批交付。'),
+      node('label','开始字符'),start,node('label','结束字符'),end,row(cancel,ok));
+    if (!await showForm(form,'引用文本选区')) return;
+    const last = Number(end.value);
+    if (!Number.isSafeInteger(last) || !Number.isSafeInteger(Number(start.value)) || last < Number(start.value)) throw Error('选区无效。');
+    for (let pos = Number(start.value)-1; pos < last; pos += 120000)
+      await send({start:pos,end:Math.min(last,pos+120000)});
+    return;
+  }
+  if (ext !== 'pdf' && first.size <= 6 << 20) return send();
+  if (first.size > 24 << 20 && !(await ask('分段载入原文件？',Math.ceil(first.size/1048576)+' MiB，将在本机解码。'))) return;
+  const data = new Uint8Array(first.size);
+  let part = first;
+  for (let offset = 0; offset < data.length;) {
+    guardWorkspace();
+    if (offset) part = await lineCall('read',{...source,offset,sourceStamp:first.sourceStamp});
+    if (part.size !== first.size || part.sourceStamp !== first.sourceStamp || !part.data) throw Error('引用文件已变化。');
+    const bytes = from64(part.data);
+    data.set(bytes,offset);
+    offset += bytes.length;
+  }
+  guardWorkspace();
+  if (ext !== 'pdf') return send({resized:await scaledEvidence(data)});
+  await pdfPages(data,async total=>{
+    const form=node('form'), selection=input('页码或范围','1-'+total);
+    const cancel=node('button','取消'),ok=node('button','引用','accent');
+    cancel.type='button';cancel.onclick=()=>form.closest('dialog').close();ok.value='ok';
+    form.method='dialog';
+    form.append(node('h3','选择引用页'),node('p','共 '+total+' 页，多个范围用逗号分隔。长文档会分批交付。'),selection,row(cancel,ok));
+    return await showForm(form,'选择引用页')?selection.value:'';
+  },(pages,numbers)=>send({images:JSON.stringify(pages),pageNumbers:numbers.map(String)}));
 }
 
 export {

@@ -12,8 +12,8 @@ mod layout;
 mod lifecycle;
 mod markdown;
 mod memory;
-mod planning;
 mod panel;
+mod planning;
 mod publication;
 mod reader;
 mod remote;
@@ -42,7 +42,7 @@ enum Lane {
     Overview,
     Chats,
     Reader,
-    Transfer,
+    Transfer(usize),
     Monitor,
     Agent,
     Background,
@@ -63,7 +63,7 @@ fn lane(method: &str, name: &str) -> Lane {
         | "read_file" | "experiment_status" => Lane::Files,
         "update_check" | "update_prepare" | "update_confirm" | "update_status" => Lane::Updates,
         "published_files" | "published_read" | "native_preview" => Lane::Reader,
-        "sync_outputs" | "review_sync" | "preview_changes" | "review_diff" => Lane::Transfer,
+        "sync_outputs" | "review_sync" | "preview_changes" | "review_diff" => Lane::Transfer(0),
         "sync_status" => Lane::Reader,
         "monitor_frame" => Lane::Monitor,
         "explore_fill" | "explore_summarize" | "explore_suggest" => Lane::Agent,
@@ -75,7 +75,7 @@ fn lane(method: &str, name: &str) -> Lane {
 }
 enum Event {
     Input(Value),
-    Done(Option<String>, Value),
+    Done(Option<String>, Value, Option<uuid::Uuid>),
     Closed,
 }
 fn error(id: &Value, code: i64, message: &str) -> Value {
@@ -84,6 +84,7 @@ fn error(id: &Value, code: i64, message: &str) -> Value {
 fn lane_worker(
     host: Arc<host::Host>,
     tx: mpsc::Sender<Event>,
+    group: Lane,
 ) -> mpsc::Sender<(Option<String>, Value)> {
     let (send, recv) = mpsc::channel::<(Option<String>, Value)>();
     thread::spawn(move || {
@@ -102,11 +103,13 @@ fn lane_worker(
                         &e.to_string(),
                     ),
                 };
-                if tx.send(Event::Done(key, out)).is_err() {
+                if tx.send(Event::Done(key, out, None)).is_err() {
                     break;
                 }
                 continue;
             }
+            let transfer = matches!(group, Lane::Transfer(_))
+                .then(|| sync::transfer_id(&msg["params"]["arguments"]).unwrap_or_default());
             let data = match host.native(&msg, &mut connection) {
                 Ok(Some(data)) => data,
                 Ok(None) => host::fail("此工作区未配置所需服务。"),
@@ -116,7 +119,7 @@ fn lane_worker(
                 let _ = host.record_read(&msg, &data);
             }
             let out = json!({"jsonrpc":"2.0","id":msg["id"],"result":data});
-            if tx.send(Event::Done(key, out)).is_err() {
+            if tx.send(Event::Done(key, out, transfer)).is_err() {
                 break;
             }
         }
@@ -195,6 +198,7 @@ fn main() -> io::Result<()> {
         let _ = input.send(Event::Closed);
     });
     let mut lanes = HashMap::new();
+    let mut transfers = sync::TransferQueue::default();
     let mut pending: HashMap<String, Vec<Value>> = HashMap::new();
     let (mut epoch, mut outstanding, mut closed) = (0u64, 0usize, false);
     let mut stdout = io::stdout().lock();
@@ -256,13 +260,23 @@ fn main() -> io::Result<()> {
                     }
                     None
                 };
+                let group = if matches!(group, Lane::Transfer(_)) {
+                    Lane::Transfer(transfers.acquire(
+                        sync::transfer_id(&msg["params"]["arguments"]).unwrap_or_default(),
+                    ))
+                } else {
+                    group
+                };
                 let sender = lanes
                     .entry(group)
-                    .or_insert_with(|| lane_worker(host.clone(), tx.clone()));
+                    .or_insert_with(|| lane_worker(host.clone(), tx.clone(), group));
                 sender.send((key, msg)).map_err(io::Error::other)?;
                 outstanding += 1;
             }
-            Event::Done(key, mut response) => {
+            Event::Done(key, mut response, transfer) => {
+                if let Some(id) = transfer {
+                    transfers.release(id);
+                }
                 outstanding -= 1;
                 if key.is_none() {
                     epoch += 1
