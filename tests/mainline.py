@@ -146,7 +146,21 @@ def verify(request,home,area,send,workspace):
     request("explore_confirm",**prepare("baseline",1,{"baseline.md":"Control"}))
     docs={"mainline.md":"# Second edition","evolution.md":"Evidence","baseline.md":"Control"}
     prepare("publish",2,docs,["other"],fail=True)
-    request("explore_confirm",**prepare("publish",2,docs,["study"]))
+    # Keep the same experiment busy through publication. Directory moves
+    # still require an idle experiment, but advancing the index never does.
+    fake_tmux=home.parent/"tmux"
+    checks=home.parent/"tmux-probes"
+    fake_tmux.write_text("#!/bin/sh\necho probe >> \"$HOME/tmux-probes\"\nprintf 'study\\t0\\n'\n")
+    fake_tmux.chmod(0o700)
+    try:
+        request("experiment_prepare",experiment="study",action="archive",fail=True)
+        assert checks.exists()
+        checks.unlink()
+        request("explore_confirm",**prepare("publish",2,docs,["study"]))
+        assert not checks.exists() and path.read_bytes()==old
+        print("PASS M1 to M2 ignores live tmux names while archive still checks them")
+    finally:
+        fake_tmux.unlink()
     plan("create_experiment",experiment="frozen",fail=True)
     data=request("mainline_read")
     assert data["basis"]==["study"] and data["version"]==2

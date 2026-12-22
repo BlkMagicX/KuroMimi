@@ -1,5 +1,5 @@
 use super::*;
-use crate::lifecycle::{idle, valid_exp, Stage};
+use crate::lifecycle::{valid_exp, Stage};
 use time::OffsetDateTime;
 fn snapshot(src: &Path, dst: &Path, configs: bool) -> R<usize> {
     let mut count = 0;
@@ -242,15 +242,8 @@ impl Workspace {
                                 != body.trim(),
                             "新版本总纲需有实质变化。",
                         )?;
-                        for n in &self.active {
-                            idle(
-                                n,
-                                &[
-                                    Path::new("experiments").join(n),
-                                    Path::new("outputs").join(n),
-                                ],
-                            )?;
-                        }
+                        // Advancing the edition leaves experiment directories and
+                        // existing jobs in place. Only snapshot shared sources here.
                         for folder in ["core", "configs"] {
                             let src = safe(folder)?;
                             if src.is_dir() {
