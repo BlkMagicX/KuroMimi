@@ -131,6 +131,30 @@ function treeViewport(selection: () => SelectedNode) {
     onCleanup(() => stage.removeEventListener('wheel', wheel));
   };
 }
+
+const chatBubble = 'M3 -6 H11 Q13 -6 13 -4 V1 Q13 3 11 3 H6 L2 6 L3 3 Q1 3 1 1 V-4 Q1 -6 3 -6Z';
+
+function cardChats(names: string[], cardWidth: number, start: number) {
+  return names.map((name, index) => {
+    const y = start + index * 25;
+    const width = cardWidth - 45;
+    return (
+      <g class="km-leaf-chat" transform={`translate(13 ${y})`}>
+        <title>{name}</title>
+        <path class="km-chat-bubble" d={chatBubble} />
+        <text x="21" dominant-baseline="central">{nameLines(name, width, true)[0]}</text>
+      </g>
+    );
+  });
+}
+function listChats(names: string[]) {
+  return names.map(name => <span class="km-list-chat" title={name}>
+    <svg viewBox="0 -7 14 14" aria-hidden="true">
+      <path class="km-chat-bubble" d={chatBubble} />
+    </svg> {name}
+  </span>);
+}
+
 export function SpineLeafCanvas(props: SpineLeafCanvasProps) {
   const viewport = treeViewport(() => props.selected);
   const focus = useFocus();
@@ -168,14 +192,6 @@ export function SpineLeafCanvas(props: SpineLeafCanvasProps) {
         },
   );
   let lastFiles = new Set<string>();
-  const inspect = (key:string) => ({
-      role: focus.dialog() && key ? 'button' as const : undefined,
-      tabindex: focus.dialog() && key ? 0 : undefined,
-      'aria-label': focus.dialog() && key ? '查看交付来源 '+key.slice(2) : undefined,
-      onPointerDown: (e:PointerEvent)=>{if(focus.dialog() && key)e.stopPropagation()},
-      onClick: ()=>{if(focus.dialog() && key)focus.inspect(key)},
-      onKeyDown: (e:KeyboardEvent)=>{if(focus.dialog() && key && ['Enter',' '].includes(e.key)){e.preventDefault();focus.inspect(key)}}
-    });
   const scene = () => {
     if (layout().groups) {
       const groups = layout().groups!;
@@ -203,8 +219,7 @@ export function SpineLeafCanvas(props: SpineLeafCanvasProps) {
             const spineSelected = createMemo(
               () => props.selected.kind === 'mainline' && props.selected.version === g.version,
             );
-            const theoryKey = `@mainline-${g.version}`;
-            const theoryCount = props.chats.filter((c) => c.experiment === theoryKey).length;
+                        const theoryCount = g.recent.length;
             return (
               <section class={`km-list-edition ${g.isHead ? 'is-head' : ''}`}>
                 <div class="km-list-spine-wrap">
@@ -228,7 +243,7 @@ export function SpineLeafCanvas(props: SpineLeafCanvasProps) {
                         {g.edition?.date && <small>{g.edition.date}</small>}
                         {theoryCount > 0 && <small>{theoryCount} 对话</small>}
                       </div>
-                      {g.summary && <span class="km-list-summary">{g.summary}</span>}
+                      {listChats(g.recent)}
                     </div>
                   </button>
                 </div>
@@ -264,6 +279,7 @@ export function SpineLeafCanvas(props: SpineLeafCanvasProps) {
                                 )}
                                 {item.chatCount > 0 && <small>{item.chatCount} 对话</small>}
                               </div>
+                              {listChats(item.recent)}
                             </div>
                           </button>
                         );
@@ -292,6 +308,7 @@ export function SpineLeafCanvas(props: SpineLeafCanvasProps) {
                               <div class="km-list-leaf-title">
                                 <strong title={item.name}>{item.name}</strong>
                               </div>
+                              {listChats(item.recent)}
                             </div>
                           </button>
                         );
@@ -404,12 +421,11 @@ export function SpineLeafCanvas(props: SpineLeafCanvasProps) {
         <div class="km-svg-scroll" ref={(stage) => viewport(stage, geo)}>
           <svg
             class="km-tree-svg"
-            classList={{'has-receipts':!!focus.dialog(),'is-projection':props.data.contextSchema===2&&!focus.dialog()}}
             viewBox={`0 0 ${geo.width} ${geo.height}`}
             style={{
               'min-width': '0',
               '--flow-delay': -(performance.now() % 1650) + 'ms',
-              'max-width': geo.width * 0.87 + 'px',
+              'max-width': 'calc(' + geo.width + 'px * var(--tree-scale, .87))',
             }}
             role="tree"
             aria-label="科研树"
@@ -448,7 +464,6 @@ export function SpineLeafCanvas(props: SpineLeafCanvasProps) {
               const d = `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
               return (
                 <path
-                  {...inspect(flow().branches.has(leaf)?'e:'+leaf.experiment:'')}
                   d={d}
                   classList={{ 'km-manual': leaf === flow().target && routeOnlyManual() }}
                   class={`km-svg-branch side-${leaf.side} ${highlighted(leaf) ? 'is-highlighted' : leaf.included && leaf.verdict !== 'pruned' ? 'is-muted' : ''}${direction()}`}
@@ -481,7 +496,6 @@ export function SpineLeafCanvas(props: SpineLeafCanvasProps) {
               return (
                 <g>
                   <line
-                    {...inspect(direction() && focus.refs()?.has('v:'+edge.fromVersion)?'v:'+edge.fromVersion:'')}
                     x1={edge.x}
                     y1={edge.y1}
                     x2={edge.x}
@@ -562,8 +576,7 @@ export function SpineLeafCanvas(props: SpineLeafCanvasProps) {
                   props.selected.version === sp.version,
               );
               const current = sp.isHead && sp.version > 0;
-              const summaryLine = sp.summary ? fitByPx(sp.summary, 13, sp.w - 44) : '';
-              const row1Y = sp.h / 2 - (summaryLine ? 9 : 0);
+              const row1Y = 22;
               return (
                 <g
                   class={`km-svg-spine-node ${current ? 'is-head' : ''} ${isSel() ? 'is-selected' : ''}`}
@@ -598,7 +611,7 @@ export function SpineLeafCanvas(props: SpineLeafCanvasProps) {
                   <text x="30" y={row1Y} dominant-baseline="central" class="km-node-heading">
                     {sp.version > 0 ? `主线 ${sp.version}` : '发布主线 1'}
                   </text>
-                  {!sp.isHead && sp.date && (
+                  {(sp.recent.length > 0 || (!sp.isHead && sp.date)) && (
                     <text
                       x={sp.w - 14}
                       y={row1Y}
@@ -606,14 +619,10 @@ export function SpineLeafCanvas(props: SpineLeafCanvasProps) {
                       dominant-baseline="central"
                       class="km-node-meta"
                     >
-                      {sp.date.slice(5)}
+                      {sp.recent.length ? sp.recent.length + ' 对话' : sp.date.slice(5)}
                     </text>
                   )}
-                  {summaryLine && (
-                    <text x="30" y={sp.h / 2 + 11} dominant-baseline="central" class="km-node-sub">
-                      {summaryLine}
-                    </text>
-                  )}
+                  {cardChats(sp.recent, sp.w, 45)}
                 </g>
               );
             })}
@@ -637,7 +646,6 @@ export function SpineLeafCanvas(props: SpineLeafCanvasProps) {
               if (leaf.chatCount && !pruned) counts.push(leaf.chatCount + ' 对话');
               if (leaf.evidence.length) counts.push(leaf.evidence.length + ' 证据');
               const metaText = counts.join(' · ');
-              const remaining = leaf.chatCount - leaf.recent.length;
               const toggle = () => {
                 if (!leaf.evidence.some((p) => paths().has(p))) collapse(leaf.experiment);
               };
@@ -728,24 +736,7 @@ export function SpineLeafCanvas(props: SpineLeafCanvasProps) {
                       {line}
                     </text>
                   ))}
-                  {leaf.recent.length > 1 && (
-                    <line x1="12" x2={leaf.w - 12} y1={titleEnd + 16} y2={titleEnd + 16} stroke="var(--rule)" />
-                  )}
-                  {leaf.recent.map((name, index) => {
-                    const more = index === 1 && remaining > 0 ? '另 ' + remaining + ' 条' : '';
-                    const y = titleEnd + (leaf.recent.length === 1 ? 23 : 34 + index * 25);
-                    const width = leaf.w - 45 - (more ? 42 + 8 * String(remaining).length : 0);
-                    return (
-                      <g class="km-leaf-chat" transform={`translate(13 ${y})`}>
-                        <title>{name}</title>
-                        <path d="M3 -6 H11 Q13 -6 13 -4 V1 Q13 3 11 3 H6 L2 6 L3 3 Q1 3 1 1 V-4 Q1 -6 3 -6Z"
-                          stroke="var(--dim)" stroke-width="1.1" fill="none" />
-                        <text x="21" dominant-baseline="central">{nameLines(name, width, true)[0]}</text>
-                        {more && <text class="km-chat-more" x={leaf.w - 26} text-anchor="end"
-                          dominant-baseline="central">{more}</text>}
-                      </g>
-                    );
-                  })}
+                  {cardChats(leaf.recent, leaf.w, titleEnd + 23)}
                 </g>
               );
             })}
@@ -767,8 +758,8 @@ export function SpineLeafCanvas(props: SpineLeafCanvasProps) {
                   }
                 >
                   <path
-                    {...inspect(paths().has(path)?'f:'+path:'')}
-                    class={paths().has(path) ? 'km-flow km-manual km-reverse' : 'km-file-line'}
+                    class={paths().has(path) ? 'km-flow km-manual km-reverse' :
+                      focus.preview()?.path === path ? 'km-flow km-reverse' : 'km-file-line'}
                     d={d}
                     marker-start="url(#km-link-start)"
                     marker-end="url(#km-link-end)"
@@ -812,7 +803,6 @@ export function SpineLeafCanvas(props: SpineLeafCanvasProps) {
                 class={`km-flow km-peer-flow${manual(source) ? ' km-manual' : ''}`}
                 marker-start="url(#km-link-start)"
                 marker-end={terminal ? 'url(#km-link-end)' : undefined}
-                {...inspect('e:'+source)}
                 data-source={source}
                 d={d}
               />

@@ -89,6 +89,12 @@ function panel(sidecar = false) {
       const tool = (params) => {
         const { name, arguments: args } = params;
         calls.push(name);
+        if (name === 'explore_leaf_save') {
+          const leaf = data.leaves[args.experiment];
+          leaf.evidence = args.evidence;
+          data.revision = String(Number(data.revision)+1);
+          return { structuredContent:{revision:data.revision, leaf} };
+        }
         if (name === 'panel_session' && window.testLease) {
           const {action, panelSession: id} = args;
           const key = (sidecar ? 'agy:' : 'codex:') + id;
@@ -141,12 +147,14 @@ function panel(sidecar = false) {
             activity_panel: { items: {}, members: {} },
             explore_read: { data: bytes || btoa('doc') },
             monitor_frame: args.component==='gpu' ? {
-              devices:[{index:0,name:'RTX A6000',usedMiB:812,totalMiB:49140,utilization:85,temperature:57,power:70,limit:300}],
-              processes:[{pid:42,user:'demo',cpu:19.3,mem:18.8,time:'43:10',command:'python3',devices:[0]}]
+              cpu:{threads:32,usedMiB:8192,totalMiB:32768,utilization:13.4},
+              devices:[{index:0,name:'RTX A6000',usedMiB:812,totalMiB:49140,utilization:85,temperature:57,power:70,limit:300},{index:1,name:'RTX A6000',usedMiB:21779,totalMiB:49140,utilization:97}],
+              processes:[{pid:42,user:'demo',cpu:19.3,mem:18.8,time:'43:10',script:'sweep.py',command:"python3 -u 'work dir/sweep.py' --seed 17 --labels "+'long-arg-'.repeat(65)+'last',devices:[0,1],gpuUsage:{0:{usedMiB:320,utilization:0},1:{usedMiB:null,utilization:null}}}]
             } : {
               experiments:data.experiments,experiment:args.experiment||'alpha',selected:args.experiment||'alpha',connected:true,running:true,
-              tasks:[{id:'%1',command:'python3',running:true},{id:'%2',command:'bash'}],
-              frames:[{cols:80,rows:24,text:args.pane==='%2'?'':'epoch 12',cursor:[0,1]}]
+              pane:args.pane||'%1',
+              tasks:[{id:'%1',window:'0',command:'python3',finished:!!window.finished,running:!window.finished}],
+              frames:[{cols:80,rows:24,text:window.finished?'epoch 12'+'\n'.repeat(24)+'Pane is dead (status 0)':'epoch 12',cursor:[0,1]}]
             },
           }[name] || {};
         return { structuredContent: result };
@@ -178,28 +186,31 @@ function panel(sidecar = false) {
     await page.waitForSelector('.km-svg-leaf-node');
     await page.locator('.km-inline-preview article').first().waitFor();
     assert(!(await page.evaluate(() => calls)).some((v) => v === 'explore_state' || v === 'chat_list'));
+    await page.getByRole('button',{name:/新建实验/}).first().click();
+    const creation=page.getByRole('dialog',{name:'新建实验'});
+    await creation.getByLabel('实验名',{exact:true}).fill('model.v2');
+    assert.equal(await creation.locator('select,[aria-label="首个对话注释"]').count(),0);
+    await creation.getByRole('button',{name:'取消'}).click();
     await page.locator('.km-svg-scroll').dispatchEvent('wheel', { deltaY: -100, clientX: 450, clientY: 300 });
     const zoom = () => page.locator('.km-svg-scroll').evaluate((n) => n.style.getPropertyValue('--zoom'));
     const first = await zoom();
     assert(+first > 1);
     await page.locator('.km-svg-leaf-node[aria-label="alpha"]').dispatchEvent('click');
-    await page.locator('.km-context summary').click();
-    await page.locator('.km-knowledge .katex').first().waitFor();
-    await page.locator('.km-knowledge .km-source-item').first().click();
+    assert.equal(await page.locator('.km-context,.km-knowledge,.km-abstract,.source-toggle').count(),0);
+    assert.equal(await page.locator('.km-inclusion input').count(),1);
+    await page.getByRole('checkbox',{name:'加入上下文',exact:true}).waitFor();
+    assert.equal(await page.locator('.km-tree-divider').getAttribute('aria-valuenow'),'69');
+    assert.equal(await page.locator('.km-svg-spine-node .km-leaf-chat text').textContent(),'test');
+    assert.equal(await page.locator('.km-flow').first().evaluate(el=>getComputedStyle(el).animationIterationCount),'infinite');
+    await page.locator('.km-chip-open').first().click();
     const snippet=page.locator('.km-inspector .km-inline-preview');
     await snippet.locator('table').waitFor();
-    assert.equal(await snippet.locator('tbody tr').count(),1);
-    assert.equal(await snippet.locator('tbody td').last().innerText(),'2');
-    await snippet.getByText('查看全文').click();
     assert.equal(await snippet.locator('tbody tr').count(),2);
-    await page.locator('.km-knowledge').getByText('整理结论').click();
-    await page.locator('.km-knowledge textarea').first().fill('draft');
-    await page.getByRole('button',{name:'移除引用 table.csv'}).click();
-    await page.getByRole('combobox',{name:'为结论添加证据'}).selectOption('outputs/alpha/table.csv');
-    await page.getByRole('textbox',{name:'原文位置'}).fill('L1');
-    await page.locator('.km-knowledge').getByText('取消').click();
-    assert.equal(await page.evaluate(()=>calls.includes('explore_leaf_save')),false);
-    console.log('PASS knowledge math, row and column locator, full file fallback, edit cancellation');
+    const collapse = page.getByRole('button',{name:'收起预览',exact:true});
+    await collapse.click();
+    assert.equal(await collapse.count(),0);
+    assert.equal(await page.locator('.km-chip-open:focus').count(),1);
+    console.log('PASS single context control, continuous projection animation and evidence preview');
     const inspector = page.locator('.km-inspector');
     await inspector.getByRole('button',{name:'管理实验 alpha'}).click();
     await inspector.getByRole('menu').waitFor();
@@ -216,27 +227,64 @@ function panel(sidecar = false) {
     await page.waitForFunction(()=>Array.from(document.querySelectorAll('textarea')).some(el=>el.value==='draft $x_2$'));
     await conclusionBlock.getByRole('button',{name:'取消',exact:true}).click();
     console.log('PASS native menu dismissal and local Markdown file chooser');
-    await inspector.getByRole('button',{name:'查看成果'}).click();
-    const outputs = inspector.getByRole('combobox',{name:'选择实验成果'});
-    await outputs.selectOption('outputs/alpha/memo.md');
-    await inspector.getByRole('button',{name:'收起预览'}).click();
-    assert.equal(await outputs.inputValue(),'');
-    await outputs.selectOption('outputs/alpha/memo.md');
-    await inspector.locator('.km-inline-preview').getByText('Revision',{exact:true}).waitFor();
-    await inspector.getByRole('button',{name:'加入关键证据'}).click();
-    await inspector.getByText('已选 2 项').waitFor();
-    await inspector.getByRole('searchbox',{name:'筛选成果'}).fill('table.csv');
-    assert.equal(await outputs.locator('option').count(),2);
-    await outputs.selectOption('outputs/alpha/table.csv');
-    await inspector.locator('.km-inline-preview table').waitFor();
-    await inspector.getByRole('button',{name:'移除所选 memo.md'}).click();
-    await inspector.getByText('已选 1 项').waitFor();
-    await inspector.getByRole('searchbox',{name:'筛选成果'}).clear();
-    assert.equal(await outputs.inputValue(),'');
-    await inspector.locator('.km-inline-preview table').waitFor();
-    if (process.env.KM_TEST_SHOTS) await page.screenshot({clip:await inspector.boundingBox(),path:join(process.env.KM_TEST_SHOTS,'evidence.png'),animations:'disabled'});
-    await inspector.locator('.km-evidence-picker').getByRole('button',{name:'取消'}).click();
+    assert.equal(await inspector.locator('.km-evidence-picker,.km-chip-remove').count(),0);
+    const pdfSource = await b.newPage();
+    await pdfSource.setContent('<p>First page</p><p style="break-before:page">Second page</p>');
+    const pdf = await pdfSource.pdf();
+    await pdfSource.close();
+    const { zipSync } = require('fflate');
+    const docx = zipSync({ 'word/document.xml': Buffer.from('<doc><p><t>Word sample</t></p></doc>') });
+    const samples = {
+      'figure.png':'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+      'paper.pdf':pdf.toString('base64'),
+      'word.docx':Buffer.from(docx).toString('base64'),
+    };
+    await page.evaluate(samples => window.samples = samples, samples);
+    await inspector.getByRole('button',{name:'在同步页筛选成果'}).click();
+    await page.locator('.sync-tree .browser-item[title="alpha/memo.md"]').waitFor();
+    const search = page.getByRole('searchbox',{name:'搜索文件名或实验代号'});
+    await search.fill('table.csv');
+    await page.locator('.sync-tree .browser-item[title="alpha/memo.md"]').waitFor({state:'hidden'});
+    await page.locator('.sync-tree .browser-item[title="alpha/table.csv"]').waitFor();
+    await page.locator('.km-pin-evidence.is-bound').first().waitFor({state:'attached'});
+    await search.clear();
+    await page.getByRole('button',{name:'成果范围'}).click();
+    await page.getByRole('menuitem',{name:'按路径管理关键证据'}).click();
+    const evidenceDialog=page.getByRole('dialog',{name:'管理关键证据'});
+    assert.equal(await evidenceDialog.locator('textarea').inputValue(),'outputs/alpha/table.csv');
+    await evidenceDialog.getByRole('button',{name:'取消'}).click();
     assert.equal(await page.evaluate(()=>calls.includes('explore_leaf_save')),false);
+    const pinMemo = page.locator('.sync-tree .native-row:has([title="alpha/memo.md"]) .km-pin-evidence');
+    await pinMemo.click();
+    await page.locator('nav [data-page="Explore"]').click();
+    const chips = inspector.getByRole('group',{name:'已绑定的关键证据'});
+    const memo = chips.getByRole('button',{name:'memo.md',exact:true});
+    assert.deepEqual(await chips.locator('button span').allTextContents(), ['table.csv','memo.md']);
+    await memo.click();
+    await inspector.locator('.km-inline-preview h1').filter({hasText:'Revision'}).waitFor();
+    assert.equal(await memo.getAttribute('aria-expanded'),'true');
+    assert.equal(await inspector.getByText('memo.md',{exact:true}).count(),1);
+    assert.equal(await collapse.textContent(),'');
+    assert.equal(await collapse.locator('svg').count(),1);
+    const row = inspector.locator('.km-evidence-row');
+    const [tagBox, controlBox, rowBox] = await Promise.all([memo.boundingBox(),collapse.boundingBox(),row.boundingBox()]);
+    assert(controlBox.x > tagBox.x + tagBox.width && Math.abs(tagBox.y - controlBox.y) < 3);
+    assert(Math.abs(rowBox.x + rowBox.width - controlBox.x - controlBox.width) < 2);
+    assert.equal(await row.evaluate(el=>el.nextElementSibling.classList.contains('km-inline-preview')),true);
+    if (process.env.KM_TEST_SHOTS) await page.screenshot({clip:await inspector.boundingBox(),path:join(process.env.KM_TEST_SHOTS,'evidence.png'),animations:'disabled'});
+    await chips.getByRole('button',{name:'table.csv'}).click();
+    await inspector.locator('.km-inline-preview table').waitFor();
+    assert.equal(await memo.getAttribute('aria-expanded'),'false');
+    await chips.getByRole('button',{name:'table.csv'}).click();
+    assert.equal(await inspector.locator('.km-inline-preview table').count(),0);
+    await memo.click();
+    await inspector.getByRole('button',{name:'在同步页筛选成果'}).click();
+    await pinMemo.click();
+    await page.locator('nav [data-page="Explore"]').click();
+    assert.equal(await memo.count(),0);
+    assert.equal(await collapse.count(),0);
+    assert.equal(await page.evaluate(()=>calls.filter(c=>c==='explore_leaf_save').length),2);
+    console.log('PASS Sync bind/unbind updates Explore, switchable evidence chips and stale preview cleanup');
     await page.locator('.km-svg-spine-node').first().dispatchEvent('click');
     const attachments = inspector.getByRole('combobox',{name:'选择主线附件'});
     await attachments.selectOption('attachments/appendix_a.md');
@@ -258,23 +306,11 @@ function panel(sidecar = false) {
     await page.locator('#confirm').getByText('outputs/alpha/table.csv').waitFor();
     await page.locator('#confirm').getByRole('button',{name:'取消'}).click();
     assert.equal(await page.evaluate(()=>calls.includes('chat_cite')),false);
-    console.log('PASS Explore attachment switching, grouped evidence, knowledge refs, scoped citation and cancel');
+    console.log('PASS Explore attachment switching, Sync evidence filter, scoped citation and cancel');
     await page.locator('.km-svg-leaf-node').last().dispatchEvent('click');
     await page.getByText('添加实验目的', { exact: false }).first().click();
     await page.locator('.km-inspector-pane textarea').fill('draft');
     const tab = async (name) => page.locator('nav [data-page="' + name + '"]').click();
-    const pdfSource = await b.newPage();
-    await pdfSource.setContent('<p>First page</p><p style="break-before:page">Second page</p>');
-    const pdf = await pdfSource.pdf();
-    await pdfSource.close();
-    const { zipSync } = require('fflate');
-    const docx = zipSync({ 'word/document.xml': Buffer.from('<doc><p><t>Word sample</t></p></doc>') });
-    const samples = {
-      'figure.png':'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
-      'paper.pdf':pdf.toString('base64'),
-      'word.docx':Buffer.from(docx).toString('base64'),
-    };
-    await page.evaluate(samples => window.samples = samples, samples);
     const dockView = page.locator('#reader-dock');
     const active = dockView.locator('.reader-pane:visible');
     const fileRow = name => page.locator('.sync-tree .browser-item[title$="/' + name + '"]').last();
@@ -310,15 +346,34 @@ function panel(sidecar = false) {
     await page.waitForFunction(() => calls.some(v => v.startsWith('opened:/cache/') && v.endsWith('/figure.png')));
     await tab('Monitor');
     await page.waitForSelector('#content .device-panel');
-    await page.locator('.gpu-jobs button.command').filter({hasText:'python3'}).waitFor();
+    await page.getByRole('cell',{name:'sweep.py',exact:true}).waitFor();
+    await page.locator('.cpu-row').getByText('CPU',{exact:true}).waitFor();
+    const metric = name => page.locator('.gpu-jobs td[data-column="'+name+'"]').textContent();
+    assert.equal(await metric('GPU'),'0\n1');
+    assert.equal(await metric('%GPU'),'0%\n整卡 97%');
+    assert.equal(await metric('VRAM'),'320 MiB\n整卡 21.27 GiB');
+    await page.locator('button.gpu-row').last().click();
+    assert.equal(await metric('GPU'),'1');
+    assert.equal(await metric('%GPU'),'整卡 97%');
+    await page.locator('button.gpu-row').last().click();
+    assert.match(await page.locator('.cpu-row').innerText(),/8.00 \/ 32.00 GiB/);
+    assert.match(await page.locator('.cpu-row').innerText(),/13.4%/);
+    const cmd=page.locator('.gpu-jobs button.command');
+    await cmd.waitFor();
+    assert.equal(await cmd.textContent(), "python3 -u 'work dir/sweep.py' --seed 17 --labels "+'long-arg-'.repeat(65)+'last');
+    await cmd.click();
+    assert.equal(await cmd.getAttribute('aria-expanded'),'true');
+    assert(await cmd.evaluate(el=>el.scrollHeight<=el.clientHeight+1));
+    await cmd.click();
+    assert.equal(await cmd.getAttribute('aria-expanded'),'false');
     await page.locator('.terminal-host .xterm-rows').filter({hasText:'epoch 12'}).waitFor();
+    assert.equal(await page.locator('.tmux-label,.task-log,.log-toggle').count(),0);
+    assert.equal(await page.getByRole('combobox',{name:'任务窗格'}).count(),0);
+    await page.evaluate(()=>{window.finished=true});
+    await page.locator('.xterm-rows').filter({hasText:'Pane is dead'}).waitFor();
+    assert.equal(await page.locator('.terminal-host .xterm-rows > div').count(),2);
     await shot('monitor-fixture');
-    const taskPane=page.getByRole('combobox',{name:'任务窗格'});
-    await taskPane.selectOption('%2');
-    await page.getByText('此会话暂无实验输出',{exact:true}).waitFor();
-    await taskPane.selectOption('%1');
-    await page.locator('.terminal-host .xterm-rows').filter({hasText:'epoch 12'}).waitFor();
-    console.log('PASS GPU process name, terminal output, empty pane and switching tasks');
+    console.log('PASS GPU per-device counters, explicit whole-card fallback and one terminal per experiment');
     await tab('Settings');
     const transport=page.getByRole('combobox',{name:'连接方式'});
     assert.equal(await transport.evaluate(el=>el.tagName),'SELECT');
@@ -339,9 +394,8 @@ function panel(sidecar = false) {
     assert.equal(await active.locator('code .katex').count(),0);
     assert.match(await active.innerText(),/\$12.*\$20/);
     await shot('article');
-    await action(active,'原文');
-    await active.locator('pre.source-text').getByText('模型',{exact:false}).waitFor();
-    await action(active,'预览');
+    assert.equal(await active.locator('.source-toggle').count(),0);
+    assert(await active.locator('article').first().evaluate(el=>el.clientWidth>=el.parentElement.clientWidth-40));
     await action(active,'展开预览');
     await action(active,'恢复分栏');
     const countReads = () => page.evaluate(() => calls.filter(v => v==='published_read').length);
@@ -356,7 +410,7 @@ function panel(sidecar = false) {
     };
     const child = await detach('在独立标签页中预览');
     await child.locator('.math-block .katex').waitFor();
-    await action(child,'原文');
+    assert.equal(await child.locator('.source-toggle').count(),0);
     await active.locator('.katex').first().waitFor();
     assert.equal(await countReads(),beforeDetach);
     await open('table.csv');

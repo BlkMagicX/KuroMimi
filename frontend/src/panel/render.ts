@@ -346,10 +346,6 @@ function tablePreview(rows, body, tools) {
   body.append(table);
   draw();
 }
-export async function renderKnowledge(target:HTMLElement,text:string){
-  if(/[\\$]/.test(text))await renderer('math').catch(()=>{});
-  try{target.replaceChildren(markdown(text));}catch{target.textContent=text;}
-}
 function markdown(text: string) {
   return markdownMath(text, articleFrom);
 }
@@ -568,7 +564,7 @@ function interactiveReport(source: string, body: HTMLElement, tools: HTMLElement
 function html(text: string) {
   const result = report(text);
   return result.textContent.trim() || result.querySelector('img')
-    ? result : node('p', '没有可显示的静态内容，可切换原文查看。');
+    ? result : node('p', '没有可显示的静态内容。');
 }
 
 type Formatter = (text: string, body: HTMLElement, tools: HTMLElement) => HTMLElement | void;
@@ -693,15 +689,14 @@ export async function renderContent(target: RenderTarget, path: string, data: Pr
     catch {unavailable=true;}
   }
   const fragment=text;
-  location.onclick=()=>{located=!located;text=located?fragment:full;raw=false;draw()};
-  const toggle = node('button', '原文', 'source-toggle');
-  toggle.type = 'button';
-  let raw = false, page = 0;
+  location.onclick=()=>{located=!located;text=located?fragment:full;page=0;draw()};
+  let page = 0;
   function draw() {
     body.replaceChildren();
     tools.replaceChildren();
     if(unavailable)tools.append(node('small','定位失效 · 已打开全文'));
     else if(target.locator){location.textContent=located?'查看全文':'返回引用位置';tools.append(location);}
+    let content = text;
     // Keep large publication previews responsive, including comparisons and detached views.
     if (['md','markdown','tex','latex','txt'].includes(ext) && text.length > 1024 * 1024) {
       const width = 64000, pages = Math.ceil(text.length / width);
@@ -719,29 +714,23 @@ export async function renderContent(target: RenderTarget, path: string, data: Pr
       jump.max = String(pages);
       jump.style.width = '6em';
       jump.onchange = () => { page = Math.max(0,Math.min(pages-1,Math.floor(Number(jump.value)||1)-1)); draw(); };
-      tools.append(previous, jump, node('small','/ ' + pages + ' 段 · 长文原文'), next);
-      body.append(node('pre', text.slice(boundary(page*width),boundary((page+1)*width)), 'source-text'));
+      tools.append(previous, jump, node('small','/ ' + pages + ' 段'), next);
+      content = text.slice(boundary(page*width),boundary((page+1)*width));
       body.scrollTop = 0;
-      return;
     }
-    if (format && text.trim()) {
-      toggle.textContent = raw ? '预览' : '原文';
-      tools.append(toggle);
-      if (!raw) {
-        if (!located && ['html', 'htm'].includes(ext))
-          interactiveReport(text, body, tools, draw);
-        try {
-          const result = format(text, body, tools);
-          if (result) body.append(result);
-          return;
-        } catch {
-          body.append(node('p', '无法解析格式，以下为原文。'));
-        }
+    if (format && content.trim()) {
+      if (!located && ['html', 'htm'].includes(ext))
+        interactiveReport(text, body, tools, draw);
+      try {
+        const result = format(content, body, tools);
+        if (result) body.append(result);
+        return;
+      } catch {
+        body.append(node('p', '无法解析格式，以下为原文。'));
       }
     }
     if (ext === 'eps') body.append(node('p', '未找到内嵌位图，以下为 EPS 原文。'));
-    body.append(node('pre', text, 'source-text'));
+    body.append(node('pre', content, 'source-text'));
   }
-  toggle.onclick = () => { raw = !raw; draw(); };
   draw();
 }

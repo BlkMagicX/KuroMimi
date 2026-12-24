@@ -34,8 +34,10 @@ function TreeDivider({ onCompact }: { onCompact: (compact: boolean) => void }) {
       const divider = ref.current!;
       const split = divider.parentElement!;
       const tree = divider.previousElementSibling!;
-      let share = 50;
-      const move = (percent: number) => {
+      const initial = 69;
+      let preferred = initial, share = initial;
+      const move = (percent = preferred) => {
+        preferred = percent;
         const width = split.clientWidth - divider.offsetWidth;
         if (width <= 0 || !divider.offsetWidth) return;
         const min = Math.max(20, Math.ceil((100 * 270) / width));
@@ -57,17 +59,17 @@ function TreeDivider({ onCompact }: { onCompact: (compact: boolean) => void }) {
         const rect = split.getBoundingClientRect();
         move((100 * (e.clientX - rect.left - divider.offsetWidth / 2)) / (rect.width - divider.offsetWidth));
       };
-      divider.ondblclick = () => move(50);
+      divider.ondblclick = () => move(initial);
       divider.onkeydown = (e) => {
         if (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'Home') {
           e.preventDefault();
-          move(e.key === 'Home' ? 50 : share + (e.key === 'ArrowLeft' ? -2 : 2));
+          move(e.key === 'Home' ? initial : share + (e.key === 'ArrowLeft' ? -2 : 2));
         }
       };
       const observer = new ResizeObserver((entries) => {
         for (const { target, contentRect } of entries) {
           if (!contentRect.width) continue;
-          if (target === split) move(share);
+          if (target === split) move();
           else onCompact(contentRect.width < 640);
         }
       });
@@ -320,6 +322,17 @@ export function ExploreWorkbench({
       return next;
     });
   };
+  // Sync and Explore can stay mounted simultaneously. Apply the confirmed
+  // evidence list immediately, even if a later background refresh is offline.
+  onMount(() => {
+    hostState.onEvidenceSaved = (name: string, revision: string, leaf: ExploreState['leaves'][string]) => {
+      patchExplore(prev => ({
+        ...prev, revision,
+        leaves: { ...prev.leaves, [name]: { ...leaf, conclusionDeferred: prev.leaves[name]?.conclusionDeferred } },
+      }));
+    };
+    onCleanup(() => { delete hostState.onEvidenceSaved; });
+  });
   const isShared = Boolean(hostState.shared);
   const head = createMemo(() => data().versions.length);
   const headEdition = createMemo(() => (head() > 0 ? data().versions[head() - 1] : null));

@@ -12,10 +12,7 @@ export function NewExperimentModal({ bridge, onClose, onCreated }: NewExperiment
     current: null as HTMLDialogElement | null,
   };
   const [experiment, setExperiment] = createSignal('');
-  const [group,setGroup] = createSignal('');
-  const key = createMemo(() => experimentKey(
-    (group() ? group() + '--' : '') + experiment().trim(), bridge.getState().history?.versions));
-  const [note, setNote] = createSignal('');
+  const key = createMemo(() => experimentKey(experiment().trim(), bridge.getState().history?.versions));
   const [purpose, setPurpose] = createSignal('');
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal('');
@@ -33,7 +30,6 @@ export function NewExperimentModal({ bridge, onClose, onCreated }: NewExperiment
     try {
       await bridge.createExperimentWithPurpose({
         experiment: exp,
-        note: note().trim(),
         purpose: purpose().trim(),
       });
       await onCreated(exp);
@@ -61,7 +57,6 @@ export function NewExperimentModal({ bridge, onClose, onCreated }: NewExperiment
               bridge={bridge}
               field="name"
               extra={() => ({
-                note: note(),
                 purpose: purpose(),
               })}
             >
@@ -75,34 +70,7 @@ export function NewExperimentModal({ bridge, onClose, onCreated }: NewExperiment
               />
             </AgentFill>
           </div>
-          <div>
-            <label>所属实验（可选）<select aria-label="所属实验" value={group()} onChange={e=>setGroup(e.currentTarget.value)}>
-              <option value="">独立实验</option>
-              {(bridge.getState().experiments || []).map((name:string)=><option value={name}>{name}</option>)}
-            </select></label>
-            {key()!==experiment().trim() && <p>独立目录与任务标识为 {key()}，可单独对话、运行和裁决。</p>}
-          </div>
-          <div>
-            <span>首个对话注释（可选）</span>
-            <AgentFill
-              bridge={bridge}
-              field="note"
-              extra={() => ({
-                experiment: experiment(),
-                purpose: purpose(),
-              })}
-            >
-              <textarea
-                rows={2}
-                placeholder="首行为标题，后续行填写说明"
-                aria-label="首个对话注释"
-                value={note()}
-                autocomplete="off"
-                spellcheck={false}
-                onInput={(e) => setNote(e.currentTarget.value)}
-              />
-            </AgentFill>
-          </div>
+          {key()!==experiment().trim() && <p>独立目录与任务标识为 {key()}</p>}
           {bridge.getState().id && (
             <details class="km-evo-summary">
               <summary>实验目的（可选）</summary>
@@ -111,7 +79,6 @@ export function NewExperimentModal({ bridge, onClose, onCreated }: NewExperiment
                 field="purpose"
                 extra={() => ({
                   experiment: experiment(),
-                  note: note(),
                 })}
               >
                 <textarea
@@ -137,7 +104,7 @@ export function NewExperimentModal({ bridge, onClose, onCreated }: NewExperiment
             取消
           </button>
           <button type="submit" class="accent" disabled={!canSubmit()}>
-            {note().trim() ? '创建并打开对话' : '仅创建实验'}
+            创建实验
           </button>
         </div>
       </form>

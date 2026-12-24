@@ -25,7 +25,7 @@ Use your own SSH key, already authorized on the target and on both SSH hops for 
 
 Add a server through Settings or edit `~/kuromimi/config/servers.json` using `assets/servers.example.json`. Run `~/kuromimi/kuromimi-agy setup`, `~/kuromimi/kuromimi-agy --server NAME bootstrap`, and for a Windows target only `~/kuromimi/kuromimi-agy --server NAME authorize-wsl` in a trusted local terminal. Confirm host identities and perform first login interactively. For native Linux set `transport` to `linux`. Windows hosts need OpenSSH and WSL with SSH, an Ed25519 host public key, and `nc`. VS Code requires its CLI and Remote - SSH extension. Select the remote project with `~/kuromimi/kuromimi-agy start NAME PATH`.
 
-Consider remote `tmux` for persistent runs. The optional native GPU layout needs `nvitop` and GNU `tail`. A registered workspace uses SSH alone for monitoring. Install `tmux` and `nvidia-smi` on the remote host for terminal snapshots and GPU data respectively. No monitoring port or daemon is needed. Use Git for reviewing text changes. Cube requires `matplotlib >= 3.7`, `pypdf`, and `numpy`. macOS sync needs `rsync` on both ends.
+Consider remote `tmux` for persistent runs. Monitor displays GPU metrics directly. Do not install automatic nvitop split hooks for KuroMimi tasks. A registered workspace uses SSH alone for monitoring. Install `tmux` and `nvidia-smi` on the remote host for terminal snapshots and GPU data respectively. No monitoring port or daemon is needed. Use Git for reviewing text changes. Cube requires `matplotlib >= 3.7`, `pypdf`, and `numpy`. macOS sync needs `rsync` on both ends.
 
 ## Antigravity conversations and hooks
 

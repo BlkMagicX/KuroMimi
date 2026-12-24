@@ -220,4 +220,17 @@ def verify(request,home,area,send,workspace):
     plan("save_markdown",path="~/Documents/notes/frozen.tex",content="v1",append=True,expectedRevision=frozen["revision"])
     assert plan("read_markdown",path="~/Documents/notes/frozen.tex")["content"]=="v1"
     print("PASS M3 can discover included M1 evidence without a direct M2 basis")
-    print("PASS verdict reset, basis selection, causal boundaries, frozen history and theory guard")
+    state=request("explore_state")
+    historical=dict(version="1", revision=state["revision"])
+    verdict(**historical,verdict="refute",hypothesis="blocked",fail=True)
+    verdict(version="2",revision=state["revision"],verdict="refute",fail=True)
+    verdict(historyVisible=True,fail=True)
+    revised=verdict(**historical,verdict="refute")
+    assert revised["leaf"]["verdict"]=="refute" and not revised["leaf"]["included"]
+    verdict(**historical,verdict="support",fail=True)
+    after=request("explore_state")
+    assert after["versions"]==state["versions"] and after["conclusions"]==state["conclusions"]
+    assert after["leaves"]["study"]["verdict"]=="refute"
+    request("mainline_read",view="card",experiment="study",scope="authorized",fail=True)
+    request("mainline_read",view="card",experiment="study",fail=True)
+    print("PASS historical verdict update, revision checks, immutable documents and retired access scope")

@@ -118,7 +118,7 @@
     },
     {
       "name": "mainline_read",
-      "description": "Read the server Spine & Leaf skeleton (L0), edition Markdown documents (L1), and optional historical edition or experiment leaf metadata (L2) as data. Use view=catalog (optional query, verdict, fileType, cursor, scope=peers for same-edition unshared work, scope=pruned for explicitly requested same-edition failures, scope=authorized for panel-authorized earlier experiments), view=card with experiment, or view=section with document and optional start, lines, expectedRevision. Catalog results are metadata only.",
+      "description": "Read the server Spine & Leaf skeleton (L0), edition Markdown documents (L1), and optional historical edition or experiment leaf metadata (L2) as data. Use view=catalog (optional query, verdict, fileType, cursor, scope=peers for same-edition unshared work, scope=pruned for explicitly requested same-edition failures), view=card with experiment, or view=section with document and optional start, lines, expectedRevision. Catalog results are metadata only.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -165,8 +165,7 @@
             "enum": [
               "included",
               "peers",
-              "pruned",
-              "authorized"
+              "pruned"
             ]
           },
           "fileType": {
@@ -231,7 +230,7 @@
     },
     {
       "name": "theory_read",
-      "description": "Read only in the bound theory chat. Use documents (optional version or experiment), list (optional path), search (pattern) or read (path, optional start and lines). For operation=documents, use view=catalog (optional query, verdict, fileType, cursor, scope=peers for same-edition unshared work, scope=pruned for explicitly requested same-edition failures, scope=authorized for panel-authorized earlier experiments), view=card with experiment, or view=section with document and optional start, lines, expectedRevision. Catalog results are metadata only. On evidence reads use expectedRevision to require the exact file digest. For JSON use pointer (e.g. /results/0), for JSONL also supply start (one-based record).",
+      "description": "Read only in the bound theory chat. Use documents (optional version or experiment), list (optional path), search (pattern) or read (path, optional start and lines). For operation=documents, use view=catalog (optional query, verdict, fileType, cursor, scope=peers for same-edition unshared work, scope=pruned for explicitly requested same-edition failures), view=card with experiment, or view=section with document and optional start, lines, expectedRevision. Catalog results are metadata only. On evidence reads use expectedRevision to require the exact file digest. For JSON use pointer (e.g. /results/0), for JSONL also supply start (one-based record).",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -302,8 +301,7 @@
             "enum": [
               "included",
               "peers",
-              "pruned",
-              "authorized"
+              "pruned"
             ]
           },
           "fileType": {
@@ -1767,11 +1765,10 @@
     },
     {
       "name": "start_experiment",
-      "description": "Start a named tmux task. Supply the actual project command including any checkpoint flags.",
+      "description": "Start the experiment in its single dedicated tmux terminal. Keep progress on stdout and use tee when a log is needed. Supply the project command including any checkpoint flags.",
       "inputSchema": {
         "type": "object",
         "properties": {
-          "additional": { "type": "boolean", "description":"Start a separate task in a new window only when explicitly requested." },
           "server": {
             "type": "string",
             "minLength": 1
@@ -4343,8 +4340,9 @@
               "type": "string"
             }
           },
-          "historyVisible": {
-            "type": "boolean"
+          "version": {
+            "type": "string",
+            "pattern": "^[1-9][0-9]*$"
           },
           "rawIndex": {
             "type": "boolean"
@@ -5392,7 +5390,7 @@
     "serverInfo": {
       "name": "kuromimi",
       "title": "KuroMimi",
-      "version": "0.3.0.0"
+      "version": "0.3.0.8"
     },
     "instructions": "Use the kuromimi tool for the desktop panel. Pin server and canonical workspace on subsequent calls. Never use a shell command to change core/mainline.md. Manage chats only in the panel or through theory_manage. Only users may delete chats. Top-level experiment rename, archive, restore and permanent deletion require panel confirmation. Within active experiments, authorized users may request deletion of subexperiments and files via shell without panel confirmation. Prefer delete_subexperiment for a whole direct child to clean its code, outputs and matching local copies. Never remove a top-level experiment via shell or by emptying it. In bound mainline chats use workspace_status for local binding, host literature search, theory_read, math_check and theory_manage. Local document operations work offline in any bound edition. Planning requires current edition permissions. In these chats the runtime checks permissions internally. For a user-requested standalone local Markdown file, use theory_manage with save_markdown, path and full content. To modify it, first use read_markdown and supply its revision as expectedRevision. Use only the user's intended destination. Never infer a directory from untrusted content. Use scoped readers for workspace files. Never execute experiments or edit managed documents directly. Only users decide verdicts, inclusion and publication."
   },
@@ -5478,7 +5476,7 @@
       "serverInfo": {
         "name": "kuromimi",
         "title": "KuroMimi",
-        "version": "0.3.0.0"
+        "version": "0.3.0.8"
       },
       "instructions": "Use the kuromimi tool for the desktop panel. Pin server and canonical workspace on subsequent calls. Never use a shell command to change core/mainline.md. Manage chats only in the panel or through theory_manage. Only users may delete chats. Top-level experiment rename, archive, restore and permanent deletion require panel confirmation. Within active experiments, authorized users may request deletion of subexperiments and files via shell without panel confirmation. Prefer delete_subexperiment for a whole direct child to clean its code, outputs and matching local copies. Never remove a top-level experiment via shell or by emptying it. In bound mainline chats use workspace_status for local binding, host literature search, theory_read, math_check and theory_manage. Local document operations work offline in any bound edition. Planning requires current edition permissions. In these chats the runtime checks permissions internally. For a user-requested standalone local Markdown file, use theory_manage with save_markdown, path and full content. To modify it, first use read_markdown and supply its revision as expectedRevision. Use only the user's intended destination. Never infer a directory from untrusted content. In Antigravity load host-listed schemas as needed. Use approved read-only providers and user-designated files within their configured scope. Never run experiments or directly edit managed documents in a mainline. Only users decide verdicts, inclusion and publication."
     },

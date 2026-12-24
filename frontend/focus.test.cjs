@@ -99,9 +99,7 @@ const path = require('node:path');
     assert.equal(await count('.km-file'), 3);
     assert.ok(await count('.km-manual'));
     assert.equal(await count('.km-peer-flow.km-manual[data-source="a"]'), 1);
-    await click('.km-peer-flow[data-source="a"]');
-    assert.equal(await count('.km-context[open] .km-delivery'),1);
-    assert.match(await p.locator('.km-delivery').first().innerText(),/历史主动获取/);
+    assert.equal(await count('.km-context,.km-delivery'),0);
     await p.locator('.km-agent-ref').nth(1).dispatchEvent('click');
     assert.equal(await count('.km-flow'), 0);
     await p.locator('.km-chat-jump').nth(1).dispatchEvent('click');
@@ -127,6 +125,7 @@ const path = require('node:path');
       KuroMimiWorkbench.unmountExploreWorkbench();
       const {data,bridge} = window.fixture;
       delete bridge.getState().exploreTab;
+      data.contextSchema = 2;
       data.experiments = ['a','b','c','d','e','f'];
       data.versions[0].experiments = data.experiments;
       for (const [i,key] of data.experiments.entries()) {
@@ -248,6 +247,8 @@ const path = require('node:path');
         experiment,note,activityRank,binding:'binding-'+activityRank,edition,state,
       });
       const chats=[
+        chat('@mainline-'+version,'主线推导',18),
+        chat('@mainline-'+version,'研究记录',19),
         chat('h_evolution','不同版本',1,version+1),
         chat('h_evolution','已归档',2,version,'archived'),
         ...Array.from({length:10},(_,i)=>chat('h_evolution','旧对话'+i,5+i)),
@@ -265,6 +266,10 @@ const path = require('node:path');
     },{version,shared});
     for (const version of [1,2]) {
       await mountFull(version);
+      if (version===1) {
+        const width = await p.locator('.km-svg-spine-node .km-node-card').first().evaluate(el=>el.getBoundingClientRect().width);
+        assert(Math.abs(width-232)<2,'wide screen mainline width ' + width);
+      }
       const side = version===1 ? 'right' : 'left';
       await target.locator('.km-leaf-title').click();
       assert.equal(await count('.km-svg-branch.side-'+side+'[d*="C"]'),5);
@@ -276,10 +281,13 @@ const path = require('node:path');
         getComputedStyle(edge).strokeDasharray!=='none' && edge.hasAttribute('marker-end'))));
       assert.equal(await count('.km-svg-stem'),0);
       assert.equal(await count('.km-svg-spine-line'),version);
-      assert.equal(await count('.km-leaf-chat'),5);
-      assert.deepEqual(await target.locator('.km-leaf-chat text:not(.km-chat-more)').allTextContents(),
-        ['三维轨迹的对比','投影误差分析']);
-      assert.equal(await target.locator('.km-chat-more').textContent(),'另 10 条');
+      assert.equal(await count('.km-svg-leaf-node .km-leaf-chat'),15);
+      assert.deepEqual(await target.locator('.km-leaf-chat text').allTextContents(),
+        ['三维轨迹的对比','投影误差分析', ...Array.from({length:10},(_,i)=>'旧对话'+i)]);
+      assert.deepEqual(await p.locator('.km-svg-spine-node .km-leaf-chat text').allTextContents(),
+        ['主线推导','研究记录']);
+      assert(await target.evaluate(el=>Array.from(el.querySelectorAll('.km-leaf-chat')).every(row=>
+        row.getBoundingClientRect().bottom < el.querySelector('.km-node-card').getBoundingClientRect().bottom)));
       assert.match(await target.locator('.km-node-meta').textContent(),/12 对话.*3 证据/);
       const center = await selectedCenter();
       for (const name of ['h_evolution',...peers]) {
@@ -309,6 +317,21 @@ const path = require('node:path');
       await p.waitForFunction(()=>document.querySelectorAll('.km-file').length===2);
       assert.deepEqual(await sources(),peers);
     }
+    const treeBubble = await p.locator('.km-leaf-chat path').first().evaluate(el=>({
+      d:el.getAttribute('d'),stroke:getComputedStyle(el).stroke,width:getComputedStyle(el).strokeWidth
+    }));
+    await p.getByRole('button',{name:'紧凑列表'}).click();
+    for (const group of ['.km-list-spine','.km-list-leaf']) {
+      const bubbles = p.locator(group+' .km-list-chat svg');
+      assert.equal(await bubbles.count(), group==='.km-list-spine' ? 2 : 15);
+      assert(await bubbles.evaluateAll((icons,tree)=>icons.every(svg=>{
+        const path=svg.querySelector('path'), style=getComputedStyle(path), box=svg.getBoundingClientRect();
+        return box.width===13 && box.height===13 && path.getAttribute('d')===tree.d &&
+          style.stroke===tree.stroke && style.strokeWidth===tree.width && parseFloat(style.strokeWidth)===1.1;
+      }),treeBubble));
+    }
+    console.log('PASS compact list uses 13px icons with the tree path, stroke weight and color');
+    await p.getByRole('button',{name:'树',exact:true}).click();
     // Three sources can use distinct ports in a wide pane. A narrow
     // pane must join the last pair without hiding either source.
     await p.evaluate(()=>{
@@ -404,6 +427,47 @@ const path = require('node:path');
     assert.equal(await count('.km-list-leaf-sub'),0);
     assert((await p.locator('.km-list-leaf-title strong').allTextContents()).includes(names[0]));
     console.log('PASS literal special characters, title height and width, suffix, both sides, compact list');
+    // Historical adjudication belongs to the panel and carries the selected edition and tree revision.
+    for (const role of ['read','experiment','full']) {
+      await p.evaluate(role => {
+        KuroMimiWorkbench.unmountExploreWorkbench();
+        const {bridge}=window.fixture;
+        delete bridge.getState().exploreTab;
+        const versions=[{version:1,attachments:[],experiments:['prior']},{version:2,attachments:[],experiments:[]}];
+        const prior={verdict:'support',included:true,evidence:[
+          'outputs/prior/report/notes.md','outputs/prior/tab/data.csv','outputs/prior/other/data.csv','outputs/prior/raw/record.csv'
+        ],sourceRevision:'abc',conclusionDeferred:true};
+        const data={versions,role,experiments:[],leaves:{prior},revision:'rev1',conclusions:{prior:'excerpt…'}};
+        window.saved=[];
+        bridge.call=async(name,args)=>{
+          if(name!=='explore_leaf_save') return {};
+          window.saved.push(args);
+          return {leaf:{...prior,conclusionDeferred:undefined,verdict:args.verdict,included:false},revision:'rev2'};
+        };
+        KuroMimiWorkbench.mountExploreWorkbench({bridge,container:document.querySelector('#content'),
+          data,chats:[],pins:{chat:[],experiment:[]},running:[]});
+      },role);
+      await click('.km-svg-leaf-node[aria-label="prior"]');
+      assert.equal(await p.getByText(/允许本设备当前主线/).count(),0);
+      const tags = p.getByRole('group',{name:'已绑定的关键证据'});
+      const note = tags.getByRole('button',{name:'notes.md',exact:true});
+      assert.equal(await note.getAttribute('title'),'outputs/prior/report/notes.md');
+      assert.equal(await tags.getByRole('button',{name:/data.csv/}).count(),2);
+      assert.equal(await tags.getByRole('button',{name:/record.csv/}).isDisabled(),true);
+      await note.click();
+      await p.getByText('Preview outputs/prior/report/notes.md',{exact:true}).waitFor();
+      await tags.getByRole('button',{name:'prior/tab/data.csv'}).click();
+      await p.getByText('Preview outputs/prior/tab/data.csv',{exact:true}).waitFor();
+      const refute = p.locator('.km-verdict-pill.verdict-refute');
+      assert.equal(await refute.isEnabled(),role!=='read');
+      if(role!=='read'){
+        await refute.click();
+        await p.locator('.km-verdict-pill.verdict-refute[aria-checked=true]').waitFor();
+        assert.deepEqual(await p.evaluate(()=>window.saved),[{id:'t',experiment:'prior',version:'1',revision:'rev1',verdict:'refute'}]);
+        await p.getByRole('button',{name:'加载完整结论'}).waitFor();
+      }
+    }
+    console.log('PASS historical experimental verdicts, role permissions and deferred conclusion');
     assert.deepEqual(errors, []);
     console.log(
       'PASS tree, temporary evidence, preview, delivery scopes, no host calls, viewport and reduced motion',

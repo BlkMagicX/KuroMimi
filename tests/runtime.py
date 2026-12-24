@@ -327,6 +327,9 @@ for raw in sys.stdin:
                 frame(False,"first")
                 assert host("resume_experiment",command="echo second; exec sleep 25",**unit)["state"]=="resumed"
                 frame(True,"second")
+                resumed=host("monitor_frame",component="terminal",**unit)
+                assert resumed["pane"]==current["pane"] and len(resumed["tasks"])==1
+                assert host("start_experiment",command="echo duplicate",**unit)["state"]=="running"
                 host("stop_experiment",**unit)
                 print("PASS isolated tmux task, terminal, lifecycle guard and resume")
             finally:

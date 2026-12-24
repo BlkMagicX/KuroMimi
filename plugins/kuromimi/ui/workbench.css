@@ -126,7 +126,7 @@ main.exploring #content {display:flex;flex-direction:column}
 
 .km-workbench-split {
   display: grid;
-  grid-template-columns: minmax(270px, var(--tree-share, 1fr)) 14px minmax(310px, var(--detail-share, 1fr));
+  grid-template-columns: minmax(270px, var(--tree-share, 69fr)) 14px minmax(310px, var(--detail-share, 31fr));
   flex: 1;
   min-height: 0;
 }
@@ -203,6 +203,9 @@ main.exploring #content {display:flex;flex-direction:column}
   user-select: none;
 }
 
+@media (min-width: 2000px) and (min-height: 1100px) {
+  .km-svg-scroll { --tree-scale: 1.135 }
+}
 .km-svg-scroll.is-panning, .km-svg-scroll.is-panning * { cursor: grabbing }
 .km-tree-svg {
   --km-thin-line: 1.55;
@@ -360,10 +363,6 @@ main.exploring #content {display:flex;flex-direction:column}
   font-weight: 600;
 }
 
-.km-node-sub {
-  fill: var(--sub);
-  font-size: 13px;
-}
 
 .km-node-foot,
 .km-node-meta {
@@ -541,7 +540,22 @@ main.exploring #content {display:flex;flex-direction:column}
   gap: 6px;
 }
 
-.km-list-summary {
+.km-chat-bubble {
+  fill: none;
+  stroke: var(--dim);
+  stroke-width: 1.1;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.km-list-chat svg {
+  width: 13px;
+  height: 13px;
+  vertical-align: -2px;
+  margin-right: 3px;
+}
+.km-list-chat {
+  display: block;
+  margin-top: 4px;
   font-size: 12px;
   color: var(--sub);
   white-space: nowrap;
@@ -602,7 +616,6 @@ main.exploring #content {display:flex;flex-direction:column}
 }
 .km-leaf-title,.km-file text,.km-leaf-chat text {white-space:pre}
 .km-leaf-chat text {font-size:12px;fill:var(--sub)}
-.km-leaf-chat .km-chat-more {fill:var(--dim)}
 
 .km-verdict-tag {
   font-size: 11px;
@@ -803,7 +816,6 @@ main.exploring #content {display:flex;flex-direction:column}
   font-weight:600; border-color:color-mix(in srgb,var(--tone) 72%,var(--edge));
   background:color-mix(in srgb,var(--tone) 15%,var(--control)); color:var(--tone-text);
 }
-.km-abstract { font-size:12px; line-height:1.55; margin:6px 0; color:var(--sub) }
 .km-summary-trigger { margin-left:auto }
 .km-add-purpose { align-self:flex-start; justify-self:start }
 @media (prefers-reduced-motion:no-preference) {
@@ -852,17 +864,33 @@ button.km-evidence-chip {
   cursor: pointer;
 }
 
-.km-chip-open {
-  overflow:hidden;
-  text-overflow:ellipsis;
-  display:block;
-  border: 0;
-  background: transparent;
-  padding: 0;
-  min-height: 0;
-  font-size: 12px;
-  color: inherit;
+.km-evidence-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 26px;
+  align-items: start;
+  gap: 6px;
 }
+.km-icon-btn.km-collapse-preview {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  min-height: 26px;
+  padding: 0;
+}
+.km-collapse-preview svg { width: 15px; height: 15px; transform: rotate(180deg) }
+button.km-evidence-chip.km-chip-open {
+  padding: 3px 9px;
+  min-height: 25px;
+  font-size: 12px;
+  color: var(--sub);
+  text-align: left;
+}
+.km-chip-open span { min-width: 0; overflow-wrap: anywhere }
+.km-chip-open svg { flex: none; width: 13px; height: 13px; stroke-width: 1.4 }
+.km-chip-open:disabled { cursor: default }
+.km-chip-open:not(:disabled):hover { background: var(--hover) }
+.km-inspector .km-chip-open[aria-expanded=true] { border-color: var(--sub) }
 
 .km-chip-remove {
   border: 0;
@@ -976,10 +1004,11 @@ button.km-evidence-chip {
 }
 .km-inline-preview .preview-body {
   max-height: min(52dvh, 620px);
-  padding: 10px 12px;
+  padding: 8px 10px;
   overscroll-behavior: auto;
   scrollbar-width: thin;
 }
+.km-inline-preview .preview-body > article { padding: 0; font-size: inherit }
 .km-inline-preview article > :first-child { margin-top: 0 }
 .km-inline-preview article > :last-child { margin-bottom: 0 }
 .km-inline-preview .reader-bar { padding-inline: 6px; flex-wrap: wrap }
@@ -1042,7 +1071,6 @@ button.km-evidence-chip {
   margin: 3px 4px;
 }
 
-.km-evidence-picker { display:grid;gap:6px;grid-template-columns:minmax(0,1fr) }
 .km-file-choice {display:flex;align-items:center;gap:6px;min-width:0;width:100%}
 .km-file-choice select {flex:1;min-width:0;width:0}
 .km-chip-remove svg[data-control] {width:13px;height:13px}
@@ -1486,31 +1514,3 @@ dialog:has(.draft-reader:not(:empty)){width:min(1180px,94vw);max-width:94vw}
 @media (prefers-reduced-motion:reduce) {
   .km-tree-svg * {animation:none!important;transition:none!important}
 }
-
-/* Context directory and delivery inspector */
-.km-context {flex:none;border:1px solid var(--rule);border-radius:12px;padding:0 12px;font-size:13px;overflow-wrap:anywhere}
-.km-context summary {padding:10px 0;cursor:pointer;font-weight:600}
-.km-context summary small{float:right;font-weight:400}
-.km-context[open] {padding-bottom:12px}
-.km-context header,.km-context-actions,.km-context .km-check-evidence{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:6px 0}
-.km-context header,.km-source-item{justify-content:space-between}
-.km-context input:not([type=checkbox]),.km-context textarea{width:100%;border:1px solid var(--edge);border-radius:7px;background:var(--control);color:var(--ink);padding:7px;font:inherit;resize:vertical;margin:4px 0}
-.km-context fieldset,.km-knowledge article{min-width:0;border:1px solid var(--rule);border-radius:10px;margin:8px 0;padding:8px}
-.km-knowledge{padding:4px 0 10px;border-bottom:1px solid var(--rule);margin-bottom:12px}
-.km-knowledge p,.km-knowledge article{white-space:pre-wrap}
-.km-context .km-source-item{display:flex;width:100%;border:0;background:transparent;text-align:left;padding:7px 5px;gap:8px;white-space:normal;overflow-wrap:anywhere}
-.km-context .km-source-item:hover{background:var(--hover)}
-.km-context .km-delivery{align-items:flex-start;flex-direction:column;gap:2px;padding-left:12px;border-left:2px solid var(--km-pink);border-radius:2px 8px 8px 2px;margin-top:6px}
-.km-context .km-delivery.manual{border-color:light-dark(#1995ac,#61d3e5)}
-.km-tree-svg.has-receipts .km-flow[role=button]{cursor:pointer;pointer-events:stroke}
-.km-tree-svg.has-receipts .km-flow[role=button]:is(:hover,:focus-visible){stroke-width:3px}
-.km-tree-svg.is-projection .km-flow{animation:none}
-
-.km-context .km-check-evidence input[type=checkbox]{flex:0 0 14px;width:14px;height:14px;min-height:14px;padding:0;margin:0}
-.km-context .km-check-evidence{flex-wrap:nowrap;justify-content:flex-start}
-.km-context .km-knowledge .km-card-text{display:block;min-width:0;overflow-wrap:anywhere}
-.km-context .km-card-text article{border:none;padding:0;margin:0;white-space:normal}
-.km-context .km-card-text p{margin:3px 0}
-.km-context .km-card-text .katex-display{overflow:auto}
-.km-context .km-source-item span{min-width:0}
-.km-context .km-source-item small{flex-shrink:0;max-width:100%}

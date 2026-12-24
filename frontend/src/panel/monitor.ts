@@ -45,27 +45,38 @@ function processTable() {
   const box = node('div', null, 'gpu-jobs'),
     table = node('table'),
     empty = node('small');
-  const columns = ['PID', 'USER', '%CPU', '%MEM', 'TIME', 'COMMAND'];
+  const columns = ['PID', 'USER', 'GPU', '%GPU', 'VRAM', '%CPU', '%MEM', 'TIME', 'SCRIPT', 'COMMAND'];
   const head = table.createTHead().insertRow(),
     body = table.createTBody();
   for (const name of columns) {
     const col = node('th', name);
+    if (name === '%GPU') col.title = '该进程的 GPU 计算利用率。标注「整卡」时为全卡利用率。';
+    if (name === 'VRAM') col.title = '该进程占用的显存。标注「整卡」时为全卡已用显存。';
     col.scope = 'col';
     head.append(col);
   }
   table.setAttribute('aria-label', '服务器 GPU 计算进程');
   box.append(table, empty);
   let copied = '';
-  function update(rows) {
+  function update(rows, devices, selected) {
+    const cards = new Map<number, any>((devices || []).map(d => [d.index, d]));
+    function fields(job) {
+      const ids: number[] = (job.devices || []).filter(id => selected == null || id === selected);
+      const values = (key: string, format: (n:number) => string) => ids.map(id => {
+        const sample = job.gpuUsage?.[id]?.[key];
+        if (Number.isFinite(sample)) return format(sample);
+        // WSL may report a GPU context without any per-process counters.
+        const total = cards.get(id)?.[key];
+        return Number.isFinite(total) ? '整卡 ' + format(total) : '—';
+      }).join('\n') || '—';
+      const sm = values('utilization', n => Math.round(n) + '%');
+      const memory = values('usedMiB', n => n >= 1024 ? (n / 1024).toFixed(2) + ' GiB' : Math.round(n) + ' MiB');
+      return [String(job.pid), job.user, ids.join('\n') || '—', sm, memory, job.cpu, job.mem, job.time, job.script || '—'];
+    }
     const entries = rows || [];
     empty.hidden = !!entries.length;
     empty.textContent = rows == null ? '暂时无法读取 GPU 进程' : '暂无可见的 GPU 计算进程';
-    copied = entries.length
-      ? [
-          columns.join('\t'),
-          ...entries.map((r) => [r.pid, r.user, r.cpu, r.mem, r.time, r.command].join('\t')),
-        ].join('\n')
-      : '';
+    const lines = [columns.join('\t')];
     const previous = new Map(Array.from(body.rows, (row) => [row.dataset.pid, row]));
     for (const [index, job] of entries.entries()) {
       const key = String(job.pid);
@@ -79,25 +90,28 @@ function processTable() {
         }
         const show = node('button', null, 'command');
         show.setAttribute('aria-expanded', 'false');
-        show.title = '展开或收起完整命令';
         show.onclick = () => {
           if (!window.getSelection()?.isCollapsed) return;
           show.setAttribute('aria-expanded', String(show.getAttribute('aria-expanded') !== 'true'));
         };
-        row.cells[5].append(show);
+        row.cells[columns.length - 1].append(show);
       }
       previous.delete(key);
       if (body.rows[index] !== row) body.insertBefore(row, body.rows[index] || null);
-      [key, job.user, job.cpu, job.mem, job.time].forEach((value, i) => {
+      const values = fields(job);
+      lines.push([...values.map(v => String(v).replace(/\n/g, ' / ')), job.command].join('\t'));
+      values.forEach((value, i) => {
         if (row.cells[i].textContent !== String(value)) row.cells[i].textContent = value;
       });
       row.cells[0].title = (job.devices || []).map((index) => 'GPU ' + index).join(' · ');
-      const button = row.cells[5].firstElementChild;
+      const button = row.cells[columns.length - 1].firstElementChild as HTMLButtonElement;
+      button.title = job.script ? '展开或收起完整命令' : '未获取到启动参数，仅显示进程名';
       if (button.textContent !== job.command) {
         button.textContent = job.command;
         button.setAttribute('aria-expanded', 'false');
       }
     }
+    copied = entries.length ? lines.join('\n') : '';
     previous.forEach((row) => row.remove());
   }
   return { box, update, text: () => copied };
@@ -109,7 +123,7 @@ function devicePanel() {
   const note = node('small', null, 'gpu-note'),
     jobs = processTable();
   const titles = node('div', null, 'device-head');
-  titles.append(node('span', 'GPU 信息'), node('span', '显存'), node('span', '利用率'));
+  titles.append(node('span', '计算设备'), node('span', '内存 / 显存'), node('span', '利用率'));
   box.append(titles, list, note, jobs.box);
   let devices = null,
     processes = null,
@@ -131,6 +145,14 @@ function devicePanel() {
       },
     };
   }
+  const cpu = node('div', null, 'gpu-row cpu-row');
+  const cpuName = node('strong', 'CPU');
+  const cpuIdentity = node('div', null, 'gpu-identity');
+  const cpuMemory = gauge('memory'), cpuUsage = gauge('usage');
+  cpuIdentity.append(cpuName);
+  cpu.append(cpuIdentity, cpuMemory.group, cpuUsage.group);
+  cpu.hidden = true;
+  list.append(cpu);
   function makeRow(index) {
     const row = node('button', null, 'gpu-row'),
       identity = node('div', null, 'gpu-identity');
@@ -174,10 +196,22 @@ function devicePanel() {
     if (!rows.has(selected)) selected = null;
     rows.forEach(({ row }, id) => row.setAttribute('aria-pressed', String(selected === id)));
     const visible = selected == null ? processes : processes?.filter((p) => p.devices?.includes(selected));
-    jobs.update(visible);
+    jobs.update(visible, devices, selected);
     return visible;
   }
   function update(data) {
+    box.dataset.source = data.gpuSource || '';
+    titles.title = data.gpuSource ? '硬件数据来源 · ' + data.gpuSource : '';
+    const host = data.cpu;
+    cpu.hidden = !host;
+    if (host) {
+      const used = host.usedMiB, total = host.totalMiB;
+      const valid = used != null && total > 0;
+      cpuMemory.set(valid ? (used / 1024).toFixed(2) + ' / ' + (total / 1024).toFixed(2) + ' GiB' : '—',
+        valid ? 100 * used / total : null);
+      cpuUsage.set(host.utilization == null ? '—' : host.utilization.toFixed(1) + '%', host.utilization);
+      cpu.title = '服务器整体 CPU 利用率和系统内存用量';
+    }
     devices = data.devices;
     processes = data.processes;
     const found = new Set();
@@ -191,13 +225,13 @@ function devicePanel() {
         item.row.remove();
         rows.delete(id);
       }
-    titles.hidden = !found.size;
+    titles.hidden = !found.size && !host;
     note.hidden = !!found.size;
     if (!found.size) note.textContent = devices == null ? '暂时无法读取设备信息' : '未检测到 NVIDIA GPU';
     filter();
   }
   function text() {
-    return [titles.innerText, ...Array.from(list.children, (n) => (n as HTMLElement).innerText), jobs.text()].join(
+    return [titles.innerText, ...Array.from(list.children).filter((n: HTMLElement) => !n.hidden).map((n: HTMLElement) => n.innerText), jobs.text()].join(
       '\n',
     );
   }
@@ -239,8 +273,7 @@ function monitorPane(title, toggle, chooser = null) {
   }
   const copy = action('复制内容', 'copy', async () => {
     const selection = window.getSelection();
-    const picked =
-      selection?.anchorNode && devices?.box.contains(selection.anchorNode) ? selection.toString() : '';
+    const picked = selection?.anchorNode && devices?.box.contains(selection.anchorNode) ? selection.toString() : '';
     const text = picked || term?.getSelection() || devices?.text() || last?.plain;
     if (!text) return;
     try {
@@ -285,7 +318,7 @@ function monitorPane(title, toggle, chooser = null) {
       appearance() {},
       render(data) {
         devices.update(data);
-        copy.disabled = !data.devices?.length && !data.processes?.length;
+        copy.disabled = !data.cpu && !data.devices?.length && !data.processes?.length;
       },
       dispose() {
         clearTimeout(copyTimer);
@@ -445,16 +478,22 @@ function monitorPane(title, toggle, chooser = null) {
     viewport.style.width = '';
     viewport.style.paddingBottom = '';
     host.replaceChildren();
+    viewport.hidden = false;
     empty.hidden = false;
     copy.disabled = true;
     screen.scrollTop = screen.scrollLeft = 0;
   }
   function render(frame, reason?) {
-    if (!frame || !String(frame.text || "").replace(/\x1b\[[0-9;:]*m/g, "").trim()) {
-      if (term) reset();
+    const hasTerminal = !!String(frame?.text || '').replace(/\x1b\[[0-9;:]*m/g, '').trim();
+    if (!hasTerminal && term) reset();
+    if (!hasTerminal) {
+      viewport.hidden = true;
+      empty.hidden = false;
+      copy.disabled = true;
       empty.textContent = reason ?? '此会话暂无实验输出';
       return;
     }
+    viewport.hidden = false;
     if (writing || dragging || term?.hasSelection()) return;
     const capture = terminalCapture(frame);
     if (last?.display === capture.display && last.cols === capture.cols && last.rows === capture.rows) return;
@@ -503,8 +542,6 @@ function mountMonitor(scope, deliberate = false) {
     split = node('div', null, 'terminal-split');
   let selected = state.experiment || '',
     known = '',
-    task = '',
-    taskKey = '',
     revision = 0,
     timer,
     disposed = false,
@@ -518,18 +555,12 @@ function mountMonitor(scope, deliberate = false) {
     if (selected === name) return;
     selectExperiment(name);
     state.monitorTab = selected = name;
-    task = '';
-    taskChooser.hidden = true;
-    taskKey = '';
     deliberate = true;
     restart();
   }
   const chooser = select({}, '', selectSession, '会话');
   status.setAttribute('role', 'status');
   const panes = [monitorPane('计算资源', toggle), monitorPane('终端', toggle, chooser)];
-  const taskChooser=select({},'',id=>{task=id;restart();},'任务窗格');
-  taskChooser.hidden=true;
-  chooser.after(taskChooser);
   stack.append(panes[0].pane, split, panes[1].pane);
   stack.hidden = true;
   add(status, stack);
@@ -662,7 +693,7 @@ function mountMonitor(scope, deliberate = false) {
     try {
       const data = await call(
         'monitor_frame',
-        { ...scope, component: 'terminal', ...(task ? {pane:task}:{}), ...(selected ? { experiment: selected } : {}) },
+        { ...scope, component: 'terminal', ...(selected ? { experiment: selected } : {}) },
         false,
       );
       if (!active() || revision !== token) return;
@@ -674,16 +705,7 @@ function mountMonitor(scope, deliberate = false) {
       }
       mimi.frame(data.connected, data.experiment === selected && data.running);
       updateChoices(names, selected);
-      const tasks=data.tasks || [];
-      if(task && !tasks.some(t=>t.id===task)){task='';restart();return;}
-      const key=JSON.stringify(tasks);
-      if(key!==taskKey){
-        taskKey=key;
-        const list={'':'自动选择任务'};
-        for(const entry of tasks)list[entry.id]=entry.id+' · '+(entry.command||'终端')+(entry.finished?' · 已结束':'');
-        options(taskChooser,list,task);
-        taskChooser.hidden=tasks.length<2 && !task;
-      }
+      const current = data.tasks?.find(t => t.id === data.pane);
       if (!names.length || !names.includes(selected)) {
         panes[1].render(null, names.length ? '实验目录已变化，请重新选择。' : '');
         return;
@@ -698,11 +720,17 @@ function mountMonitor(scope, deliberate = false) {
         void participation.visit('e:' + selected);
       }
       if (!data.selected) {
-        panes[1].render(null, '此实验暂无可查看的任务窗格。');
+        panes[1].render(null, '此实验尚无 tmux 终端。');
         return;
       }
       if (data.selected !== selected || data.experiment !== selected) throw Error('session');
       const frame = data.frames.find((f) => !f.gpu);
+      if (frame && current?.finished) {
+        // tmux 3.2 moves the previous screen to history and pads the exit notice.
+        // Collapse only that gap; never move the viewport to a dead cursor.
+        frame.cursor = null;
+        frame.text = frame.text.replace(/(?:\n[ \t]*){3,}(?=(?:\x1b\[[\d:;]*m)*Pane is dead\b)/g, '\n');
+      }
       if (frame) await renderer('terminal');
       if (active() && revision === token) panes[1].render(frame);
     } catch (error) {

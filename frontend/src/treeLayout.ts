@@ -22,7 +22,7 @@ export interface PositionedSpine {
   version: number; // 0 if unversioned workspace
   isHead: boolean;
   date: string;
-  summary: string;
+  recent: string[];
   title: string;
   baseline: boolean;
   totalLeaves: number;
@@ -89,7 +89,7 @@ export interface EditionGroup {
   version: number;
   isHead: boolean;
   edition: EditionInfo | null;
-  summary: string;
+  recent: string[];
   leaves: Array<{
     name: string;
     meta: LeafMeta;
@@ -113,6 +113,7 @@ export function buildEditionGroups(
   const runningSet = new Set(running || []);
   // Sort a copy so the inspector can keep its own pin order.
   const byExperiment = new Map<string, ChatItem[]>();
+  const chatLabel = (c: ChatItem) => (c.note?.trim() || c.title?.trim() || '未命名对话').split(/\r?\n/, 1)[0];
   const visible = chats.filter(c => c.state !== 'archived' && c.state !== 'deleted');
   visible.sort((a, b) => (a.activityRank ?? Number.MAX_SAFE_INTEGER) - (b.activityRank ?? Number.MAX_SAFE_INTEGER));
   for (const chat of visible) {
@@ -141,7 +142,7 @@ export function buildEditionGroups(
         meta,
         conclusion: meta.summary || data.conclusions?.[name] || '',
         chatCount: scoped.length,
-        recent: meta.verdict === 'pruned' ? [] : scoped.slice(0, 2).map(c => c.note || c.title || '未命名对话'),
+        recent: scoped.map(chatLabel),
         pinned: pinnedSet.has(name),
         running: isHead && meta.verdict !== 'pruned' && runningSet.has(name),
       });
@@ -150,7 +151,8 @@ export function buildEditionGroups(
       version,
       isHead,
       edition,
-      summary: (edition?.summary || '').trim(),
+      recent: (byExperiment.get('@mainline-' + version) ?? [])
+        .filter(c => c.edition == null || c.edition === version).map(chatLabel),
       leaves,
       allNonArchived,
     });
@@ -233,7 +235,7 @@ export function computeTreeGeometry(
       const visible=experimentKey(priorLabel,data.versions.slice(0,group.version))===item.name ? priorLabel : item.name;
       const titleLines = nameLines(visible, w - 24);
       const fileCount = expanded.has(item.name) ? item.meta.evidence.length : 0;
-      const card = (pruned ? 50 : [56, 82, 124][item.recent.length]) + (titleLines.length - 1) * 18;
+      const card = (pruned ? 50 : 56) + item.recent.length * 25 + (titleLines.length - 1) * 18;
       // Reserve distinct file ports and room for two returns above and below them.
       const h = Math.max(card, fileCount ? (fileCount - 1) * PORT_GAP + PORT_RESERVE : 0);
       if (item.meta.evidence.length) padding[side] = FILE_MARGIN + fileWidth + gutter;
@@ -264,7 +266,7 @@ export function computeTreeGeometry(
   const leaves: PositionedLeaf[] = [];
 
   for (const { group: g, items, heights } of rows) {
-    const spineH = g.summary ? 62 : 44;
+    const spineH = 44 + g.recent.length * 25;
     const band = Math.max(spineH, heights.left, heights.right);
     const centerY = nextY + band / 2;
     nextY += band + BAND_GAP_Y;
@@ -281,7 +283,7 @@ export function computeTreeGeometry(
       version: g.version,
       isHead: g.isHead,
       date: g.edition?.date || '',
-      summary: g.summary,
+      recent: g.recent,
       title: g.edition?.title || '',
       baseline: Boolean(g.edition?.baseline),
       totalLeaves: g.allNonArchived.length,
@@ -393,7 +395,7 @@ export function contextFlow(
     selected.kind === 'goal' ||
     (selected.kind === 'leaf' && (!target || target.verdict === 'pruned'))
   )
-    return empty;
+    return !global && target?.verdict === 'pruned' ? { ...empty, target } : empty;
 
   const last = selected.version;
   const edition = data.versions[last - 1];

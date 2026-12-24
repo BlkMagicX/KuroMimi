@@ -575,17 +575,19 @@ mod workflow_tests {
             "nvidia-smi",
             r#"case "$1" in
         --query-gpu=*) echo '0,GPU-1,RTX,50,30,300,0,P1,100,200,55';;
-        *) echo 'GPU-1,42,[Not Found]';;
+        pmon) echo '0 4294967295 C 36 4 0 0 python3';;
+        *) echo 'GPU-1,4294967295,85,[Not Found]';;
         esac"#,
         )?;
-        fake("ps", "echo '42 user 20 4 1:00 python3'")?;
+        fake("ps", "echo '4294967295 user 20 4 1:00 python3'")?;
         fake(
             "tmux",
             &format!(
                 r#"case "$2" in
            list-panes)
-             printf '{alias}\t%s\t%%1\t1\t1\t0\t%s\t\t0\t\tbash\t80\t24\t0\t1\n' "$PWD" "$PWD"
-             printf '{alias}\t%s\t%%2\t1\t0\t0\t/\t\t1\t\tpython\t80\t24\t0\t1\n' "$PWD";;
+             printf '{alias}\t%s\t%%1\t1\t1\t1\t%s\t\t1\t\tbash\t80\t24\t0\t1\t\t1\n' "$PWD" "$PWD"
+             printf '{alias}\t%s\t%%3\t1\t0\t0\t%s\t\t0\t\tbash\t80\t24\t0\t1\tnvitop\t1\n' "$PWD" "$PWD"
+             printf '{alias}\t%s\t%%2\t1\t0\t0\t/\t\t1\t\tpython\t80\t24\t0\t1\t\t1\n' "$PWD";;
            capture-pane) echo 'epoch 12';;
            *) exit 1;;
         esac"#
@@ -595,6 +597,13 @@ mod workflow_tests {
         assert_eq!(frame["processes"][0]["command"], "python3");
         assert_eq!(frame["frames"][0]["text"], "epoch 12");
         assert_eq!(frame["running"], false);
+        assert_eq!(frame["tasks"].as_array().unwrap().len(), 1);
+        assert_eq!(frame["pane"], "%1");
+        assert_eq!(frame["processes"][0]["gpuUsage"]["0"]["usedMiB"], 85.0);
+        assert_eq!(frame["processes"][0]["gpuUsage"]["0"]["utilization"], 36.0);
+        assert!(frame.get("logText").is_none() && frame.get("logName").is_none());
+        let skipped=w.monitor("monitor_frame",&json!({"experiment":n,"pane":"%3"}))?;
+        assert!(skipped["frames"].as_array().unwrap().is_empty());
         for path in ["raw/a", "child/raw/b"] {
             let p = Path::new("outputs").join(n).join(path);
             fs::create_dir_all(p.parent().unwrap())?;

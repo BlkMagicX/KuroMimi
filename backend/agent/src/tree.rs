@@ -197,18 +197,38 @@ impl Workspace {
     }
 
     fn save_leaf(&mut self, n: &str, a: &V) -> R<V> {
-        if let Some(grant) = a["historyVisible"].as_bool() {
-            return self.set_history_visibility(n, grant, a);
+        check(a.get("historyVisible").is_none(), "不支持此操作。")?;
+        if let Some(&k) = self.past.get(&fold(n)) {
+            // Historical edits may only change the verdict, never the frozen experiment.
+            check(
+                matches!(self.role, "experiment" | "full")
+                    && version(a, 0)? == k
+                    && k > 0 && k < self.head
+                    && self.edition_members(k).contains(&n)
+                    && !list(&self.data["versions"][k - 1]["archived"]).any(|x| x == n)
+                    && a["revision"].is_string() && a["revision"] == self.data["revision"],
+                "历史实验归属或版本已变化，请刷新后重新核对。",
+            )?;
+            check(
+                a["verdict"].is_string()
+                    && ["included", "hypothesis", "summary", "knowledge", "evidence", "rawIndex"]
+                        .iter().all(|key| a.get(*key).is_none()),
+                "历史实验只能修改裁决。",
+            )?;
+        } else {
+            check(
+                version(a, self.head)? == self.head
+                    && self.active.iter().any(|s| s == n)
+                    && !self.archived.iter().any(|s| s == n),
+                "实验归属已变化。",
+            )?;
         }
-        check(
-            self.active.iter().any(|s| s == n) && !self.archived.iter().any(|s| s == n),
-            "只能编辑当前实验。",
-        )?;
         let mut leaf = self.leaf(n)?;
         let before = leaf.clone();
         let path = conclusion(n)?;
         if let Some(v) = a["verdict"].as_str().filter(|v| leaf["verdict"] != *v) {
             check(matches!(v, "active" | "pruned") || label(v), "未知裁决。")?;
+            check(a["included"] != true, "请先确认裁决，再单独加入上下文。")?;
             leaf["verdict"] = json!(v);
             leaf["included"] = json!(false);
         }
@@ -354,9 +374,6 @@ impl Workspace {
         d["conclusions"] = json!({});
         for name in all {
             let mut leaf = self.leaf(&name)?;
-            if let Some(k) = self.past.get(&fold(&name)) {
-                leaf["historyVisible"] = json!(self.history_visible(&name, *k));
-            }
             let p = conclusion(&name)?;
             let code = safe(format!("experiments/{name}"))?;
             if code.is_dir() {
@@ -421,6 +438,7 @@ impl Workspace {
         }
     }
     fn documents(&self, a: &V) -> R<V> {
+        check(matches!(get(a, "scope"), "" | "included" | "peers" | "pruned"), "未知查询范围。")?;
         let cap = a["ceiling"].as_u64().unwrap_or(self.head as u64) as usize;
         let k = version(a, cap)?;
         check(
@@ -650,7 +668,10 @@ mod tests {
         }
         w.data["leaves"]["accepted"] = json!({"included":true,"verdict":"support"});
         assert_eq!(w.documents(&json!({}))?["basis"], json!(["accepted"]));
-        w.save_leaf("b", &json!({"verdict":"support","included":true}))?;
+        assert!(w.save_leaf("b", &json!({"verdict":"support","included":true})).is_err());
+        w.save_leaf("b", &json!({"verdict":"support"}))?;
+        assert_eq!(w.data["leaves"]["b"]["included"], false);
+        w.save_leaf("b", &json!({"included":true}))?;
         fs::write("outputs/b/data.csv", "value")?;
         fs::write("outputs/a/raw/data.bin", [1, 2, 3])?;
         let mut paths = vec![
@@ -730,24 +751,29 @@ mod tests {
             w.documents(&json!({"view":"card","scope":"pruned","experiment":"a"}))?["conclusion"],
             "new"
         );
-        let request = json!({"view":"card","experiment":"past","scope":"authorized"});
-        assert!(w.documents(&request).is_err());
-        w.save_leaf("past",&json!({"historyVisible":true,"sourceRevision":knowledge::digest(long.as_bytes()),"revision":w.data["revision"]}))?;
-        assert_eq!(w.documents(&request)?["conclusion"], long);
-        assert!(w
-            .documents(&json!({"view":"card","experiment":"past"}))
-            .is_err());
-        assert!(w
-            .documents(&json!({"view":"card","experiment":"b","ceiling":2,"version":3}))
-            .is_err());
-        w.actor = "second".into();
-        assert!(w.documents(&request).is_err());
-        w.actor = "first".into();
-        w.save_leaf(
-            "past",
-            &json!({"historyVisible":false,"revision":w.data["revision"]}),
-        )?;
-        assert!(w.documents(&request).is_err());
+        let legacy = json!({"view":"card","experiment":"past","scope":"authorized"});
+        assert!(w.documents(&legacy).is_err());
+        assert!(w.save_leaf("past",&json!({"historyVisible":true,"revision":w.data["revision"]})).is_err());
+        let old = json!({"version":"1","revision":w.data["revision"],"verdict":"refute"});
+        for key in ["included", "hypothesis", "summary", "knowledge", "evidence", "rawIndex"] {
+            let mut mixed = old.clone();
+            mixed[key] = json!(true);
+            assert!(w.save_leaf("accepted", &mixed).is_err());
+        }
+        w.role = "read";
+        assert!(w.save_leaf("accepted", &old).is_err());
+        w.role = "experiment";
+        w.data["versions"][0]["archived"] = json!(["past"]);
+        assert!(w.save_leaf("past", &old).is_err());
+        let versions = w.data["versions"].clone();
+        let revised = w.save_leaf("accepted", &old)?;
+        assert_eq!(revised["leaf"]["verdict"], "refute");
+        assert_eq!(revised["leaf"]["included"], false);
+        assert_eq!(w.data["versions"], versions);
+        assert!(w.save_leaf("accepted", &old).is_err());
+        assert!(w.documents(&json!({"view":"card","experiment":"accepted"})).is_err());
+        assert!(w.documents(&json!({"view":"card","experiment":"b","ceiling":2,"version":3})).is_err());
+        assert_eq!(text(&conclusion("accepted")?)?, long);
         Ok(())
     }
 }

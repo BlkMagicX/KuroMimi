@@ -1,7 +1,7 @@
 import { readDocument, uploadPublication } from '../publicationUpload';
 import { experimentKey } from '../experimentIdentity';
 import { chooseFiles, fillFiles } from '../controls';
-import { pdfPages, renderKnowledge } from './render';
+import { pdfPages } from './render';
 import { renderFile, nativeFirst } from './preview';
 import {
   setVisibleChats,
@@ -122,26 +122,22 @@ function createHostBridge() {
       return show(tab, true, true);
     },
     selectExperiment,
-    mountInlinePreview, renderKnowledge,
+    mountInlinePreview,
+    openSyncReader: async (version, experiment) => {
+      if (!await openSyncReader(version, experiment)) return false;
+      workspaceBody.querySelector<HTMLInputElement>('.sync-tree input[type=search]')?.focus();
+      return true;
+    },
     renderDraft,
     evidencePages,
     readDocBase64: readDoc,
     decodeBase64Utf8: decodeDoc,
     editLine,
     editConclusionDialog: (experiment, current) => editConclusion({ id: state.id, experiment }, current),
-    createExperimentWithPurpose: async ({ experiment, note, purpose }) => {
-      if (!note) {
-        await call('create_experiment', {experiment, ...(purpose ? {hypothesis:purpose} : {})});
-        checks.delete(state);
-        selectExperiment(experiment);
-        return;
-      }
-      const scope = { experiment, note };
-      const extra = { environment: state.environment, ...(purpose ? { hypothesis: purpose } : {}) };
-      const result = await chatCommit('new', scope, extra);
+    createExperimentWithPurpose: async ({experiment, purpose}) => {
+      await call('create_experiment', {experiment, ...(purpose ? {hypothesis:purpose} : {})});
       checks.delete(state);
       selectExperiment(experiment);
-      await chatResult(result, scope);
     },
     createChatFor: async (experiment) => {
       const scope = await chatPrompt(experiment);

@@ -10,7 +10,6 @@ interface SavedFocus {
 export function createFocus(chats: () => ChatItem[], saved: SavedFocus | undefined, active: boolean,data?:()=>ExploreState) {
   const [focused, focus] = createSignal<boolean>(saved?.focused ?? active);
   const [dialog, change] = createSignal<{ id: string; agent?: string } | null>(saved?.dialog ?? null);
-  const [source, inspect] = createSignal('');
   const [preview, show] = createSignal<{ name: string; path: string }>();
   const [expanded, expand] = createSignal(new Set<string>(saved?.expanded ?? []));
   const refs = createMemo(() => {
@@ -32,7 +31,6 @@ export function createFocus(chats: () => ChatItem[], saved: SavedFocus | undefin
     return result;
   });
   function select(id: string, agent?: string) {
-    inspect('');
     focus(true);
     change((old) => (old?.id === id && old.agent === agent ? null : { id, agent }));
   }
@@ -44,7 +42,6 @@ export function createFocus(chats: () => ChatItem[], saved: SavedFocus | undefin
     });
   }
   function reset(active = false) {
-    inspect('');
     focus(active);
     change(null);
     show(undefined);
@@ -53,7 +50,7 @@ export function createFocus(chats: () => ChatItem[], saved: SavedFocus | undefin
     focused,
     dialog,
     select,
-    refs, source, inspect,
+    refs,
     expanded,
     toggle,
     preview,

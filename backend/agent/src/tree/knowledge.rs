@@ -211,51 +211,6 @@ pub(super) fn project(w: &Workspace, n: &str, leaf: &mut V, content: &str, verif
 }
 
 impl Workspace {
-    fn history_preference(&self, n: &str, k: usize) -> PathBuf {
-        let key = digest(json!([self.id, self.actor, k, n]).to_string().as_bytes());
-        self.acl_dir.join(format!("history-{key}.grant"))
-    }
-
-    fn history_scope(&self, n: &str) -> R<V> {
-        let p = conclusion(n)?;
-        Ok(json!({"head":self.head,"source":stamp(&p),"id":identity(&self.id,n)}))
-    }
-
-    pub(super) fn history_visible(&self, n: &str, k: usize) -> bool {
-        if k >= self.head {
-            return false;
-        }
-        let Ok(grant) = read(self.history_preference(n, k)) else {
-            return false;
-        };
-        self.history_scope(n).is_ok_and(|scope| scope == grant)
-    }
-
-    pub(super) fn set_history_visibility(&self, n: &str, grant: bool, a: &V) -> R<V> {
-        let k = *self.past.get(&fold(n)).ok_or("请选择历史实验。")?;
-        let row = &self.data["versions"][k - 1];
-        check(
-            matches!(self.role, "experiment" | "full")
-                && self.edition_members(k).contains(&n)
-                && a["revision"] == self.data["revision"]
-                && !list(&row["archived"]).any(|x| x == n)
-                && self.data["leaves"][n]["included"] != true,
-            "历史实验归属或状态已变化。",
-        )?;
-        let file = self.history_preference(n, k);
-        if grant {
-            let scope = self.history_scope(n)?;
-            check(
-                a["sourceRevision"] == digest(text(&conclusion(n)?)?.as_bytes()),
-                "结论已变化，请重新核对。",
-            )?;
-            write(&file, &serde_json::to_vec(&scope)?)?;
-        } else if file.try_exists()? {
-            fs::remove_file(file)?;
-        }
-        Ok(json!({"experiment":n,"revision":self.data["revision"],"historyVisible":grant}))
-    }
-
     pub(super) fn knowledge(&self, a: &V, k: usize, cap: usize) -> R<V> {
         let view = field(a, "view")?;
         check(self.role != "pending", "尚未获准访问。")?;
@@ -327,20 +282,11 @@ impl Workspace {
                     continue;
                 }
                 let meta = &self.data["leaves"][n];
-                let explicit = match get(a, "scope") {
-                    "pruned" => j == cap && meta["verdict"] == "pruned",
-                    "authorized" => {
-                        cap == self.head
-                            && j < cap
-                            && meta["included"] != true
-                            && self.history_visible(n, j)
-                    }
-                    _ => false,
-                };
+                let explicit = a["scope"] == "pruned" && j == cap && meta["verdict"] == "pruned";
                 let peer = j == cap
                     && meta["verdict"] != "pruned"
                     && (view == "card" || a["scope"] == "peers");
-                if matches!(get(a, "scope"), "pruned" | "authorized") && !explicit {
+                if a["scope"] == "pruned" && !explicit {
                     continue;
                 }
                 if !explicit && !peer && (meta["verdict"] == "pruned" || meta["included"] != true) {

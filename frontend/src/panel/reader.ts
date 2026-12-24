@@ -590,6 +590,7 @@ async function syncView(reuse = false, deliberate = false) {
       await load(false);
     });
     if (old) return;
+    if (exp && writable()) entry('按路径管理关键证据','attach',editEvidence);
     if (data.canPublish && !state.shared) entry('配置格式和手动例外','pencil',editPolicy);
     const selected: string[] = data.automatic || [];
     const schedule = async (names: string[]) => {
@@ -870,22 +871,61 @@ async function syncView(reuse = false, deliberate = false) {
   function boundEvidenceSet(name) {
     return new Set(state.history?.leaves?.[name]?.evidence || []);
   }
+  async function editEvidence() {
+    const name = exp;
+    if (!current.history) current.history = await views.explore.lineCall('state');
+    if (!writable() || exp !== name) return;
+    const previous = current.history.leaves?.[name]?.evidence || [];
+    const dialog = node('dialog', null, 'chat-dialog line-dialog');
+    dialog.setAttribute('aria-label','管理关键证据');
+    const form = node('form'), paths = node('textarea');
+    paths.setAttribute('aria-label','关键证据路径');
+    paths.rows = 7;
+    paths.placeholder = 'outputs/' + name + '/report/summary.md';
+    paths.value = previous.join('\n');
+    const cancel = node('button','取消'), save = node('button','保存','accent');
+    cancel.type = 'button';
+    cancel.onclick = () => dialog.close();
+    form.method = 'dialog';
+    save.value = 'ok';
+    form.append(node('h3',name + ' · 关键证据'), node('p','每行一条 outputs/ 开头的路径。可以引用本版已加入上下文的其他实验。移除路径只解除绑定。'),
+      paths, row(cancel,save));
+    dialog.append(form);
+    document.querySelector('main').append(dialog);
+    dialog.showModal();
+    await new Promise<void>(ok => dialog.onclose = () => ok());
+    dialog.remove();
+    if (dialog.returnValue !== 'ok' || !writable() || exp !== name) return;
+    const next = [...new Set(paths.value.split(/\r?\n/).map(p=>p.trim()).filter(Boolean))];
+    if (JSON.stringify(previous) === JSON.stringify(next)) return;
+    const raw = next.filter(p => !previous.includes(p) && p.split('/').slice(2,-1).some(part=>part.toLowerCase()==='raw'));
+    if (raw.length && !await ask('授权建立原始数据索引？',raw.join('\n'))) return;
+    await saveEvidence(name, next, raw.length > 0);
+  }
   async function toggleEvidence(name, filePath) {
     const evPath = 'outputs/' + filePath;
-    if (!state.history) state.history = await views.explore.lineCall('state');
-    const prev = state.history?.leaves?.[name]?.evidence || [];
+    if (!current.history) current.history = await views.explore.lineCall('state');
+    const prev = current.history.leaves?.[name]?.evidence || [];
     const exists = prev.includes(evPath);
     const next = exists ? prev.filter((x) => x !== evPath) : [...prev, evPath];
-    const res = await call('explore_leaf_save', { id: state.id, experiment: name, evidence: next });
+    await saveEvidence(name, next, false);
+  }
+  async function saveEvidence(name, evidence, rawIndex) {
+    if (!writable() || exp !== name) return;
+    const res = await call('explore_leaf_save', { id: current.id, experiment: name, evidence,
+      ...(rawIndex ? {rawIndex:true} : {}) });
     if (state !== current) return;
-    state.history = {
-      ...state.history,
-      revision: res.revision,
-      leaves: { ...state.history.leaves, [name]: res.leaf },
-    };
-    void globalThis.__kuromimiRefreshWorkbench?.();
+    if (current.onEvidenceSaved) {
+      current.onEvidenceSaved(name, res.revision, res.leaf);
+    } else {
+      current.history = {
+        ...current.history,
+        revision: res.revision,
+        leaves: { ...current.history.leaves, [name]: res.leaf },
+      };
+    }
     draw();
-    info((exists ? '已解绑关键证据：' : '已挂载关键证据 ') + filePath.slice(name.length + 1));
+    info('已更新「' + name + '」的关键证据，共 ' + evidence.length + ' 项。');
   }
   function browse() {
     const branch = branches.get(exp);

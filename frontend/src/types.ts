@@ -18,7 +18,6 @@ export interface LeafMeta {
   modified?: number;
   summary?: string;
   previousSummary?: string;
-  historyVisible?: boolean;
   conclusionDeferred?: boolean;
   reviewCard?: {claims:Claim[];revision:string};
   hypothesis: string; // Persisted experiment purpose.
@@ -156,7 +155,7 @@ export interface HostBridge {
   showTab: (tab: string) => Promise<any>;
   selectExperiment: (name: string) => void;
   mountInlinePreview: (target: HTMLElement, version: number, path: string, text?: string, locator?:string) => () => void;
-  renderKnowledge?: (target:HTMLElement,text:string)=>Promise<void>;
+  openSyncReader: (version:number,experiment:string)=>Promise<boolean>;
   renderDraft: (target: HTMLElement, path: string, text: string) => Promise<void>;
   evidencePages: (experiment: string, version: string) => Promise<string | undefined>;
   readDocBase64: (version: number, path: string) => Promise<string>;
@@ -166,7 +165,7 @@ export interface HostBridge {
     experiment: string,
     current: { text: string; revision: string },
   ) => Promise<string | null>;
-  createExperimentWithPurpose: (req: { experiment: string; note: string; purpose?: string }) => Promise<void>;
+  createExperimentWithPurpose: (req: { experiment: string; purpose?: string }) => Promise<void>;
   createChatFor: (experiment: string) => Promise<void>;
   openChat: (chat: ChatItem) => Promise<void>;
   renameChat: (chat: ChatItem) => Promise<void>;
