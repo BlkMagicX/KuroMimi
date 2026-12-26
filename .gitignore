@@ -16,6 +16,7 @@ __pycache__/
 **/preview/
 **/chats/
 **/sync/
+!/backend/src/sync/
 **/outputs/
 **/models/
 **/known_hosts*

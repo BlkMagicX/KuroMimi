@@ -38,7 +38,10 @@ impl Drop for Recording {
         let _ = fs::remove_file(&self.0);
     }
 }
+mod mirror;
 struct Plan {
+    revision: Option<String>,
+    removals: Vec<String>,
     folders: Vec<PathBuf>,
     changes: Vec<Value>,
     files: Value,
@@ -46,7 +49,7 @@ struct Plan {
     skipped: usize,
 }
 impl Plan {
-    fn build(h: &Host, a: &Value, l: &Local, p: &Value) -> Result<Self> {
+    fn build(h: &Host, a: &Value, l: &Local, p: &Value, selected: &[String]) -> Result<Self> {
         let exp = a["experiment"].as_str().unwrap_or("");
         let module = a["module"].as_str().unwrap_or("");
         if !exp.is_empty() && l.skips(exp) {
@@ -57,69 +60,116 @@ impl Plan {
         if !previous.is_object() {
             return Err("Invalid local inventory".into());
         }
-        let mut files = if p["partial"] == true || !exp.is_empty() {
-            previous.clone()
+        let mirror = p["mirror"] == 1 && module.is_empty();
+        let owner = mirror && p["owner"] == true;
+        let revision = if mirror {
+            Some(field(p, "rev")?.to_owned())
         } else {
-            json!({})
+            None
         };
-        if p["partial"] == true {
-            let touched: HashSet<_> = units
-                .keys()
-                .map(String::as_str)
-                .chain(
-                    p["removed"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(Value::as_str),
-                )
-                .collect();
-            files.as_object_mut().unwrap().retain(|k, _| {
-                !touched.contains(k.split('/').next().unwrap_or(""))
-                    && !touched
-                        .contains(k.split('/').take(2).collect::<Vec<_>>().join("/").as_str())
-            });
+        let prior_names: HashSet<_> = previous
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(|k| normal(k))
+            .collect();
+        let mut files = previous.clone();
+        let mut removals = vec![];
+        let in_scope = |n: &str| {
+            !l.skips(n)
+                && (exp.is_empty() || exp == n)
+                && (selected.is_empty() || selected.iter().any(|s| s == n))
+        };
+        let mut dirs = std::collections::BTreeSet::new();
+        if mirror {
+            for d in p["directories"]
+                .as_array()
+                .ok_or("Missing directory inventory")?
+            {
+                let name = d.as_str().ok_or("Invalid directory")?;
+                let unit = name.split('/').next().unwrap();
+                if !units.contains_key(unit) || !mirror::valid(name) {
+                    return Err("无效的远端目录。".into());
+                }
+                if in_scope(unit) {
+                    dirs.insert(name);
+                }
+            }
         }
         // Isolate every spelling of a collision, including the first entry.
         let mut total = 0;
         let mut counts = std::collections::HashMap::new();
+        for name in &dirs {
+            *counts.entry(normal(name)).or_insert(0usize) += 1;
+        }
         for entries in units.values().filter_map(Value::as_object) {
             for name in entries.keys() {
                 *counts.entry(normal(name)).or_insert(0usize) += 1;
             }
         }
+        let blocked = |path: &str| {
+            path.match_indices('/')
+                .map(|(i, _)| &path[..i])
+                .chain(std::iter::once(path))
+                .any(|name| counts.get(&normal(name)).copied().unwrap_or_default() > 1)
+        };
         let mut folders = vec![];
+        let mut seen = HashSet::new();
+        for &name in &dirs {
+            let marker = format!("{name}/");
+            seen.insert(marker.clone());
+            if blocked(name) {
+                continue;
+            }
+            let folder = l.base.join(name);
+            checked(&h.root, &folder)?;
+            files[marker] = json!("dir");
+            folders.push(folder);
+        }
         let mut changes = vec![];
         let mut skipped = 0;
         for (unit, entries) in units {
             let (experiment, group) = unit.split_once('/').unwrap_or((unit, ""));
             if (!exp.is_empty() && experiment != exp)
-                || !windows_part(experiment)
+                || if owner {
+                    !mirror::valid(experiment)
+                } else {
+                    !windows_part(experiment)
+                }
                 || !matches!(group, "" | "fig" | "tab" | "report")
                 || (!module.is_empty() && !group.is_empty() && group != module)
                 || unit.ends_with('/')
             {
                 return Err("Unexpected experiment unit".into());
             }
-            if l.skips(experiment) {
+            if !in_scope(experiment) {
                 continue;
             }
-            let folder = l.base.join(unit);
-            checked(&h.root, &folder)?;
-            folders.push(folder);
+            if mirror {
+                if !dirs.contains(unit.as_str()) {
+                    return Err("同步目录清单不完整。".into());
+                }
+            } else {
+                let folder = l.base.join(unit);
+                checked(&h.root, &folder)?;
+                folders.push(folder);
+            }
             for (name, meta) in entries.as_object().ok_or("Invalid inventory")? {
+                seen.insert(name.clone());
                 if !name.starts_with(&format!("{unit}/"))
-                    || !published_format(
-                        name,
-                        experiment,
-                        if module.is_empty() { group } else { module },
-                        p,
-                    )
+                    || !mirror::valid(name)
+                    || !owner
+                        && !published_format(
+                            name,
+                            experiment,
+                            if module.is_empty() { group } else { module },
+                            p,
+                        )
                 {
                     skipped += 1;
                     continue;
                 }
-                if counts[&normal(name)] > 1 {
+                if blocked(name) {
                     skipped += 1;
                     continue;
                 }
@@ -129,15 +179,23 @@ impl Plan {
                 let path = l.base.join(name);
                 checked(&h.root, &path)?;
                 files[name] = meta.clone();
-                let before = if path.try_exists()? {
-                    let stat = path.metadata()?;
+                let before = if let Some(stat) = mirror::metadata(&path)? {
                     if !stat.is_file() {
-                        return Err("文件与本地目录冲突。".into());
+                        if !mirror || !stat.is_dir() || previous[format!("{name}/")] != "dir" {
+                            return Err("文件与本地目录冲突。".into());
+                        }
+                        None
+                    } else {
+                        if matches(meta, &previous[name], &stat)
+                            && (!mirror || mirror::same_time(&stat, meta[1].as_u64().unwrap())?)
+                            && (!mirror
+                                || previous.get(name).is_some()
+                                || !prior_names.contains(&normal(name)))
+                        {
+                            continue;
+                        }
+                        Some(stat.len())
                     }
-                    if matches(meta, &previous[name], &stat) {
-                        continue;
-                    }
-                    Some(stat.len())
                 } else {
                     None
                 };
@@ -145,7 +203,49 @@ impl Plan {
                 changes.push(json!({"path":name,"before":before,"after":size,"local":before.map(|_|path),"text":text}));
             }
         }
+        if mirror {
+            let removed = p["removed"].as_array().ok_or("Missing removed units")?;
+            let partial = p["partial"].as_bool().ok_or("Missing index scope")?;
+            // A delta is a complete replacement only for the units it names.
+            // Migrate parent directories of pre-mirror tracked files as well.
+            let mut known = std::collections::BTreeSet::new();
+            for (key, value) in previous.as_object().unwrap() {
+                let unit = key.split('/').next().unwrap();
+                if !in_scope(unit)
+                    || (partial && !units.contains_key(unit) && !removed.iter().any(|v| v == unit))
+                {
+                    continue;
+                }
+                let name = key.strip_suffix('/').unwrap_or(key);
+                if !mirror::valid(name)
+                    || (!owner && !published_format(name, unit, "", p) && !key.ends_with('/'))
+                {
+                    continue;
+                }
+                if key.ends_with('/') {
+                    if value != "dir" {
+                        return Err("本地目录索引异常。".into());
+                    }
+                } else if !key.contains('/')
+                    || value[0].as_u64().is_none()
+                    || value[1].as_u64().is_none()
+                {
+                    return Err("本地文件索引异常。".into());
+                }
+                known.insert(key.clone());
+                for (i, _) in name.match_indices('/') {
+                    known.insert(name[..=i].to_string());
+                }
+            }
+            for key in known {
+                if !seen.contains(&key) && !blocked(key.trim_end_matches('/')) {
+                    removals.push(key);
+                }
+            }
+        }
         Ok(Self {
+            revision,
+            removals,
             folders,
             changes,
             files,
@@ -153,7 +253,7 @@ impl Plan {
             skipped,
         })
     }
-    fn fetch(&self, c: &Client, l: &Local, items: &[&str]) -> Result<()> {
+    fn fetch(&self, c: &Client, staging: &Path, items: &[&str]) -> Result<()> {
         let mut total = 0u64;
         let mut batch = vec![];
         for &name in items {
@@ -163,17 +263,19 @@ impl Plan {
                 .ok_or("Unexpected length")?;
             batch.push(json!({"path":name,"mtime":meta[1],"size":meta[0]}))
         }
+        let mode = if self.revision.is_some() { "1" } else { "0" };
         let response = if items.len() == 1 {
             c.request(
                 "file",
                 &[
+                    ("mirror", mode),
                     ("path", items[0]),
                     ("mtime", &self.files[items[0]][1].to_string()),
                 ],
                 None,
             )?
         } else {
-            c.request("batch", &[], Some(&Value::Array(batch)))?
+            c.request("batch", &[("mirror", mode)], Some(&Value::Array(batch)))?
         };
         if response
             .header("Content-Length")
@@ -184,9 +286,9 @@ impl Plan {
         }
         let mut stream = response.into_reader();
         for &name in items {
-            let dest = l.base.join(name);
+            let dest = staging.join(name);
             let parent = dest.parent().ok_or("Invalid output")?;
-            checked(l.base.parent().unwrap(), &dest)?;
+            checked(staging, &dest)?;
             fs::create_dir_all(parent)?;
             let mut f = NamedTempFile::new_in(parent)?;
             let size = self.files[name][0].as_u64().unwrap();
@@ -198,19 +300,18 @@ impl Plan {
                 .ok_or("Invalid time")?;
             f.as_file()
                 .set_times(fs::FileTimes::new().set_accessed(time).set_modified(time))?;
-            checked(l.base.parent().unwrap(), &dest)?;
+            checked(staging, &dest)?;
             f.persist(dest)?;
         }
         Ok(())
     }
-    fn apply(&self, h: &Host, c: &Client, l: &Local) -> Result<()> {
+    fn apply(&self, h: &Host, c: &Client, l: &Local) -> Result<usize> {
         if !l.source.exists() {
             save(&l.source, &l.identity)?
         }
-        for path in &self.folders {
-            checked(&h.root, path)?;
-            fs::create_dir_all(path)?;
-        }
+        let staging = tempfile::Builder::new()
+            .prefix("incoming-")
+            .tempdir_in(l.source.parent().unwrap())?;
         if !self.changes.is_empty() {
             let path = h.transfer_file(&l.identity, "json")?;
             save(&path, &l.identity)?;
@@ -243,7 +344,7 @@ impl Plan {
                             while let Some(group) =
                                 groups.get(cursor.fetch_add(1, Ordering::Relaxed))
                             {
-                                if let Err(e) = self.fetch(c, l, group) {
+                                if let Err(e) = self.fetch(c, staging.path(), group) {
                                     cursor.store(groups.len(), Ordering::Relaxed);
                                     return Err(e);
                                 }
@@ -258,10 +359,7 @@ impl Plan {
                 Ok(())
             })?;
         }
-        if self.files != l.previous()? {
-            save(&l.source.with_extension("files.json"), &self.files)?
-        }
-        Ok(())
+        self.commit_mirror(h, c, l, staging.path())
     }
 }
 // Route each active workspace to one FIFO worker. Bound worker count even
@@ -340,28 +438,10 @@ impl Host {
                 return Err("请重新选择工作区。".into());
             }
             let local = Local::load(self, field(a, "server")?, &client.scope)?;
-            let params = [("since", since)];
-            let mut packet =
-                client.packet("index", if since.is_empty() { &[] } else { &params }, None)?;
+            let packet = client.packet("index", &[("mirror", "1"), ("since", since)], None)?;
             let selected = local.automatic()?;
-            if !selected.is_empty() {
-                let included = |name: &str| {
-                    selected
-                        .iter()
-                        .any(|n| n == name.split('/').next().unwrap_or_default())
-                };
-                packet["units"]
-                    .as_object_mut()
-                    .ok_or("Missing inventory")?
-                    .retain(|k, _| included(k));
-                if let Some(removed) = packet["removed"].as_array_mut() {
-                    removed.retain(|s| s.as_str().is_some_and(included));
-                }
-                // Preserve local revision records of unselected experiments.
-                packet["partial"] = json!(true);
-            }
             let revision = field(&packet, "rev")?;
-            Plan::build(self, a, &local, &packet)?.apply(self, &client, &local)?;
+            Plan::build(self, a, &local, &packet, &selected)?.apply(self, &client, &local)?;
             Ok(revision.into())
         };
         let mut rev = apply("")?;
@@ -475,6 +555,9 @@ impl Host {
         if op == "sync_status" {
             params.push(("names", "1"))
         }
+        if module.is_empty() && !matches!(op, "sync_status" | "review_diff") {
+            params.push(("mirror", "1"));
+        }
         let transfer = op == "sync_outputs";
         let _locks = if transfer {
             let active = lock(&self.transfer_file(a, "lock")?)?;
@@ -500,7 +583,7 @@ impl Host {
             out["experiments"] = packet["experiments"].clone();
             return Ok(Some(text_result(out)));
         }
-        let plan = Plan::build(self, a, &local, &packet)?;
+        let plan = Plan::build(self, a, &local, &packet, &[])?;
         let data = match op {
             "review_sync" => {
                 let exps = packet["experiments"]
@@ -509,7 +592,7 @@ impl Host {
                     .iter()
                     .filter(|s| s.as_str().is_some_and(|n| !local.skips(n)))
                     .collect::<Vec<_>>();
-                json!({"id":c.scope.id,"experiments":exps,"total":plan.total,"changes":plan.changes,"skipped":plan.skipped})
+                json!({"id":c.scope.id,"experiments":exps,"total":plan.total,"changes":plan.changes,"removals":plan.confirm(&c)?,"skipped":plan.skipped})
             }
             "review_diff" => {
                 let name = field(a, "path")?;
@@ -524,14 +607,16 @@ impl Host {
             }
             _ => {
                 let units = packet["units"].as_object().unwrap().len();
-                if units == 0 && !exp.is_empty() {
+                if units == 0 && !exp.is_empty() && plan.removals.is_empty() {
                     return Err("没有可同步的成果。".into());
                 }
-                if transfer {
+                let removed = if transfer {
                     plan.apply(self, &c, &local)?
-                }
+                } else {
+                    plan.confirm(&c)?.len()
+                };
                 let output = format!(
-                    "{units} units, {} eligible, {} updates, {} excluded. Destination {}\n",
+                    "{units} units, {} eligible, {} updates, {removed} removals, {} excluded. Destination {}\n",
                     plan.total,
                     plan.changes.len(),
                     plan.skipped,

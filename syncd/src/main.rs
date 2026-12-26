@@ -131,7 +131,7 @@ fn serve(
         ("POST", "login" | "invite") => {
             return Ok(Json(proof(&a, &data, op == "invite")?).into_response())
         }
-        ("POST", "activity" | "batch" | "policy")
+        ("POST", "activity" | "batch" | "policy" | "verify")
         | ("GET", "activity" | "summary" | "index" | "events" | "file" | "document" | "policy") => {
             ()
         }
@@ -175,7 +175,18 @@ fn serve(
         .map_err(|_| STALE)?
         .unwrap_or(0);
     let path = param(&q, "path");
+    let owner = key == a.admin;
+    let mirror = param(&q, "mirror") == "1" && v == 0;
+    let transfer = |path: &str, mtime: i64| {
+        if mirror && owner {
+            x.mirror_file(&a, path, mtime)
+        } else {
+            x.file(&a, path, v, mtime)
+        }
+    };
     match op.as_str() {
+        "verify" => Ok(Json(x.verify(&a, owner, &data)?).into_response()),
+        "index" if mirror => Ok(Json(x.mirror(&a, &q, owner)?).into_response()),
         "summary" => Ok(Json(x.summary(&a, &key)?).into_response()),
         // Old servers ignore "text" and return an ordinary index. A new server
         // can check the indexed version and return a small diff source in one trip.
@@ -238,7 +249,7 @@ fn serve(
             }
             let mut bytes = vec![];
             for i in items {
-                let (f, m) = x.file(&a, &i.path, 0, i.mtime).map_err(|_| STALE)?;
+                let (f, m) = transfer(&i.path, i.mtime).map_err(|_| STALE)?;
                 if i.size != m[0] as u64
                     || (&f)
                         .take(i.size)
@@ -254,8 +265,7 @@ fn serve(
         }
         "file" | "document" => {
             let mut f = if op == "file" {
-                x.file(&a, path, v, param(&q, "mtime").parse().map_err(|_| STALE)?)?
-                    .0
+                transfer(path, param(&q, "mtime").parse().map_err(|_| STALE)?)?.0
             } else {
                 if v == 0
                     || v > x.history.len()

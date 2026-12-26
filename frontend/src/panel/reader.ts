@@ -491,6 +491,7 @@ async function syncView(reuse = false, deliberate = false) {
   const setPillsDisabled = (off) => {
     for (const b of pillButtons.values()) b.disabled = off;
   };
+  const mirrorNotice = '从远端单向同步，跳过 raw。远端删除或改名后，原同步副本移入废纸篓或回收站。本地同名文件可能被替换，其他自建文件保留。';
   const actions = barOf(),
     reload = toolButton('刷新列表', 'sync', () => guard(() => load(false)));
   const auto = toolButton('', 'play', () =>
@@ -498,7 +499,7 @@ async function syncView(reuse = false, deliberate = false) {
       if (
         !(await ask(
           auto.title + '？',
-          data.enabled ? '保留已下载的文件。' : '仅在成果变更时下载，可能覆盖本地同名文件。',
+          data.enabled ? '保留已下载的文件。' : mirrorNotice,
         ))
       )
         return;
@@ -511,7 +512,7 @@ async function syncView(reuse = false, deliberate = false) {
       if (
         !(await ask(
           '同步「' + exp + '」的全部可读成果？',
-          '仅下载新增或变化的文件（自动跳过 raw），可能覆盖本地同名文件。',
+          mirrorNotice,
         ))
       )
         return;
@@ -595,7 +596,7 @@ async function syncView(reuse = false, deliberate = false) {
     const selected: string[] = data.automatic || [];
     const schedule = async (names: string[]) => {
       const detail = names.length ? '仅同步 ' + names.join('、') : '同步所有未排除的实验，包括之后新建的实验。';
-      if (!(await ask('启用自动同步？',detail + ' 可能覆盖本地同名文件。')) || !active()) return;
+      if (!(await ask('启用自动同步？',detail + mirrorNotice)) || !active()) return;
       await call('enable_sync', {experiments:names});
       current.pages?.clear();
       await load(false);

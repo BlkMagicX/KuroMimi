@@ -1,9 +1,7 @@
-KuroMimi 0.3.0.8 brings the latest Explore and Monitor changes to Codex and Antigravity.
+KuroMimi 0.3.0.9 synchronizes output folders from the server to the desktop.
 
-- Compact lists and trees use the same fine chat icon. Both show every active conversation under its mainline or experiment. Cards grow to fit their conversations.
-- Explore opens with a wider tree on large screens. Selected paths stay animated unless reduced motion is enabled. Document previews use the available width.
-- Select evidence in Sync and preview it from filename chips in Explore. The arrow at the end of the row collapses the preview.
-- Users with experiment or full access can revise historical verdicts. Changing a verdict clears context inclusion. Historical documents and results remain frozen. Temporary device access to unshared historical experiments has been removed.
-- Monitor shows CPU, RAM, GPUs and per-device process metrics above one tmux terminal per experiment. When process counters are unavailable, values marked 整卡 describe the entire GPU. Script names and expandable commands are available for permitted processes.
+- On the administrator device, mirror regular files and empty directories under `outputs/<experiment>/` without extension filters. Nested `raw/` folders and links stay out. Shared devices keep their existing publication permissions.
+- Manual sync, live updates and reconnection reconcile moves, renames and deletions. The desktop stages downloads, verifies missing paths with the server and moves obsolete tracked copies to Trash or Recycle Bin. Unrelated local files stay in place. Keep personal edits outside synced paths.
+- Existing pauses and experiment selections remain in effect. Use `sync --dry-run` to review counts.
 
-Choose the ZIP for your client and operating system, run the installer and restart the desktop app. The Linux workspace helper updates on connection.
+Install the matching Codex or Antigravity package and restart the client. Server administrators must update the separate sync service from this tag for mirroring. Older services continue to support downloads without automatic deletion.

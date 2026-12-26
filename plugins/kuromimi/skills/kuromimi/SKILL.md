@@ -131,7 +131,7 @@ Preserve the server's configured GPU hooks. Never interrupt an existing task unl
 
 Register or unregister an exact workspace root only at the user's explicit request. Registration allows read-only SSH monitoring and published output sync. Never start a monitoring service, listener or relay. Unregistered projects still support development and tmux.
 
-Sync configured output types under `outputs/<experiment>/`, including HTML as documents. Exclude raw data. Keep inputs and models on the host. Start watchers only on request. Respect pauses across chats, login and upgrades. Passive sync never propagates deletions. Use explicit controls for local copy removal or one-time pulls.
+Mirror authorized `outputs/<experiment>/` files and empty folders from the server. Skip raw subtrees and links. Administrators mirror all regular output formats. Other devices receive only published files. Keep inputs and models on the host. Start watchers only on request. Respect pauses across chats, login and upgrades. Verified remote removals move tracked local copies to Trash. Preserve unrelated local files. Never infer deletion from an unavailable server, a partial listing or a policy change. Use explicit controls for local copy removal or one-time pulls.
 
 ## Install or attach
 

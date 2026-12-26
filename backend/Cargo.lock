@@ -347,7 +347,7 @@ dependencies = [
 
 [[package]]
 name = "kuromimi-mcp"
-version = "0.3.0+8"
+version = "0.3.0+9"
 dependencies = [
  "base64",
  "data-encoding",

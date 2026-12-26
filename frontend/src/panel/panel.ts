@@ -823,7 +823,7 @@ function lifecyclePrompt(action, name, paths = [], record = '') {
   const stage = action === 'delete_stage';
   const title = label + (stage ? '子实验' : archived ? '归档实验' : '实验') + '「' + name + '」？';
   const detail = recycling
-    ? '服务器将完整保留此实验的代码、全部输出及科研记录，直至手动永久删除。可以从归档列表的回收站恢复。本地副本及对话保持原样。'
+    ? '服务器将完整保留此实验的代码、全部输出及科研记录，直至手动永久删除。可以从归档列表的回收站恢复。对话保留。下次镜像同步时，已移出成果目录的本地同步副本会移至废纸篓或回收站。'
     : action === 'delete_recycled'
     ? '仅永久删除所选回收记录及其全部数据，无法撤销。同名实验、本地副本及对话保留。'
     : action === 'recover'
@@ -835,7 +835,7 @@ function lifecyclePrompt(action, name, paths = [], record = '') {
         (state.sync.windows ? '回收站' : '废纸篓') +
         '。对话保留。'
       : action === 'archive'
-        ? '服务器将完整保留实验代码和全部输出，包括 raw。本地副本和对话保留。'
+        ? '服务器将完整保留实验代码和全部输出，包括 raw。对话保留，下次镜像同步时本地同步副本会移至废纸篓或回收站。'
         : '恢复原代码和全部归档输出。旧归档未保存的原始数据无法恢复。';
   const dlg = node('dialog', null, 'chat-dialog'),
     form = node('form');

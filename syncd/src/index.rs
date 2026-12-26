@@ -7,12 +7,16 @@ pub type Meta = [i64; 4];
 pub struct Unit {
     pub files: Map<Meta>,
     manual: Map<Meta>,
+    // Private to the device administrator. Never merge into published files or activity.
+    mirror: Map<Meta>,
+    mirror_dirs: Set<String>,
     pub dirs: Map<u64>,
     pub stages: Map<u64>,
 }
 #[derive(Default)]
 pub struct Index {
     pub units: Map<Unit>,
+    detached: Map<Unit>,
     formats: Set<String>,
     pub history: Vec<Value>,
     pub revision: String,
@@ -139,6 +143,10 @@ fn component(k: &str) -> bool {
         && !matches!(k, "." | "..")
         && !k.contains(['/', ':', '\\'])
         && !k.chars().any(char::is_control)
+}
+fn mirror_path(path: &str) -> bool {
+    path.split('/')
+        .all(|s| component(s) && !s.eq_ignore_ascii_case("raw"))
 }
 fn open_checked(root: &Path, name: &str, published: bool) -> Result<fs::File> {
     let dir = Dir::open_ambient_dir(root, ambient_authority()).map_err(|_| STALE)?;
@@ -283,23 +291,48 @@ struct Scan {
 }
 impl Scan {
     fn watch(&mut self, path: &Path) -> io::Result<bool> {
+        self.watch_mode(path, NonRecursive)
+    }
+    // Windows prevents renaming a tree while a descendant has an open
+    // directory handle. Watch the two stable roots instead of their children.
+    fn watch_tree(&mut self, path: &Path) -> io::Result<bool> {
+        self.watch_mode(
+            path,
+            if cfg!(windows) {
+                notify::RecursiveMode::Recursive
+            } else {
+                NonRecursive
+            },
+        )
+    }
+    fn child(&mut self, path: &Path) -> io::Result<bool> {
+        if cfg!(windows) {
+            directory(path)
+        } else {
+            self.watch(path)
+        }
+    }
+    fn watch_mode(&mut self, path: &Path, mode: notify::RecursiveMode) -> io::Result<bool> {
         if !directory(path)? {
             return Ok(false);
         }
         if self.dirs.insert(path.into()) {
-            self.watcher
-                .watch(path, NonRecursive)
-                .map_err(io::Error::other)?
+            self.watcher.watch(path, mode).map_err(io::Error::other)?
         }
         Ok(true)
     }
     fn outputs(&mut self, root: &Path, key: &str, u: &mut Unit) -> io::Result<()> {
         let p = root.join("outputs").join(key);
-        if !self.watch(&p)? {
+        if !self.child(&p)? {
             return Ok(());
         }
-        u.dirs
-            .insert(key.into(), created(&fs::symlink_metadata(&p)?));
+        if mirror_path(key) {
+            u.mirror_dirs.insert(key.into());
+        }
+        if key.split('/').all(safe) {
+            u.dirs
+                .insert(key.into(), created(&fs::symlink_metadata(&p)?));
+        }
         for e in fs::read_dir(p)? {
             let e = e?;
             let Some(n) = e.file_name().to_str().map(str::to_owned) else {
@@ -310,7 +343,7 @@ impl Scan {
                 continue;
             }
             let ordinary = name.split('/').all(safe);
-            if !ordinary && !self.config.requested(&name) {
+            if !mirror_path(&name) && !self.config.requested(&name) {
                 continue;
             }
             let m = fs::symlink_metadata(e.path())?;
@@ -320,6 +353,9 @@ impl Scan {
             if m.is_dir() {
                 self.outputs(root, &name, u)?
             } else if m.is_file() {
+                if mirror_path(&name) {
+                    u.mirror.insert(name.clone(), meta(&m)?);
+                }
                 let lower = n.to_ascii_lowercase();
                 let temporary = lower.ends_with(".partial.csv") || lower.ends_with(".tmp.csv");
                 let explicit = self.config.manual.contains(&name);
@@ -341,7 +377,7 @@ impl Scan {
     fn unit(&mut self, root: &Path, n: &str) -> io::Result<Unit> {
         let mut u = Unit::default();
         let p = root.join("experiments").join(n);
-        if !self.watch(&p)? {
+        if !self.child(&p)? {
             return Err(io::Error::other("missing experiment"));
         }
         u.stages
@@ -370,7 +406,7 @@ impl Scan {
             ..Default::default()
         };
         self.watch(root)?;
-        self.watch(&root.join("outputs"))?;
+        self.watch_tree(&root.join("outputs"))?;
         self.watch(&root.join(".explore"))?;
         x.history = history(root).map_err(|_| io::Error::other("invalid history"))?["versions"]
             .take()
@@ -378,12 +414,27 @@ impl Scan {
             .unwrap()
             .clone();
         let d = root.join("experiments");
-        if self.watch(&d)? {
+        if self.watch_tree(&d)? {
             for e in fs::read_dir(d)? {
                 let e = e?;
                 let n = e.file_name().to_string_lossy().into_owned();
                 if safe(&n) && directory(&e.path())? {
                     x.units.insert(n.clone(), self.unit(root, &n)?);
+                }
+            }
+        }
+        // The physical outputs tree can outlive a code folder or an edition.
+        let out = root.join("outputs");
+        if directory(&out)? {
+            for entry in fs::read_dir(out)? {
+                let entry = entry?;
+                let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+                    continue;
+                };
+                if mirror_path(&name) && !x.units.contains_key(&name) && directory(&entry.path())? {
+                    let mut unit = Unit::default();
+                    self.outputs(root, &name, &mut unit)?;
+                    x.detached.insert(name, unit);
                 }
             }
         }
@@ -459,11 +510,14 @@ impl Project {
                     let parts: Vec<_> = rel.iter().filter_map(|c| c.to_str()).collect();
                     match parts.as_slice() {
                         ["outputs", name, rest @ ..]
-                            if safe(name)
-                                && (rest.iter().all(|n| safe(n))
-                                    || scan.config.requested(&parts[1..].join("/"))) =>
+                            if (mirror_path(name) && rest.iter().all(|n| mirror_path(n)))
+                                || scan.config.requested(&parts[1..].join("/")) =>
                         {
-                            dirty.insert(name.to_string());
+                            if p.index.read().unwrap().units.contains_key(*name) {
+                                dirty.insert(name.to_string());
+                            } else {
+                                full = true;
+                            }
                         }
                         ["experiments", name, child] if stage(child) => {
                             dirty.insert(name.to_string());
@@ -619,6 +673,156 @@ impl Index {
             json!({"id":a.id,"workspace":a.workspace,"versionCount":self.history.len(),"experiments":names,"units":units,"manual":manual,"extensions":self.formats,"rev":self.revision,"partial":partial,"removed":removed}),
         )
     }
+    pub fn mirror(&self, a: &Access, q: &Map<String>, owner: bool) -> Result<Value> {
+        if self.broken
+            || !directory(&a.root.join("outputs")).map_err(|_| BUSY)?
+            || !directory(&a.root.join("experiments")).map_err(|_| BUSY)?
+        {
+            return Err(BUSY);
+        }
+        let since = param(q, "since");
+        let partial = !since.is_empty() && self.prev == since && !self.changed.is_empty();
+        let selected = param(q, "experiment");
+        let mut units = Map::new();
+        let mut dirs = Vec::new();
+        for (n, u) in self.units.iter().chain(&self.detached) {
+            if (!selected.is_empty() && n != selected) || (partial && !self.changed.contains(n)) {
+                continue;
+            }
+            if owner {
+                if !u.mirror_dirs.is_empty() {
+                    units.insert(n.clone(), &u.mirror);
+                    dirs.extend(u.mirror_dirs.iter());
+                }
+            } else if self.matches(n, 0) && !u.dirs.is_empty() {
+                units.insert(n.clone(), &u.files);
+                dirs.extend(u.dirs.keys());
+            }
+        }
+        let removed: Vec<_> = self
+            .changed
+            .iter()
+            .filter(|n| {
+                partial
+                    && !units.contains_key(*n)
+                    && (owner || self.matches(n, 0))
+                    && (selected.is_empty() || selected == n.as_str())
+            })
+            .collect();
+        Ok(
+            json!({"id":a.id,"workspace":a.workspace,"mirror":1,"owner":owner,
+            "experiments":self.names(0),"rev":self.revision,"partial":partial,"extensions":self.formats,
+            "units":units,"directories":dirs,"removed":removed}),
+        )
+    }
+    // Index absence alone is not proof of a deletion. Recheck each component
+    // without following links, under the same authenticated revision.
+    pub fn verify(&self, a: &Access, owner: bool, body: &[u8]) -> Result<Value> {
+        #[derive(Deserialize)]
+        struct Check {
+            rev: String,
+            paths: Vec<String>,
+        }
+        let req: Check = serde_json::from_slice(body).map_err(|_| BAD)?;
+        let root = a.root.join("outputs");
+        if self.broken
+            || self.revision != req.rev
+            || req.paths.len() > 256
+            || !directory(&root).map_err(|_| BUSY)?
+            || !directory(&a.root.join("experiments")).map_err(|_| BUSY)?
+        {
+            return Err(STALE);
+        }
+        let mut absent = Vec::new();
+        for item in &req.paths {
+            let name = item.strip_suffix('/').unwrap_or(item);
+            if !mirror_path(name) || (!owner && !name.split('/').all(safe)) {
+                return Err(DENIED);
+            }
+            let exp = name.split('/').next().unwrap();
+            if !owner {
+                // A publication policy change or an edition change is not a deletion.
+                let leaf = name.rsplit('/').next().unwrap();
+                if !self.matches(exp, 0)
+                    || (!item.ends_with('/')
+                        && !allowed(leaf, "")
+                        && !leaf.rsplit_once('.').is_some_and(|(_, ext)| {
+                            self.formats.contains(&ext.to_ascii_lowercase())
+                        }))
+                {
+                    continue;
+                }
+            }
+            // Both the current index and a fresh filesystem probe must agree.
+            if let Some(unit) = self.units.get(exp).or_else(|| self.detached.get(exp)) {
+                let indexed = if item.ends_with('/') {
+                    unit.mirror_dirs.contains(name)
+                } else {
+                    unit.mirror.contains_key(name)
+                };
+                if indexed {
+                    continue;
+                }
+            }
+            let mut path = root.clone();
+            let mut components = name.split('/').peekable();
+            while let Some(part) = components.next() {
+                // On Windows an old spelling can still resolve after a case-only rename.
+                #[cfg(windows)]
+                if path.join(part).try_exists().map_err(|_| BUSY)? {
+                    let mut exact = false;
+                    for entry in fs::read_dir(&path).map_err(|_| BUSY)? {
+                        if entry.map_err(|_| BUSY)?.file_name() == part {
+                            exact = true;
+                            break;
+                        }
+                    }
+                    if !exact {
+                        absent.push(item);
+                        break;
+                    }
+                }
+                path.push(part);
+                match fs::symlink_metadata(&path) {
+                    Ok(m) if !regular(&m) => break,
+                    Ok(m) if components.peek().is_none() => {
+                        if (m.is_file() && item.ends_with('/'))
+                            || (m.is_dir() && !item.ends_with('/'))
+                        {
+                            absent.push(item);
+                        }
+                    }
+                    Ok(m) if m.is_dir() => (),
+                    Ok(m) if m.is_file() => {
+                        absent.push(item);
+                        break;
+                    }
+                    Ok(_) => break,
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                        absent.push(item);
+                        break;
+                    }
+                    Err(_) => return Err(BUSY),
+                }
+            }
+        }
+        Ok(json!({"workspace":a.workspace,"id":a.id,"rev":self.revision,"absent":absent}))
+    }
+    pub fn mirror_file(&self, a: &Access, name: &str, mtime: i64) -> Result<(fs::File, Meta)> {
+        let (exp, _) = name.split_once('/').ok_or(MISSING)?;
+        let meta = *self
+            .units
+            .get(exp)
+            .or_else(|| self.detached.get(exp))
+            .and_then(|u| u.mirror.get(name))
+            .ok_or(MISSING)?;
+        if !mirror_path(name) || meta[1] != mtime {
+            return Err(STALE);
+        }
+        let f = open_checked(&a.root, &format!("outputs/{name}"), true)?;
+        check(&f, meta)?;
+        Ok((f, meta))
+    }
     pub fn file(&self, a: &Access, name: &str, v: usize, mtime: i64) -> Result<(fs::File, Meta)> {
         let exp = name.split('/').next().ok_or(MISSING)?;
         if !self.matches(exp, v) {
@@ -762,6 +966,64 @@ mod tests {
             )
             .is_ok());
         assert!(x.file(&access, "demo/raw/private.csv", 0, 0).is_err());
+    }
+    #[test]
+    fn mirror_checks_real_absence_and_scope() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        let a: Access = serde_json::from_value(
+            json!({"id":"test","workspace":root,"root":root,"admin":"owner"}),
+        )
+        .unwrap();
+        fs::create_dir_all(root.join("experiments/demo")).unwrap();
+        fs::create_dir_all(root.join("outputs/demo/empty")).unwrap();
+        fs::create_dir_all(root.join("outputs/demo/Raw")).unwrap();
+        for s in [".secret", "known.csv", "Raw/data.csv", "other.bin"] {
+            fs::write(root.join("outputs/demo").join(s), b"data").unwrap();
+        }
+        let mut scan = Scan {
+            config: Outputs::default(),
+            watcher: notify::recommended_watcher(|_| {}).unwrap(),
+            dirs: Set::new(),
+        };
+        let mut x = Index::default();
+        x.units
+            .insert("demo".into(), scan.unit(root, "demo").unwrap());
+        let private = x.mirror(&a, &Map::new(), true).unwrap();
+        let public = x.mirror(&a, &Map::new(), false).unwrap();
+        assert_eq!(private["units"]["demo"].as_object().unwrap().len(), 3);
+        assert_eq!(public["units"]["demo"].as_object().unwrap().len(), 1);
+        assert!(private["directories"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("demo/empty")));
+        let meta = &private["units"]["demo"]["demo/.secret"];
+        assert!(x
+            .file(&a, "demo/.secret", 0, meta[1].as_i64().unwrap())
+            .is_err());
+        assert!(x
+            .mirror_file(&a, "demo/.secret", meta[1].as_i64().unwrap())
+            .is_ok());
+        let body=serde_json::to_vec(&json!({"rev":"","paths":["demo/gone.csv","demo/new.csv","demo/empty/","demo/known.csv"]})).unwrap();
+        fs::write(root.join("outputs/demo/new.csv"), b"new").unwrap();
+        fs::remove_file(root.join("outputs/demo/known.csv")).unwrap();
+        assert_eq!(
+            x.verify(&a, true, &body).unwrap()["absent"],
+            json!(["demo/gone.csv"])
+        );
+        for invalid in ["demo/../escape", "demo/RAW/foo", "/absolute", "demo/./a"] {
+            let b = serde_json::to_vec(&json!({"rev":"","paths":[invalid]})).unwrap();
+            assert!(x.verify(&a, true, &b).is_err());
+        }
+        x.revision = "new".into();
+        assert!(x.verify(&a, true, &body).is_err());
+        x.revision.clear();
+        x.broken = true;
+        assert!(x.verify(&a, true, &body).is_err());
+        x.broken = false;
+        fs::rename(root.join("outputs"), root.join("offline")).unwrap();
+        assert!(x.verify(&a, true, &body).is_err());
+        assert!(x.mirror(&a, &Map::new(), true).is_err());
     }
     #[test]
     fn frozen_and_current_files_never_mix() {

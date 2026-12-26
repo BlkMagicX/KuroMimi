@@ -116,7 +116,7 @@ def native(binary, root, port):
             call("published_read",fail=True,**dict(args,experiment="past"))
             call("published_read",fail=True,**dict(args,id="other"))
             assert Path(call("native_preview",**args)["path"]).read_bytes()==b"image"
-            assert call("review_sync",**area)["total"]==1
+            assert call("review_sync",**area)["total"]==2
             call("preview_changes",**area)
             assert not local.exists()
             files=root/"workspace/outputs"
@@ -140,19 +140,21 @@ def native(binary, root, port):
             assert "+new text" in patch and "-old text" in patch
             patchfile=call("native_preview",**view,path=doc,action="diff",listing=listed["listing"])
             assert Path(patchfile["path"]).read_text()==patch
-            assert "4 updates" in call("sync_outputs",**area)["output"]
+            assert "5 updates" in call("sync_outputs",**area)["output"]
             assert (local/path).read_bytes()==b"image" and (local/"study/data.png").read_bytes()==part
-            assert not (local/"study/raw").exists() and not (local/"past").exists()
+            assert not (local/"study/raw").exists() and (local/"past/report/conclusion.md").read_text()=="original"
             assert not call("review_sync",**area)["changes"]
             assert "0 updates" in call("sync_outputs",**area)["output"]
             (files/doc).unlink()
             for _ in range(70):
-                if call("review_sync",**area)["total"]==3:break
+                if call("review_sync",**area)["total"]==4:break
                 time.sleep(.1)
-            assert call("review_sync",**area)["total"]==3
+            assert call("review_sync",**area)["total"]==4
             call("published_read",fail=True,**view,listing=listed["listing"],path=doc)
-            call("sync_outputs",**area)
+            assert call("review_sync",**area)["removals"]==[doc]
             assert (local/doc).read_text()=="new text\n"
+            call("sync_outputs",**area)
+            assert not (local/doc).exists()
             assert not (root/"home/private/transfer.json").exists()
             # Run the native scheduled command in the same disposable profile.
             import shutil
@@ -185,15 +187,80 @@ def native(binary, root, port):
                 docs=call("published_files",**view)
                 assert {f["path"] for f in docs["files"] if f["path"].lower().endswith((".htm",".html"))}=={"study/page.html","study/fig/one/graph.HTML","study/tab/sheet.htm","study/report/index.html"}
                 (files/doc).write_text("updated after sync\n")
-                wait_for(lambda:(local/doc).read_text()=="updated after sync\n")
+                wait_for(lambda:(local/doc).exists() and (local/doc).read_text()=="updated after sync\n")
                 (files/doc).unlink()
                 inventory=root/"home/private/sync-test-scope.files.json"
                 wait_for(lambda:doc not in json.loads(inventory.read_text()))
-                assert (local/doc).read_text()=="updated after sync\n"
+                assert not (local/doc).exists()
+                temp=files/"study/other"
+                (temp/"empty").mkdir(parents=True)
+                (temp/"raw").mkdir()
+                (temp/"raw/no.dat").write_bytes(b"private")
+                (temp/".hidden").write_bytes(b"hidden")
+                (temp/"arbitrary.dat").write_bytes(b"contents")
+                (temp/"no-extension").write_bytes(b"binary")
+                target=local/"study/other"
+                wait_for(lambda:(target/"empty").is_dir() and (target/"no-extension").exists())
+                assert not (target/"raw").exists() and (target/".hidden").read_bytes()==b"hidden"
+                assert (target/"arbitrary.dat").read_bytes()==b"contents"
+                temp.rename(files/"study/moved")
+                moved=local/"study/moved"
+                wait_for(lambda:not target.exists() and (moved/"empty").is_dir())
+                (files/"study/moved/no-extension").rename(files/"study/renamed")
+                wait_for(lambda:(local/"study/renamed").is_file() and not (moved/"no-extension").exists())
+                (moved/"local-only").write_text("keep")
+                shutil.rmtree(files/"study/moved")
+                wait_for(lambda:not (moved/"empty").exists() and not (moved/"arbitrary.dat").exists())
+                assert (moved/"local-only").read_text()=="keep"
+                print("PASS private mirror, nested raw exclusion, empty directories, moves and local-only protection")
                 assert (local/"study/data.png").read_bytes()==part
             finally:
                 watch.terminate()
                 watch.wait(5)
+            (files/"study/renamed").unlink()
+            # A one-time experiment pull or a reconnect must reconcile offline deletions.
+            for _ in range(100):
+                if "study/renamed" in call("review_sync",**area)["removals"]:break
+                time.sleep(.05)
+            call("sync_outputs",**area,experiment="study")
+            assert not (local/"study/renamed").exists()
+            assert (local/"past/report/conclusion.md").read_text()=="original"
+            (files/"study/data.png").unlink()
+            time.sleep(.45)
+            watch=subprocess.Popen(cmd)
+            try:
+                wait_for(lambda:not (local/"study/data.png").exists())
+            finally:
+                watch.terminate()
+                watch.wait(5)
+            # A filtered watch must neither erase other experiments' ledger entries nor
+            # remove their local files, even with a new full snapshot on reconnect.
+            selection=root/"home/private/sync-test-scope.automatic.json"
+            selection.write_text(json.dumps(dict(scope=area,names=["study"])))
+            (files/"past/report/conclusion.md").unlink()
+            (files/"study/check").write_text("selected")
+            time.sleep(.4)
+            watch=subprocess.Popen(cmd)
+            try:
+                wait_for(lambda:(local/"study/check").exists())
+                key="past/report/conclusion.md"
+                assert key in json.loads(inventory.read_text()) and (local/key).is_file()
+            finally:
+                watch.terminate()
+                watch.wait(5)
+                selection.unlink()
+            (files/"past/report/conclusion.md").write_text("original")
+            (files/"study/check").unlink()
+            time.sleep(.4)
+            # An invalid local ledger prevents deletion. Restoring it allows reconciliation.
+            saved=inventory.read_bytes()
+            inventory.write_text("invalid")
+            call("sync_outputs",fail=True,**area)
+            assert (local/"study/check").read_text()=="selected"
+            inventory.write_bytes(saved)
+            call("sync_outputs",**area)
+            assert not (local/"study/check").exists()
+            print("PASS selected scope, reconnect, invalid index and manual reconciliation")
             print("native MCP sessions, scoped previews, batch and incremental sync passed")
         finally:
             proc.stdin.close()

@@ -29,7 +29,7 @@ pub struct Operation {
     local: Vec<Target>,
     related: Vec<String>,
 }
-fn recycle(p: &Path) -> Result<()> {
+pub(crate) fn recycle(p: &Path) -> Result<()> {
     let out = if cfg!(target_os = "macos") {
         let js = r#"ObjC.import('Foundation')
 function run(args){
