@@ -585,10 +585,11 @@ mod workflow_tests {
             &format!(
                 r#"case "$2" in
            list-panes)
-             printf '{alias}\t%s\t%%1\t1\t1\t1\t%s\t\t1\t\tbash\t80\t24\t0\t1\t\t1\n' "$PWD" "$PWD"
-             printf '{alias}\t%s\t%%3\t1\t0\t0\t%s\t\t0\t\tbash\t80\t24\t0\t1\tnvitop\t1\n' "$PWD" "$PWD"
-             printf '{alias}\t%s\t%%2\t1\t0\t0\t/\t\t1\t\tpython\t80\t24\t0\t1\t\t1\n' "$PWD";;
-           capture-pane) echo 'epoch 12';;
+             printf '{alias}\t%s\t%%1\t1\t1\t1\t%s\t\t1\t\tbash\t80\t24\t0\t1\t\t1\t0\n' "$PWD" "$PWD"
+             printf '{alias}\t%s\t%%3\t1\t0\t0\t%s\t\t0\t\tbash\t80\t24\t0\t1\tnvitop\t1\t0\n' "$PWD" "$PWD"
+             printf '{alias}\t%s\t%%2\t1\t0\t0\t/\t\t1\t\tpython\t80\t24\t0\t1\t\t1\t0\n' "$PWD";;
+           capture-pane)
+             if [ "$5" = "-J" ]; then echo 'epoch 12'; else printf 'epoch \n12\n'; fi;;
            *) exit 1;;
         esac"#
             ),
@@ -596,6 +597,10 @@ mod workflow_tests {
         let frame = w.monitor("monitor_frame", &json!({"experiment":n}))?;
         assert_eq!(frame["processes"][0]["command"], "python3");
         assert_eq!(frame["frames"][0]["text"], "epoch 12");
+        assert_eq!(frame["frames"][0]["reflow"], true);
+        let fixed = w.monitor("terminal_output", &json!({"experiment":n}))?;
+        assert_eq!(fixed["frames"][0]["reflow"], false);
+        assert_eq!(fixed["frames"][0]["text"], "epoch \n12");
         assert_eq!(frame["running"], false);
         assert_eq!(frame["tasks"].as_array().unwrap().len(), 1);
         assert_eq!(frame["pane"], "%1");

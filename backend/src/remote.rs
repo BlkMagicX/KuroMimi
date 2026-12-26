@@ -229,17 +229,12 @@ impl Connection {
             op,
             "monitor_frame" | "gpu_status" | "dashboard" | "list_sessions" | "terminal_output"
         );
-        let _exclusive = if matches!(op, "monitor_frame" | "panel_start") {
-            let kind = if op == "panel_start" {
-                "panel_start"
-            } else if a["component"] == "gpu" {
-                "gpu"
-            } else {
-                "terminal"
-            };
+        // Each process already serializes GPU and terminal snapshots on separate
+        // lanes. Other read-only panels must not blank one another's displays.
+        let _exclusive = if op == "panel_start" {
             let lock = crate::sync::lock(
                 &h.root
-                    .join(format!("cache/active-{}-{kind}.lock", h.client)),
+                    .join(format!("cache/active-{}-panel_start.lock", h.client)),
             )?;
             match lock.try_lock() {
                 Ok(()) => Some(lock),

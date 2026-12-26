@@ -1,6 +1,6 @@
 [package]
 name = "kuromimi-mcp"
-version = "0.3.0+9"
+version = "0.3.0+12"
 edition = "2021"
 publish = false
 

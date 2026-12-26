@@ -87,6 +87,7 @@ def common_files():
         "ui/vendor/xterm/xterm.js",
         "ui/vendor/xterm/xterm.css",
         "ui/vendor/xterm/LICENSE",
+        "ui/vendor/xterm/addon-fit-LICENSE",
         "ui/vendor/solid/LICENSE",
         "ui/vendor/render/LICENSE",
         "ui/vendor/controls/openai-LICENSE",

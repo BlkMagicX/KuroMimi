@@ -149,12 +149,12 @@ function panel(sidecar = false) {
             monitor_frame: args.component==='gpu' ? {
               cpu:{threads:32,usedMiB:8192,totalMiB:32768,utilization:13.4},
               devices:[{index:0,name:'RTX A6000',usedMiB:812,totalMiB:49140,utilization:85,temperature:57,power:70,limit:300},{index:1,name:'RTX A6000',usedMiB:21779,totalMiB:49140,utilization:97}],
-              processes:[{pid:42,user:'demo',cpu:19.3,mem:18.8,time:'43:10',script:'sweep.py',command:"python3 -u 'work dir/sweep.py' --seed 17 --labels "+'long-arg-'.repeat(65)+'last',devices:[0,1],gpuUsage:{0:{usedMiB:320,utilization:0},1:{usedMiB:null,utilization:null}}}]
+              processes:window.testJobs ?? [{pid:42,user:'demo',cpu:19.3,mem:18.8,time:'43:10',script:'sweep.py',command:"python3 -u 'work dir/sweep.py' --seed 17 --labels "+'long-arg-'.repeat(65)+'last',devices:[0,1],gpuUsage:{0:{usedMiB:320,utilization:0},1:{usedMiB:null,utilization:null}}}]
             } : {
               experiments:data.experiments,experiment:args.experiment||'alpha',selected:args.experiment||'alpha',connected:true,running:true,
               pane:args.pane||'%1',
               tasks:[{id:'%1',window:'0',command:'python3',finished:!!window.finished,running:!window.finished}],
-              frames:[{cols:80,rows:24,text:window.finished?'epoch 12'+'\n'.repeat(24)+'Pane is dead (status 0)':'epoch 12',cursor:[0,1]}]
+              frames:[window.testTerminal ?? {cols:80,rows:24,text:window.finished?'epoch 12'+'\n'.repeat(24)+'Pane is dead (status 0)':'epoch 12',cursor:[0,1]}]
             },
           }[name] || {};
         return { structuredContent: result };
@@ -349,31 +349,166 @@ function panel(sidecar = false) {
     await page.getByRole('cell',{name:'sweep.py',exact:true}).waitFor();
     await page.locator('.cpu-row').getByText('CPU',{exact:true}).waitFor();
     const metric = name => page.locator('.gpu-jobs td[data-column="'+name+'"]').textContent();
-    assert.equal(await metric('GPU'),'0\n1');
-    assert.equal(await metric('%GPU'),'0%\n整卡 97%');
-    assert.equal(await metric('VRAM'),'320 MiB\n整卡 21.27 GiB');
+    const split = page.getByRole('separator',{name:'调整上下终端高度'});
+    async function checkSplit(percent) {
+      assert.equal(await split.getAttribute('aria-valuenow'),String(percent));
+      const heights = await page.locator('.terminal-pane').evaluateAll(panes=>panes.map(p=>p.getBoundingClientRect().height));
+      assert(Math.abs(heights[0]/(heights[0]+heights[1])*100-percent)<0.3);
+    }
+    await checkSplit(50);
+    const divider = await split.boundingBox();
+    await page.mouse.move(divider.x + 10, divider.y + divider.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(divider.x + 10, divider.y + 85);
+    await page.mouse.up();
+    assert(Number(await split.getAttribute('aria-valuenow')) > 55);
+    await split.dblclick();
+    await checkSplit(50);
+    await split.press('ArrowDown');
+    await checkSplit(54);
+    await page.locator('.device-head button[aria-label="放大"]').click();
+    await page.locator('.device-head button[aria-label="恢复"]').click();
+    await checkSplit(54);
+    await split.dblclick();
+    await checkSplit(50);
+    assert.equal(await metric('GPU'),'0, 1');
+    assert.equal(await metric('GPU%'),'0%, —');
+    assert.equal(await metric('VRAM'),'320 MiB, —');
+    assert(!/整卡|计算资源|COMMAND|300 W/.test(await page.locator('.gpu-screen').innerText()));
     await page.locator('button.gpu-row').last().click();
     assert.equal(await metric('GPU'),'1');
-    assert.equal(await metric('%GPU'),'整卡 97%');
+    assert.equal(await metric('GPU%'),'—');
+    assert.equal(await metric('VRAM'),'—');
     await page.locator('button.gpu-row').last().click();
     assert.match(await page.locator('.cpu-row').innerText(),/8.00 \/ 32.00 GiB/);
-    assert.match(await page.locator('.cpu-row').innerText(),/13.4%/);
-    const cmd=page.locator('.gpu-jobs button.command');
-    await cmd.waitFor();
-    assert.equal(await cmd.textContent(), "python3 -u 'work dir/sweep.py' --seed 17 --labels "+'long-arg-'.repeat(65)+'last');
+    assert.match(await page.locator('.cpu-row').innerText(),/13%/);
+    const cmd=page.locator('.gpu-jobs button.command').first();
+    assert.equal(await cmd.textContent(),'sweep.py');
+    assert.equal(await page.locator('.command-block').count(),0);
     await cmd.click();
     assert.equal(await cmd.getAttribute('aria-expanded'),'true');
-    assert(await cmd.evaluate(el=>el.scrollHeight<=el.clientHeight+1));
+    const full="python3 -u 'work dir/sweep.py' --seed 17 --labels "+'long-arg-'.repeat(65)+'last';
+    assert.equal(await page.locator('.command-block code').textContent(),full);
+    await page.evaluate(()=>Object.defineProperty(navigator,'clipboard',{
+      configurable:true,value:{writeText:async text=>{window.commandCopy=text}}
+    }));
+    await page.getByRole('button',{name:'复制命令',exact:true}).click();
+    assert.equal(await page.evaluate(()=>window.commandCopy),full);
+    await page.evaluate(()=>{delete navigator.clipboard;delete window.commandCopy});
+    assert(await page.locator('.command-block code').evaluate(el=>el.scrollWidth<=el.clientWidth+1));
     await cmd.click();
     assert.equal(await cmd.getAttribute('aria-expanded'),'false');
+    await page.evaluate(()=>{
+      const job={user:'demo',cpu:6.6,mem:5.3,time:'02:41',script:'python',command:'python -c spawn_main',devices:[0,1]};
+      const task={pid:40,started:880,script:'train.py',command:'python -u src/train.py --seed 7'};
+      window.testJobs=[{...job,pid:51,task},{...job,pid:52,task},
+        {...job,pid:60,script:'evaluate.py',command:'python evaluate.py --fold 1',devices:[1],gpuUsage:{1:{usedMiB:2048,utilization:35}}}];
+    });
+    const group=page.locator('.task-group button');
+    await group.waitFor();
+    assert.equal(await group.textContent(),'train.py');
+    assert.equal(await page.locator('.child:visible').count(),0);
+    await group.click();
+    assert.equal(await page.locator('.child:visible').count(),2);
+    await cmd.click();
+    await page.waitForFunction(()=>document.querySelectorAll('.command-block').length===2);
+    await page.evaluate(()=>{window.testJobs[0].cpu=22.8});
+    await page.waitForFunction(()=>document.querySelector('tr[data-pid="51"] td[data-column="CPU%"]').textContent==='22.8');
+    assert.equal(await cmd.getAttribute('aria-expanded'),'true');
+    assert.equal(await group.getAttribute('aria-expanded'),'true');
+    await cmd.click();
+    await page.setViewportSize({width:1300,height:705});
+    await page.mouse.move(10,10);
+    await shot('monitor-expanded');
+    await group.click();
+    await page.mouse.move(10,10);
+    await shot('monitor-group');
+    await page.evaluate(()=>window.testJobs.pop());
+    await page.locator('.gpu-jobs thead').waitFor({state:'hidden'});
+    assert(await group.isVisible());
+    await group.click();
+    assert(await page.locator('.gpu-jobs thead').isVisible());
+    await group.click();
+    await page.setViewportSize({width:400,height:705});
+    await checkSplit(50);
+    assert(await page.locator('.gpu-screen').evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+    await shot('monitor-narrow');
+    await page.setViewportSize({width:1300,height:820});
+    await page.evaluate(()=>{
+      window.testJobs=Array.from({length:14},(_,i)=>({...window.testJobs[0],task:null,pid:101+i}));
+    });
+    await page.locator('tr[data-pid="114"]').waitFor();
+    const jobs=page.locator('.gpu-jobs');
+    assert(await jobs.evaluate(el=>el.scrollHeight>el.clientHeight && el.clientHeight<=210));
+    await jobs.evaluate(el=>el.scrollTop=90);
+    await page.evaluate(()=>window.testJobs[0].cpu=33.3);
+    await page.waitForFunction(()=>document.querySelector('tr[data-pid="101"] td[data-column="CPU%"]').textContent==='33.3');
+    assert.equal(await jobs.evaluate(el=>el.scrollTop),90);
+    await page.evaluate(()=>{window.testJobs=[]});
+    await jobs.waitFor({state:'hidden'});
+    await checkSplit(50);
+    await page.evaluate(()=>{delete window.testJobs});
+    await cmd.waitFor();
+    await checkSplit(50);
+    await page.setViewportSize({width:1536,height:1000});
     await page.locator('.terminal-host .xterm-rows').filter({hasText:'epoch 12'}).waitFor();
     assert.equal(await page.locator('.tmux-label,.task-log,.log-toggle').count(),0);
     assert.equal(await page.getByRole('combobox',{name:'任务窗格'}).count(),0);
+    const log = [
+      '=== PHASE 1 · Extract features and evaluate ===',
+      '[M0 Anchor] Verified baseline on 768 samples',
+      '[M3] Loading weights from /data/models/research/checkpoints/run-2026-12-22/snapshots/9e14a7085d2d34c26f1d/model.safetensors on cuda:0',
+      '[M3] Ready on cuda:0 in 12.8s',
+      'Extract: 100%|████████████████████████████████| 171/171 [01:33<00:00, 1.83it/s]',
+      '[M3] Saved features.npz in 110.7s',
+      '',
+      '=== PHASE 2 · Validation ===',
+      'WARNING: one optional parameter was ignored',
+      '[M3] 验证集评估 · batch 28/50',
+      'Evaluate:  56%|██████████████████              | 28/50 [00:24<00:19, 1.14it/s]',
+      '\x1b[32mConfigured ANSI\x1b[0m',
+    ].join('\n');
+    await page.evaluate(text=>{
+      window.testTerminal={cols:80,rows:24,reflow:true,text};
+      Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async v=>window.copiedLog=v}});
+    },log);
+    const logRows = page.locator('.terminal-host .xterm-rows > div');
+    await logRows.filter({hasText:'Configured ANSI'}).waitFor();
+    const logScreen=page.locator('.terminal-screen:not(.gpu-screen)');
+    async function checkLog(wide) {
+      await page.waitForFunction(wide=>{
+        const screen=document.querySelector('.terminal-screen:not(.gpu-screen)');
+        const grid=screen.querySelector('.xterm-screen');
+        return (wide?grid.clientWidth>1200:grid.clientWidth<600) && grid.clientWidth>screen.clientWidth-34 &&
+          screen.scrollWidth<=screen.clientWidth && grid.textContent.includes('Configured ANSI');
+      },wide);
+      assert.equal((await logRows.allTextContents()).join('').replace(/\s/g,''),log.replace(/\x1b\[\d+m|\s/g,''));
+    }
+    await checkLog(true);
+    assert.equal(await logRows.count(),log.split('\n').length);
+    assert(await logRows.filter({hasText:'Verified'}).locator('span').count()>=2);
+    await shot('terminal-wide');
+    await page.setViewportSize({width:554,height:920});
+    await checkLog(false);
+    assert(await logRows.count()>log.split('\n').length);
+    await page.getByRole('region',{name:'终端',exact:true}).locator('.copy-action').click();
+    assert.equal(await page.evaluate(()=>window.copiedLog),log.replace(/\x1b\[\d+m/g,''));
+    await page.setViewportSize({width:1536,height:1000});
+    await checkLog(true);
+    await page.evaluate(()=>window.testTerminal.text='log line\n'.repeat(80)+'tail one');
+    await logRows.filter({hasText:'tail one'}).waitFor();
+    assert(await logScreen.evaluate(el=>el.scrollTop>0));
+    await logScreen.evaluate(el=>el.scrollTop=100);
+    await page.evaluate(()=>window.testTerminal.text+='\ntail two');
+    await logRows.filter({hasText:'tail two'}).waitFor();
+    assert.equal(await logScreen.evaluate(el=>el.scrollTop),100);
+    await page.evaluate(()=>{delete window.testTerminal; delete navigator.clipboard});
+    console.log('PASS adaptive logs, wide characters, original copy, scroll retention and return to fixed grid');
     await page.evaluate(()=>{window.finished=true});
     await page.locator('.xterm-rows').filter({hasText:'Pane is dead'}).waitFor();
     assert.equal(await page.locator('.terminal-host .xterm-rows > div').count(),2);
     await shot('monitor-fixture');
-    console.log('PASS GPU per-device counters, explicit whole-card fallback and one terminal per experiment');
+    console.log('PASS compact hardware, scoped GPU counters, verified task grouping, resizable 50/50 split and one experiment terminal');
     await tab('Settings');
     const transport=page.getByRole('combobox',{name:'连接方式'});
     assert.equal(await transport.evaluate(el=>el.tagName),'SELECT');
@@ -624,6 +759,11 @@ function panel(sidecar = false) {
     const otherHost = await openPanel('agy/Explore');
     const nextPanel = await openPanel('codex/Sync');
     const lastPanel = await openPanel('agy/Monitor');
+    await lastPanel.locator('.gpu-jobs .command').waitFor();
+    assert.equal(await lastPanel.locator('.terminal-split').getAttribute('aria-valuenow'),'50');
+    assert.equal(await lastPanel.locator('.gpu-jobs td[data-column="GPU%"]').textContent(),'0%, —');
+    await lastPanel.locator('.gpu-jobs .command').click();
+    assert.equal(await lastPanel.locator('.command-block code').textContent(),full);
     for (const [old, current] of [[firstPanel,nextPanel],[otherHost,lastPanel]]) {
       assert(await old.locator('main').isVisible());
       assert(await current.locator('main').isVisible());

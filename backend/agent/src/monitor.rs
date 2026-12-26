@@ -164,16 +164,78 @@ fn command_line(raw: &[u8]) -> Option<(String, String)> {
     Some((script, words.join(" ")))
 }
 
-fn process_args(pid: u32) -> Option<(String, String)> {
+// Only follow Python's own multiprocessing bootstrap. A shared executable or
+// matching script name alone is not evidence that two jobs belong together.
+fn spawn_worker(raw: &[u8]) -> bool {
+    let Ok(cmd) = std::str::from_utf8(raw) else {
+        return false;
+    };
+    let args: Vec<_> = cmd.trim_end_matches('\0').split('\0').collect();
+    let exe = basename(args[0]);
+    (exe.starts_with("python") || exe.starts_with("pypy"))
+        && args.windows(2).any(|a| {
+            a[0] == "-c"
+                && ((a[1].starts_with("from multiprocessing.spawn import spawn_main;")
+                    && args.contains(&"--multiprocessing-fork"))
+                    || a[1].starts_with("from multiprocessing.forkserver import main;"))
+        })
+}
+
+fn process_identity(stat: &str) -> Option<(u32, u64)> {
+    // comm can contain spaces and parentheses. Fields 4 and 22 are ppid and starttime.
+    let mut fields = stat.rsplit_once(')')?.1.split_whitespace();
+    Some((fields.nth(1)?.parse().ok()?, fields.nth(17)?.parse().ok()?))
+}
+
+fn process_args(root: &Path, pid: u32) -> Option<V> {
     use std::io::Read;
-    // Check the opened file, not a separate stat of a PID that could be recycled.
-    let mut file = File::open(format!("/proc/{pid}/cmdline")).ok()?;
-    if file.metadata().ok()?.uid() != unsafe { libc::geteuid() } {
-        return None;
+    let mut current = pid;
+    let mut job = json!({});
+    let mut child_start = u64::MAX;
+    for _ in 0..8 {
+        let dir = root.join(current.to_string());
+        let identity = || process_identity(&fs::read_to_string(dir.join("stat")).ok()?);
+        let Some((parent, start)) = identity() else {
+            break;
+        };
+        if start > child_start {
+            break;
+        }
+        // Check the opened file for each ancestor and recheck PID identity after reading.
+        let Ok(mut file) = File::open(dir.join("cmdline")) else {
+            break;
+        };
+        if file.metadata().ok().map(|m| m.uid()) != Some(unsafe { libc::geteuid() }) {
+            break;
+        }
+        let mut raw = Vec::new();
+        if file.read_to_end(&mut raw).is_err() || identity() != Some((parent, start)) {
+            break;
+        }
+        let Some((script, command)) = command_line(&raw) else {
+            break;
+        };
+        let worker = spawn_worker(&raw);
+        if current == pid {
+            job = json!({"script":script,"command":command,"started":start});
+        } else if !worker {
+            let exe = basename(std::str::from_utf8(&raw).ok()?.split('\0').next()?);
+            if (exe.starts_with("python") || exe.starts_with("pypy") || exe == "torchrun")
+                && script != exe
+                && !script.is_empty()
+            {
+                job["task"] =
+                    json!({"pid":current,"started":start,"script":script,"command":command});
+            }
+        }
+        if !worker || parent <= 1 || parent == current {
+            break;
+        }
+        child_start = start;
+        current = parent;
     }
-    let mut raw = Vec::new();
-    file.read_to_end(&mut raw).ok()?;
-    command_line(&raw)
+    job.get("command")?;
+    Some(job)
 }
 
 // Query the Python library once per sample. No TUI, tmux client, daemon or
@@ -340,9 +402,8 @@ fn gpu(info: &mut V, show_args: bool) {
     }
     if show_args {
         for (&pid, job) in &mut jobs {
-            if let Some((script, command)) = process_args(pid) {
-                job["script"] = json!(script);
-                job["command"] = json!(command);
+            if let Some(V::Object(fields)) = process_args(Path::new("/proc"),pid) {
+                job.as_object_mut().unwrap().extend(fields);
             }
         }
     }
@@ -360,6 +421,15 @@ fn visible_text(text: &str) -> bool {
         }
     }
     false
+}
+fn log_layout(op: &str, alternate: &str, command: &str) -> bool {
+    op == "monitor_frame"
+        && alternate == "0"
+        && !matches!(
+            command.trim_start_matches('-'),
+            "vi" | "vim" | "nvim" | "emacs" | "nano" | "less" | "more" | "man" | "watch"
+                | "top" | "htop" | "btop" | "nvtop" | "tmux" | "screen" | "mc" | "fzf"
+        )
 }
 fn sgr(text: &str) -> String {
     let mut chars = text.chars().peekable();
@@ -388,7 +458,7 @@ impl Workspace {
         format!("km-{:x}", Sha256::digest(scope.as_bytes()))
     }
     fn panes(&self) -> R<BTreeMap<String, Vec<Vec<String>>>> {
-        let fields="session_name session_path pane_id window_active pane_active pane_dead pane_current_path pane_start_path @kuromimi_task @kuromimi_title pane_current_command pane_width pane_height cursor_x cursor_y @forceps_title window_index".split_whitespace().map(|s|format!("#{{{s}}}")).collect::<Vec<_>>().join("\t");
+        let fields="session_name session_path pane_id window_active pane_active pane_dead pane_current_path pane_start_path @kuromimi_task @kuromimi_title pane_current_command pane_width pane_height cursor_x cursor_y @forceps_title window_index alternate_on".split_whitespace().map(|s|format!("#{{{s}}}")).collect::<Vec<_>>().join("\t");
         let mut groups = BTreeMap::<String, Vec<Vec<String>>>::new();
         let aliases: HashMap<_, _> = self
             .active
@@ -404,7 +474,7 @@ impl Workspace {
             }
             // Older Forceps hooks run nvitop under bash. Exclude those panes before
             // ranking, empty-screen fallback, explicit selection and status reporting.
-            if r.len() != 17
+            if r.len() != 18
                 || [9, 10, 15].iter().any(|&i| r[i] == "nvitop")
                 || !r[2]
                     .strip_prefix('%')
@@ -532,25 +602,36 @@ impl Workspace {
             .unwrap()
             .extend(status.as_object().unwrap().clone());
         if let Some(p) = pane.filter(|_| matches!(op, "monitor_frame" | "terminal_output")) {
-            let capture = |id: &str| {
+            let capture = |row: &[String]| -> R<(String, bool)> {
+                let id = row[2].as_str();
+                // Join only tmux soft wraps. Never resize a shared session or send keys.
+                if log_layout(op, &row[17], &row[10]) {
+                    if let Ok(text) = output(
+                        "tmux",
+                        &["capture-pane", "-p", "-e", "-J", "-S", "-120", "-t", id],
+                    ) {
+                        return Ok((sgr(&text), true));
+                    }
+                }
                 output(
                     "tmux",
                     &["capture-pane", "-p", "-e", "-S", "-120", "-t", id],
                 )
-                .map(|text| sgr(&text))
+                .map(|text| (sgr(&text), false))
             };
             let mut p = p;
-            let mut text = capture(&p[2])?;
+            let (mut text, mut reflow) = capture(p)?;
             if selected.is_empty() && p[8] != "1" && !visible_text(&text) {
                 // Only inspect the filtered panes of this experiment. Never change tmux focus.
                 for other in rows.iter().copied() {
                     if other[2] == p[2] {
                         continue;
                     }
-                    if let Ok(candidate) = capture(&other[2]) {
+                    if let Ok((candidate, joined)) = capture(other) {
                         if visible_text(&candidate) {
                             p = other;
                             text = candidate;
+                            reflow = joined;
                             info["pane"] = json!(p[2]);
                             info["running"] = json!(busy(p));
                             break;
@@ -573,7 +654,7 @@ impl Workspace {
                 .iter()
                 .map(|v| v.parse::<u32>())
                 .collect::<Result<Vec<_>, _>>()?;
-            info["frames"] = json!([{"cols":nums[0],"rows":nums[1],"cursor":[nums[2],nums[3]],"gpu":false,"text":text.chars().skip(text.chars().count().saturating_sub(400000)).collect::<String>()}]);
+            info["frames"] = json!([{"cols":nums[0],"rows":nums[1],"reflow":reflow,"cursor":(!reflow).then_some([nums[2],nums[3]]),"gpu":false,"text":text.chars().skip(text.chars().count().saturating_sub(400000)).collect::<String>()}]);
         }
         Ok(info)
     }
@@ -684,6 +765,14 @@ exit 1"#;
 mod tests {
     use super::*;
     #[test]
+    fn join_soft_wraps_only_for_log_snapshots() {
+        assert!(log_layout("monitor_frame", "0", "python3"));
+        assert!(!log_layout("terminal_output", "0", "python3"));
+        assert!(!log_layout("monitor_frame", "1", "python3"));
+        assert!(!log_layout("monitor_frame", "", "bash"));
+        assert!(!log_layout("monitor_frame", "0", "htop"));
+    }
+    #[test]
     fn empty_terminal_ignores_color_and_whitespace() {
         assert!(!visible_text("\x1b[0m  \n\x1b[38;5;2m"));
         assert!(visible_text("\x1b[38;5;2m训练\x1b[0m"));
@@ -709,6 +798,37 @@ mod tests {
         );
         assert!(command_line(b"").is_none());
         assert!(command_line(b"python\0partial").is_none());
+    }
+    #[test]
+    fn multiprocessing_uses_verified_ancestor_only() {
+        let temp = tempfile::tempdir().unwrap();
+        let write = |pid: u32, parent: u32, start: u64, cmd: &[u8]| {
+            let dir = temp.path().join(pid.to_string());
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(
+                dir.join("stat"),
+                format!("{pid} (a ) name) S {parent} {}{start} 0", "0 ".repeat(17)),
+            )
+            .unwrap();
+            fs::write(dir.join("cmdline"), cmd).unwrap();
+        };
+        let worker=b"/env/python\0-c\0from multiprocessing.spawn import spawn_main; spawn_main(pipe_handle=6)\0--multiprocessing-fork\0";
+        write(21, 20, 30, worker);
+        assert!(process_args(temp.path(), 21).unwrap()["task"].is_null());
+        write(20, 19, 29, worker);
+        write(19, 1, 10, b"python3\0-u\0src/train.py\0--token\0private\0");
+        let job = process_args(temp.path(), 21).unwrap();
+        assert_eq!(job["task"]["pid"], 19);
+        assert_eq!(job["task"]["script"], "train.py");
+        assert_eq!(
+            job["task"]["command"],
+            "python3 -u src/train.py --token ***"
+        );
+        assert!(job["command"].as_str().unwrap().contains("spawn_main"));
+        write(19, 1, 31, b"python\0other.py\0");
+        assert!(process_args(temp.path(), 21).unwrap()["task"].is_null());
+        write(21, 20, 30, b"python\0-c\0print(1)\0");
+        assert!(process_args(temp.path(), 21).unwrap()["task"].is_null());
     }
     #[test]
     fn credentials_are_masked_before_transfer() {

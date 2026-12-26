@@ -192,8 +192,9 @@ svg[data-control]{stroke:none;fill:currentColor;flex:none}
 .terminal-split:is(:hover,:active,:focus-visible):after{inset:4px 0;background:var(--dim)}
 .terminal-screen{min-height:0;min-width:0;flex:1;overflow:auto;scrollbar-width:thin;scrollbar-color:color-mix(in srgb,var(--ink) 24%,transparent) transparent;overflow-anchor:none;overscroll-behavior-x:contain;background:var(--control);color:var(--ink);font-family:var(--code);padding:10px 6px 8px;outline-offset:-2px}
 .terminal-viewport{overflow:clip;width:100%}
-.terminal-bar:has(.picker){min-height:32px;padding:0 0 3px;border-bottom:1px solid var(--rule);margin-bottom:6px}
-.terminal-screen:not(.gpu-screen){padding-top:0;background:var(--paper)}
+.terminal-bar:has(.picker){min-height:30px;padding:0 0 2px;border-bottom:1px solid var(--rule)}
+.terminal-bar .picker{min-height:26px;padding-block:2px}
+.terminal-screen:not(.gpu-screen){padding:8px 10px;background:var(--paper);font-family:"JetBrains Mono",var(--code)}
 .terminal-screen .xterm{cursor:text}
 .terminal-screen .xterm-rows{font-variant-ligatures:none}
 @container(max-width:400px){.terminal-screen{padding-inline:3px}}
@@ -217,43 +218,6 @@ svg[data-control]{stroke:none;fill:currentColor;flex:none}
 #confirm button.danger{color:white;background:light-dark(#ce2c31,#c93439)}
 #confirm button.danger:hover{background:#b32329}
 
-.gpu-jobs{width:100%;margin:9px 0 0;container-type:inline-size;color:var(--sub);font:12.5px/1.42 var(--code);user-select:text}
-.gpu-jobs table{border-collapse:collapse;width:100%;table-layout:fixed;font:inherit;text-align:left}
-.gpu-jobs th,.gpu-jobs td{padding:3px 3px 3px 0;vertical-align:top;overflow-wrap:anywhere}
-.gpu-jobs th{color:var(--dim);font-weight:500}
-.gpu-jobs tr{border-bottom:1px solid var(--rule)}
-.gpu-jobs tbody tr:last-child{border-bottom:none}
-.gpu-jobs th:first-child{width:8ch}
-.gpu-jobs th:nth-child(2){width:10ch}
-.gpu-jobs th:nth-child(3){width:5ch}
-.gpu-jobs th:nth-child(4){width:11ch}
-.gpu-jobs th:nth-child(5){width:17ch}
-.gpu-jobs th:nth-child(6),.gpu-jobs th:nth-child(7){width:7ch}
-.gpu-jobs th:nth-child(8){width:11ch}
-.gpu-jobs th:nth-child(9){width:18ch}
-.gpu-jobs td:is([data-column=GPU],[data-column="%GPU"],[data-column=VRAM]){white-space:pre;line-height:18px;color:var(--ink)}
-.gpu-jobs td[data-column=SCRIPT]{color:var(--ink);font-weight:600}
-.gpu-jobs .command{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;white-space:pre-wrap;word-break:break-all;min-height:0;width:100%;padding:0;margin:0;text-align:left;font:inherit;color:var(--ink);border:0;border-radius:2px;user-select:text;cursor:zoom-in}
-.gpu-jobs .command[aria-expanded=true]{display:block;cursor:zoom-out}
-.gpu-jobs small{display:block;font:12px/1.5 var(--font-sans,system-ui);padding-block:4px}
-@container(max-width:920px){
-  .gpu-jobs table,.gpu-jobs tbody,.gpu-jobs thead{display:block}
-  .gpu-jobs tr{display:grid;grid-template-columns:8ch 1fr 5ch 11ch 17ch 7ch 7ch 11ch}
-  .gpu-jobs tr th:nth-child(n){width:auto}
-  .gpu-jobs tr :is(td,th):nth-child(9){grid-column:1/4;min-width:0}
-  .gpu-jobs tr :is(td,th):last-child{grid-column:4/-1;min-width:0}
-}
-@container(max-width:620px){
-  .gpu-jobs thead{display:none}
-  .gpu-jobs tr{grid-template-columns:1fr 1.2fr 1.65fr;gap:0 5px}
-  .gpu-jobs tr td::before{content:attr(data-column);display:block;color:var(--dim);font-size:11px}
-  .gpu-jobs tr td:nth-child(3){grid-column:1}
-  .gpu-jobs tr td:nth-child(8){grid-column:3;grid-row:1}
-  .gpu-jobs tr td:nth-child(9){grid-column:3}
-  .gpu-jobs tr td:last-child{grid-column:1/-1}
-  .gpu-jobs tr td:is([data-column=GPU],[data-column="%GPU"],[data-column=VRAM]){font-size:clamp(10px,3.3cqw,12.5px)}
-}
-
 .check-issues.urgent summary{color:light-dark(#90570d,#e4ba7e)}
 .check-issues pre{margin:2px 0}
 .check-issues p{margin:0 0 8px}
@@ -261,39 +225,84 @@ svg[data-control]{stroke:none;fill:currentColor;flex:none}
 
 /* Device metrics and processes describe the host. Only the lower pane follows tmux. */
 .gpu-screen{font-family:inherit;padding:0 5px 4px;background:transparent;container-type:inline-size}
-.device-panel{font-variant-numeric:tabular-nums}
-.device-head,.gpu-row{display:grid;grid-template-columns:minmax(152px,1.2fr) minmax(138px,1fr) minmax(80px,1fr);column-gap:clamp(12px,3cqi,24px);align-items:center}
-.device-head{padding:1px 6px 4px;color:var(--dim);font-size:12px}
-.gpu-row{width:100%;border:none;padding:7px 6px;background:transparent;text-align:left;font-weight:400;white-space:normal;line-height:17px}
+.device-panel{font-variant-numeric:tabular-nums;display:flex;flex-direction:column;max-height:100%;gap:0}
+.device-head,.gpu-row{display:grid;grid-template-columns:minmax(145px,1fr) minmax(205px,1.45fr) minmax(108px,1fr) 46px 52px 52px;column-gap:clamp(10px,2cqi,30px);align-items:center;text-align:left;padding-inline:5px}
+.device-head{flex:none;font-size:12px;color:var(--dim);border-bottom:1px solid var(--rule)}
+.device-head .terminal-bar{min-height:28px;padding:0;gap:2px}
+.device-head .terminal-bar button{min-height:24px;width:24px;padding:4px}
+.device-head .terminal-bar svg{width:14px;height:14px}
+.gpu-row{width:100%;border:0;padding-block:5px;background:transparent;font-size:12px;font-weight:400;line-height:20px;white-space:nowrap}
 .gpu-row[aria-pressed=true]{background:var(--active)}
-.gpu-identity,.gauge{display:grid;min-width:0;gap:3px;font-size:12px}
-.gpu-identity strong{font-size:13px;font-weight:550;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.gpu-identity span{color:var(--dim);font-size:11.5px}
-.gauge{gap:6px;padding-bottom:2px}
-.gauge-track{height:5px;border-radius:4px;background:color-mix(in srgb,var(--ink) 9%,transparent);overflow:hidden}
+.gpu-identity strong{display:block;font-size:13px;font-weight:550;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.gpu-identity,.gauge{min-width:0}
+.gauge{display:grid;align-items:center;gap:10px;grid-template-columns:minmax(0,1fr) 132px}
+.gauge.usage{grid-template-columns:minmax(0,1fr) 38px}
+.gauge span{grid-column:2;text-align:right}
+.gauge-track{grid-row:1;grid-column:1;height:5px;border-radius:4px;background:color-mix(in srgb,var(--ink) 9%,transparent);overflow:hidden}
 .gauge-track div{height:100%;border-radius:inherit;background:light-dark(#32aa85,#78d8b3);transition:width .25s ease}
 .usage .gauge-track div{background:light-dark(#df9a3c,#efc279)}
 .gauge-track.unknown{opacity:.45}
 @media(prefers-reduced-motion:reduce){.gauge-track div{transition:none}}
 .gpu-note{display:block;padding-block:5px}
-.gpu-jobs thead th{padding-block:5px;font-weight:500}
-.gpu-jobs tbody td{padding-block:5px}
-.gpu-jobs .command{background:transparent}
-@container(max-width:445px){
-  .device-head{display:none}
-  .gpu-row{grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:5px 13px;padding:6px 2px 9px}
-  .gpu-identity{grid-column:1/-1;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap}
-  .gpu-identity span{font-size:11px}
-  .gauge{font-size:11px;gap:4px}
-  .gauge span::before{font-family:var(--font-sans,system-ui);color:var(--dim);margin-right:4px}
+@container(max-width:685px){
+  .gpu-row{grid-template-columns:minmax(0,1fr) minmax(0,.55fr) 40px 48px;gap:4px 8px;padding-block:7px}
+  .gpu-identity{grid-column:1/3}
+  .gpu-row>span{grid-row:1}
+  .gpu-row>span:nth-last-child(2){grid-column:3}
+  .gpu-row>span:last-child{grid-column:4}
+  .gauge{grid-row:2;gap:6px;font-size:11px;grid-template-columns:minmax(0,1fr) auto}
+  .gauge.usage{grid-column:2/-1;grid-template-columns:minmax(0,1fr) auto}
+  .gauge span::before{color:var(--dim);margin-right:4px}
   .memory span::before{content:'显存'}
   .cpu-row .memory span::before{content:'内存'}
   .usage span::before{content:'利用率'}
+  .device-head{grid-template-columns:1fr 52px}
+  .device-head>span:not(:first-child){display:none}
 }
-@container(max-width:315px){
-  .gauge{font-size:10.5px}
-  .gpu-identity strong{font-size:12px}
-  .gpu-identity span{font-size:10px}
+@container(max-width:445px){
+  .gpu-row{grid-template-columns:minmax(0,1fr) 44px 46px}
+  .gpu-identity{grid-column:1}
+  .gpu-row>span:nth-last-child(2){grid-column:2}
+  .gpu-row>span:last-child{grid-column:3}
+  .gauge,.gauge.usage{grid-template-columns:1fr;gap:3px;line-height:15px}
+  .gauge span{grid-column:1;text-align:left;white-space:normal}
+  .gauge-track{grid-row:2}
+}
+
+.gpu-jobs{margin-top:10px;min-height:60px;max-height:210px;overflow:auto;scrollbar-width:thin;overflow-anchor:none;color:var(--sub);font:12.5px/18px var(--code);user-select:text}
+.monitor-stack.zoom .gpu-jobs{max-height:none}
+.gpu-jobs table{border-spacing:0;width:100%;table-layout:fixed;font:inherit;text-align:left}
+.gpu-jobs th,.gpu-jobs td{padding:4px 5px;height:30px;vertical-align:middle;border-bottom:1px solid var(--rule);overflow-wrap:anywhere}
+.gpu-jobs th{position:sticky;top:0;z-index:1;background:var(--paper);color:var(--dim);font-weight:500}
+.gpu-jobs th:first-child{width:10%}
+.gpu-jobs th:nth-child(2){width:12%}
+.gpu-jobs th:nth-child(3){width:8%}
+.gpu-jobs th:nth-child(4){width:10%}
+.gpu-jobs th:nth-child(5){width:15%}
+.gpu-jobs th:nth-child(6),.gpu-jobs th:nth-child(7){width:8%}
+.gpu-jobs th:nth-child(8){width:11%}
+.gpu-jobs td[data-column=USER]{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.gpu-jobs .disclosure{min-height:20px;max-width:100%;border:0;background:transparent;gap:5px;color:var(--ink);font:inherit;font-weight:550;padding:0;vertical-align:middle;text-align:left}
+.gpu-jobs .disclosure span{overflow:hidden;text-overflow:ellipsis}
+.gpu-jobs .disclosure svg{width:11px;height:11px;color:var(--dim)}
+.gpu-jobs .disclosure[aria-expanded=true] svg{transform:rotate(90deg)}
+.gpu-jobs .disclosure:hover span{text-decoration:underline}
+.gpu-jobs .task-group td>span{margin-left:12px;color:var(--dim);font:12px var(--font-sans,system-ui)}
+.gpu-jobs .child{background:var(--hover)}
+.gpu-jobs .command-block{display:flex;align-items:flex-start;gap:12px;color:var(--sub);padding:3px 0 3px 16px}
+.gpu-jobs .command-block code{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;min-width:0;flex:1}
+.gpu-jobs .command-block button{padding:4px;min-height:22px;flex:none;border:0;background:transparent;color:var(--dim)}
+.gpu-jobs .command-block button:hover{color:var(--ink);background:var(--hover)}
+.gpu-jobs .command-block svg{width:14px;height:14px}
+@container(max-width:745px){
+  .gpu-jobs table,.gpu-jobs tbody{display:block}
+  .gpu-jobs thead{display:none}
+  .gpu-jobs tr{display:block;border-bottom:1px solid var(--rule)}
+  .gpu-jobs .process{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));padding:4px 0}
+  .gpu-jobs td{display:block;border:0;height:auto;min-width:0;font-size:11.5px;padding:2px 4px}
+  .gpu-jobs td[data-column]::before{content:attr(data-column);display:block;color:var(--dim);font-size:10.5px}
+  .gpu-jobs .task-group td{padding-block:6px}
+  .gpu-jobs .command-block{padding-left:0}
 }
 
 /* Managed chats use the existing row rhythm, typography and focus colors. */

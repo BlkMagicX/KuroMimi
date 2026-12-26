@@ -1,3 +1,4 @@
+import { FitAddon } from '@xterm/addon-fit';
 import {
   node,
   icon,
@@ -16,6 +17,38 @@ import {
 import { mimi } from './status';
 import { participation } from './activity';
 
+// Style only unformatted logs. A program's own colors can span line breaks.
+function highlightLog(lines: string[]) {
+  const paint = (color: string, word: string) => '\x1b[' + color + 'm' + word + '\x1b[0m';
+  let styled = false;
+  return lines.map(line => {
+    if (line.includes('\x1b[')) {
+      for (const m of line.matchAll(/\x1b\[([\d;:]*)m/g)) styled = !/^(?:0;)*0?$/.test(m[1]);
+      return line;
+    }
+    if (styled) return line;
+    if (/^\s*(?:={3,}|-{3,})\s*\S/.test(line)) return paint('1;35', line);
+    if (/\b(?:error|exception|failed|fatal|traceback)\b/i.test(line)) return paint('31', line);
+    if (/\b(?:warning|warn|deprecated|ignored|not valid)\b/i.test(line)) return paint('33', line);
+    return line.replace(
+      /^\[[^\]\n]{1,32}\]|\b\d{1,3}%\|[^|\n]*\||(?:^|(?<=\s))[/~][^\s]+|\b(?:ready|verified|saved|done|completed|success)\b/gi,
+      word => paint(word.startsWith('[') ? '34' : word.includes('%|') ? '36' : /^[~/]/.test(word) ? '94' : '32', word),
+    );
+  }).join('\n');
+}
+
+// Reserve enough rows for wide characters and a wrap before a double-width cell.
+// xterm determines the exact row count after writing the capture.
+function logRows(text: string, cols: number) {
+  let rows = 0;
+  for (const line of text.split('\n')) {
+    const wide = line.match(/[^\x00-\x7f]/g)?.length || 0;
+    rows += Math.max(1, Math.ceil((line.length + wide) / (wide ? cols - 1 : cols)));
+    if (rows >= 600) return 600;
+  }
+  return rows;
+}
+
 // Only SGR is accepted from a capture. Cursor movement and screen control are local.
 function terminalCapture(frame) {
   const ansi = String(frame.text || '').replace(/\x1b\[[0-9;:]{0,96}m|[\x00-\x09\x0b-\x1f\x7f-\x9f]/g, (code) =>
@@ -24,10 +57,12 @@ function terminalCapture(frame) {
   const plain = ansi.replace(/\x1b\[[0-9;:]*m/g, '');
   const lines = plain.split('\n');
   const cols = Math.min(600, Math.max(2, frame.cols || lines.reduce((n, s) => Math.max(n, s.length), 80)));
-  const cursor = frame.cursor;
+  const cursor = frame.reflow ? null : frame.cursor;
   const y = cursor ? Math.max(0, lines.length - frame.rows) + cursor[1] : -1;
   const rows = Math.min(600, Math.max(1, plain.trimEnd().split('\n').length, y + 1));
-  let display = '\x1b[?25l\x1b[0m\x1b[2J\x1b[H' + ansi.split('\n').slice(0, rows).join('\n') + '\x1b[0m';
+  const source = ansi.split('\n').slice(0, rows);
+  const content = frame.reflow ? highlightLog(source) : source.join('\n');
+  let display = '\x1b[?25l\x1b[0m\x1b[2J\x1b[H' + content + '\x1b[0m';
   if (
     cursor &&
     Number.isInteger(y) &&
@@ -38,92 +73,204 @@ function terminalCapture(frame) {
     cursor[0] < cols
   )
     display += '\x1b[' + (y + 1) + ';' + (cursor[0] + 1) + 'H\x1b[?25h';
-  return { plain: plain.trimEnd(), display, cols, rows, cursorCol: cursor ? cursor[0] + 1 : 0 };
+  return { frame, plain: plain.trimEnd(), display, cols, rows, cursorCol: cursor ? cursor[0] + 1 : 0 };
+}
+
+async function copyText(text: string) {
+  if (agy) {
+    if (!(await AgyHost.copyText(text))) throw Error();
+  } else await navigator.clipboard.writeText(text);
 }
 
 function processTable() {
   const box = node('div', null, 'gpu-jobs'),
     table = node('table'),
     empty = node('small');
-  const columns = ['PID', 'USER', 'GPU', '%GPU', 'VRAM', '%CPU', '%MEM', 'TIME', 'SCRIPT', 'COMMAND'];
+  const columns = ['PID', 'USER', 'GPU', 'GPU%', 'VRAM', 'CPU%', 'MEM%', 'TIME', 'SCRIPT'];
   const head = table.createTHead().insertRow(),
     body = table.createTBody();
   for (const name of columns) {
     const col = node('th', name);
-    if (name === '%GPU') col.title = '该进程的 GPU 计算利用率。标注「整卡」时为全卡利用率。';
-    if (name === 'VRAM') col.title = '该进程占用的显存。标注「整卡」时为全卡已用显存。';
+    if (name === 'GPU%' || name === 'VRAM') col.title = '按 GPU 编号顺序显示进程数据，— 表示无法获取';
     col.scope = 'col';
     head.append(col);
   }
   table.setAttribute('aria-label', '服务器 GPU 计算进程');
   box.append(table, empty);
   let copied = '';
-  function update(rows, devices, selected) {
-    const cards = new Map<number, any>((devices || []).map(d => [d.index, d]));
-    function fields(job) {
-      const ids: number[] = (job.devices || []).filter(id => selected == null || id === selected);
-      const values = (key: string, format: (n:number) => string) => ids.map(id => {
-        const sample = job.gpuUsage?.[id]?.[key];
-        if (Number.isFinite(sample)) return format(sample);
-        // WSL may report a GPU context without any per-process counters.
-        const total = cards.get(id)?.[key];
-        return Number.isFinite(total) ? '整卡 ' + format(total) : '—';
-      }).join('\n') || '—';
-      const sm = values('utilization', n => Math.round(n) + '%');
-      const memory = values('usedMiB', n => n >= 1024 ? (n / 1024).toFixed(2) + ' GiB' : Math.round(n) + ' MiB');
-      return [String(job.pid), job.user, ids.join('\n') || '—', sm, memory, job.cpu, job.mem, job.time, job.script || '—'];
-    }
-    const entries = rows || [];
-    empty.hidden = !!entries.length;
-    empty.textContent = rows == null ? '暂时无法读取 GPU 进程' : '暂无可见的 GPU 计算进程';
-    const lines = [columns.join('\t')];
-    const previous = new Map(Array.from(body.rows, (row) => [row.dataset.pid, row]));
-    for (const [index, job] of entries.entries()) {
-      const key = String(job.pid);
-      let row = previous.get(key);
-      if (!row) {
-        row = document.createElement('tr');
-        row.dataset.pid = key;
-        for (const name of columns) {
-          const cell = row.insertCell();
-          cell.dataset.column = name;
+  const keyOf = job => job.pid + ':' + (job.started ?? '');
+  const expanded = new Set<string>();
+  const cache = new Map<string, HTMLTableRowElement>();
+  function disclosure() {
+    const button = node('button', null, 'disclosure');
+    button.append(icon('right'), node('span'));
+    return button;
+  }
+  function commandBlock(cell: HTMLTableCellElement, command: string) {
+    if (!cell.firstChild) {
+      cell.colSpan = columns.length;
+      const code = node('code'), copy = node('button');
+      copy.title = '复制命令';
+      copy.setAttribute('aria-label', copy.title);
+      copy.append(icon('copy'));
+      copy.onclick = async () => {
+        try {
+          await copyText(code.textContent);
+          copy.replaceChildren(icon('check'));
+          setTimeout(() => copy.replaceChildren(icon('copy')), 1200);
+        } catch {
+          const range = document.createRange();
+          range.selectNodeContents(code);
+          window.getSelection()?.removeAllRanges();
+          window.getSelection()?.addRange(range);
+          info('请用 ⌘C 或 Ctrl+C 复制所选内容。');
         }
-        const show = node('button', null, 'command');
-        show.setAttribute('aria-expanded', 'false');
-        show.onclick = () => {
-          if (!window.getSelection()?.isCollapsed) return;
-          show.setAttribute('aria-expanded', String(show.getAttribute('aria-expanded') !== 'true'));
-        };
-        row.cells[columns.length - 1].append(show);
+      };
+      const block = node('div', null, 'command-block');
+      block.append(code, copy);
+      cell.append(block);
+    }
+    const code = cell.querySelector('code');
+    if (code.textContent !== command) code.textContent = command;
+  }
+  function update(rows, selected) {
+    const entries = rows || [];
+    const top = box.scrollTop;
+    const deviceIds = job => (job.devices || []).filter(id => selected == null || id === selected);
+    function fields(job) {
+      const ids: number[] = deviceIds(job);
+      const values = (key: string, format: (n: number) => string) => {
+        const samples = ids.map(id => job.gpuUsage?.[id]?.[key]);
+        return samples.some(Number.isFinite)
+          ? samples.map(v => Number.isFinite(v) ? format(v) : '—').join(', ')
+          : '—';
+      };
+      return [job.pid, job.user, ids.join(', ') || '—',
+        values('utilization', n => Math.round(n) + '%'),
+        values('usedMiB', n => n >= 1024 ? (n / 1024).toFixed(2) + ' GiB' : Math.round(n) + ' MiB'),
+        job.cpu, job.mem, job.time, job.script || job.command || '—'].map(String);
+    }
+    table.hidden = !entries.length;
+    empty.hidden = rows != null;
+    empty.textContent = rows == null ? '暂时无法读取 GPU 进程' : '';
+    box.hidden = rows != null && !entries.length;
+    const lines = [[...columns, 'COMMAND'].join('\t')];
+    const used = new Set<string>();
+    let index = 0;
+    let showColumns = false;
+    function row(key: string, cls: string, count = 1) {
+      used.add(key);
+      let tr = cache.get(key);
+      if (!tr) {
+        tr = node('tr');
+        for (let i = 0; i < count; i++) tr.insertCell();
+        cache.set(key, tr);
       }
-      previous.delete(key);
-      if (body.rows[index] !== row) body.insertBefore(row, body.rows[index] || null);
+      tr.className = cls;
+      if (body.rows[index] !== tr) body.insertBefore(tr, body.rows[index] || null);
+      index++;
+      return tr;
+    }
+    function toggle(button: HTMLButtonElement, key: string, text: string) {
+      button.setAttribute('aria-expanded', String(expanded.has(key)));
+      if (button.lastChild.textContent !== text) button.lastChild.textContent = text;
+      button.onclick = () => {
+        if (expanded.has(key)) expanded.delete(key);
+        else expanded.add(key);
+        update(rows, selected);
+      };
+    }
+    function process(job, hidden: boolean, child: boolean) {
+      const key = keyOf(job);
+      const tr = row(key, child ? 'process child' : 'process', columns.length);
+      tr.hidden = hidden;
+      if (!hidden) showColumns = true;
+      tr.dataset.pid = job.pid;
       const values = fields(job);
-      lines.push([...values.map(v => String(v).replace(/\n/g, ' / ')), job.command].join('\t'));
-      values.forEach((value, i) => {
-        if (row.cells[i].textContent !== String(value)) row.cells[i].textContent = value;
+      lines.push([...values, job.command].join('\t'));
+      columns.forEach((name, i) => {
+        const cell = tr.cells[i];
+        cell.dataset.column = name;
+        if (name === 'SCRIPT' && job.script && job.command) {
+          let show = cell.querySelector('button');
+          if (!show) {
+            show = disclosure();
+            show.classList.add('command');
+            cell.replaceChildren(show);
+          }
+          toggle(show, key, values[i]);
+          show.title = values[i] + ' · 展开或收起完整命令';
+        } else {
+          if (cell.firstElementChild || cell.textContent !== values[i]) cell.textContent = values[i];
+          cell.title = values[i];
+        }
       });
-      row.cells[0].title = (job.devices || []).map((index) => 'GPU ' + index).join(' · ');
-      const button = row.cells[columns.length - 1].firstElementChild as HTMLButtonElement;
-      button.title = job.script ? '展开或收起完整命令' : '未获取到启动参数，仅显示进程名';
-      if (button.textContent !== job.command) {
-        button.textContent = job.command;
-        button.setAttribute('aria-expanded', 'false');
+      if (!job.script || !job.command) expanded.delete(key);
+      if (expanded.has(key)) {
+        const detail = row('cmd:' + key, 'command-detail');
+        detail.hidden = hidden;
+        commandBlock(detail.cells[0], job.command);
       }
+    }
+    // Use a confirmed parent PID and its start time. Never group by a Python
+    // executable, script basename, user name or device alone.
+    const groups = new Map<string, any[]>();
+    const parents = new Map(entries.map(job => [keyOf(job), job] as const));
+    for (const job of entries) {
+      if (!job.task) continue;
+      const key = keyOf(job.task);
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(job);
+    }
+    const rendered = new Set<string>();
+    for (const job of entries) {
+      const id = keyOf(job.task || job);
+      const children = groups.get(id);
+      if (!children) {
+        process(job, false, false);
+        continue;
+      }
+      if (rendered.has(id)) continue;
+      rendered.add(id);
+      const task = children[0].task;
+      const parent = parents.get(id);
+      const members = parent ? [parent, ...children] : children;
+      const devices = [...new Set(members.flatMap(deviceIds))].join(', ');
+      if (!parent) lines.push([task.pid, job.user, devices, '—', '—', '—', '—', '—', task.script, task.command].join('\t'));
+      const key = 'group:' + id;
+      const cell = row(key, 'task-group').cells[0];
+      cell.colSpan = columns.length;
+      if (!cell.firstChild) cell.append(disclosure(), node('span'));
+      const button = cell.querySelector('button');
+      toggle(button, key, task.script);
+      const summary = children.length + ' 个子进程 · PID ' + task.pid + (devices ? ' · GPU ' + devices : '');
+      if (cell.lastChild.textContent !== summary) cell.lastChild.textContent = summary;
+      button.setAttribute('aria-label', task.script + '，' + summary);
+      const open = expanded.has(key);
+      if (!parent && open) commandBlock(row('task:' + id, 'command-detail').cells[0], task.command);
+      for (const member of members) process(member, !open, true);
+    }
+    table.tHead.hidden = !showColumns;
+    for (const [key, tr] of cache) {
+      if (used.has(key)) continue;
+      expanded.delete(key);
+      tr.remove();
+      cache.delete(key);
     }
     copied = entries.length ? lines.join('\n') : '';
-    previous.forEach((row) => row.remove());
+    box.scrollTop = top;
   }
   return { box, update, text: () => copied };
 }
 
-function devicePanel() {
+function devicePanel(actions: HTMLElement) {
   const box = node('div', null, 'device-panel'),
     list = node('div', null, 'device-list');
   const note = node('small', null, 'gpu-note'),
     jobs = processTable();
   const titles = node('div', null, 'device-head');
-  titles.append(node('span', '计算设备'), node('span', '内存 / 显存'), node('span', '利用率'));
+  titles.append(node('span', '设备'), node('span', '内存 / 显存'), node('span', '利用率'),
+    node('span', '温度'), node('span', '功耗'), actions);
   box.append(titles, list, note, jobs.box);
   let devices = null,
     processes = null,
@@ -150,18 +297,18 @@ function devicePanel() {
   const cpuIdentity = node('div', null, 'gpu-identity');
   const cpuMemory = gauge('memory'), cpuUsage = gauge('usage');
   cpuIdentity.append(cpuName);
-  cpu.append(cpuIdentity, cpuMemory.group, cpuUsage.group);
+  cpu.append(cpuIdentity, cpuMemory.group, cpuUsage.group, node('span', '—'), node('span', '—'));
   cpu.hidden = true;
   list.append(cpu);
   function makeRow(index) {
     const row = node('button', null, 'gpu-row'),
       identity = node('div', null, 'gpu-identity');
     const name = node('strong'),
-      extra = node('span');
+      temp = node('span'), watts = node('span');
     const memory = gauge('memory'),
       usage = gauge('usage');
-    identity.append(name, extra);
-    row.append(identity, memory.group, usage.group);
+    identity.append(name);
+    row.append(identity, memory.group, usage.group, temp, watts);
     row.onclick = () => {
       selected = selected === index ? null : index;
       filter();
@@ -179,7 +326,9 @@ function devicePanel() {
           Boolean,
         );
         name.textContent = id + ' · ' + model;
-        extra.textContent = parts.join(' · ');
+        temp.textContent = d.temperature != null ? Math.round(d.temperature) + '°C' : '—';
+        watts.textContent = d.power == null ? '—' : Math.round(d.power) + ' W';
+        watts.title = power;
         row.title = [name.textContent, ...details, '点击筛选该卡进程，再次点击显示全部'].join(' · ');
         const used = d.usedMiB,
           cap = d.totalMiB;
@@ -196,7 +345,7 @@ function devicePanel() {
     if (!rows.has(selected)) selected = null;
     rows.forEach(({ row }, id) => row.setAttribute('aria-pressed', String(selected === id)));
     const visible = selected == null ? processes : processes?.filter((p) => p.devices?.includes(selected));
-    jobs.update(visible, devices, selected);
+    jobs.update(visible, selected);
     return visible;
   }
   function update(data) {
@@ -209,7 +358,7 @@ function devicePanel() {
       const valid = used != null && total > 0;
       cpuMemory.set(valid ? (used / 1024).toFixed(2) + ' / ' + (total / 1024).toFixed(2) + ' GiB' : '—',
         valid ? 100 * used / total : null);
-      cpuUsage.set(host.utilization == null ? '—' : host.utilization.toFixed(1) + '%', host.utilization);
+      cpuUsage.set(host.utilization == null ? '—' : Math.round(host.utilization) + '%', host.utilization);
       cpu.title = '服务器整体 CPU 利用率和系统内存用量';
     }
     devices = data.devices;
@@ -225,7 +374,6 @@ function devicePanel() {
         item.row.remove();
         rows.delete(id);
       }
-    titles.hidden = !found.size && !host;
     note.hidden = !!found.size;
     if (!found.size) note.textContent = devices == null ? '暂时无法读取设备信息' : '未检测到 NVIDIA GPU';
     filter();
@@ -250,8 +398,10 @@ function monitorPane(title, toggle, chooser = null) {
   const viewport = node('div', null, 'terminal-viewport');
   viewport.append(host);
   screen.append(viewport, empty);
-  pane.append(bar, screen);
+  if (chooser) pane.append(bar);
+  pane.append(screen);
   let usedCols = 0;
+  let addon: FitAddon;
   let term = null,
     last = null,
     writing = false,
@@ -266,7 +416,7 @@ function monitorPane(title, toggle, chooser = null) {
     button.onclick = fn;
     return button;
   }
-  const devices = chooser ? null : devicePanel();
+  const devices = chooser ? null : devicePanel(bar);
   if (devices) {
     screen.classList.add('gpu-screen');
     screen.replaceChildren(devices.box);
@@ -277,9 +427,7 @@ function monitorPane(title, toggle, chooser = null) {
     const text = picked || term?.getSelection() || devices?.text() || last?.plain;
     if (!text) return;
     try {
-      if (agy) {
-        if (!(await AgyHost.copyText(text))) throw Error();
-      } else await navigator.clipboard.writeText(text);
+      await copyText(text);
       copy.replaceChildren(icon('check'));
       clearTimeout(copyTimer);
       copyTimer = setTimeout(() => copy.replaceChildren(icon('copy')), 1400);
@@ -295,7 +443,8 @@ function monitorPane(title, toggle, chooser = null) {
   });
   copy.classList.add('copy-action');
   const expand = action('放大', 'expand', () => toggle(pane));
-  bar.append(chooser || node('span', title), copy, expand);
+  if (chooser) bar.append(chooser);
+  bar.append(copy, expand);
   bar.ondblclick = (e) => {
     if (!(e.target as Element).closest('button')) toggle(pane);
   };
@@ -341,30 +490,16 @@ function monitorPane(title, toggle, chooser = null) {
       selectionBackground: dark ? '#425570' : '#c6defb',
       ...(dark
         ? {
-            black: '#767676',
-            blue: '#79adff',
-            cyan: '#6bcdd7',
-            green: '#7bd79c',
-            red: '#ff8080',
-            yellow: '#f6cb75',
+            black: '#585b70', red: '#f38ba8', green: '#a6e3a1', yellow: '#f9e2af',
+            blue: '#89b4fa', magenta: '#cba6f7', cyan: '#94e2d5', white: '#cdd6f4',
+            brightBlue: '#99b3ce', brightMagenta: '#cba6f7',
           }
         : {
-            black: '#232426',
-            red: '#b42318',
-            green: '#16733c',
-            yellow: '#915c08',
-            blue: '#215cac',
-            magenta: '#963b9d',
-            cyan: '#08727e',
-            white: '#565962',
-            brightBlack: '#656970',
-            brightRed: '#ce3428',
-            brightGreen: '#16803e',
-            brightYellow: '#996100',
-            brightBlue: '#2669c8',
-            brightMagenta: '#a542a8',
-            brightCyan: '#007485',
-            brightWhite: '#333538',
+            black: '#232426', red: '#d20f39', green: '#287b2b', yellow: '#996100',
+            blue: '#1e66d5', magenta: '#8035ca', cyan: '#087e76', white: '#565962',
+            brightBlack: '#656970', brightRed: '#ce3428', brightGreen: '#16803e',
+            brightYellow: '#996100', brightBlue: '#4e7095', brightMagenta: '#8035ca',
+            brightCyan: '#007485', brightWhite: '#333538',
           }),
     };
     fit();
@@ -394,17 +529,29 @@ function monitorPane(title, toggle, chooser = null) {
     }
     return Math.max(1, end, last.cursorCol);
   }
+  function availableWidth(style: CSSStyleDeclaration) {
+    return screen.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+  }
+  function logColumns(width: number) {
+    host.style.width = Math.floor(width) + 'px';
+    // Only fit columns. The outer scroller owns the entire snapshot history.
+    return Math.min(600, addon.proposeDimensions()?.cols || term.cols);
+  }
   // Keep terminal cells at their natural width. Only the local viewport scrolls.
   function fit() {
     if (!term || !screen.clientWidth || !last) return;
     const style = getComputedStyle(screen);
-    const width = screen.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+    const width = availableWidth(style);
+    if (width > 0 && last.frame.reflow && !writing && last.cols !== logColumns(width)) {
+      render(last.frame);
+      return;
+    }
     if (width <= 0) return;
     const grid = host.querySelector<HTMLElement>('.xterm-screen');
     if (!grid?.offsetWidth) return;
     const cell = grid.offsetWidth / term.cols;
     const natural = Math.ceil(cell * (usedCols || term.cols));
-    viewport.style.width = Math.max(width, natural) + 'px';
+    viewport.style.width = (last.frame.reflow ? width : Math.max(width, natural)) + 'px';
     // Align the first visible row at the tail rather than clipping half a line.
     const height = screen.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom);
     const line = grid.offsetHeight / term.rows;
@@ -431,11 +578,13 @@ function monitorPane(title, toggle, chooser = null) {
       cursorInactiveStyle: 'bar',
       cursorWidth: 1,
       fontSize: 13,
-      lineHeight: 1.3,
+      lineHeight: 1.35,
       minimumContrastRatio: 3,
       linkHandler: null,
       allowProposedApi: false,
     });
+    addon = new FitAddon();
+    term.loadAddon(addon);
     term.open(host);
     term.textarea.readOnly = true;
     term.textarea.setAttribute('aria-label', title + '，只读');
@@ -477,6 +626,7 @@ function monitorPane(title, toggle, chooser = null) {
     usedCols = 0;
     viewport.style.width = '';
     viewport.style.paddingBottom = '';
+    host.style.width = '';
     host.replaceChildren();
     viewport.hidden = false;
     empty.hidden = false;
@@ -496,6 +646,12 @@ function monitorPane(title, toggle, chooser = null) {
     viewport.hidden = false;
     if (writing || dragging || term?.hasSelection()) return;
     const capture = terminalCapture(frame);
+    if (!term) open(capture);
+    const width = availableWidth(getComputedStyle(screen));
+    if (frame.reflow && width > 0) {
+      capture.cols = logColumns(width);
+      capture.rows = logRows(capture.plain, capture.cols);
+    } else host.style.width = '';
     if (last?.display === capture.display && last.cols === capture.cols && last.rows === capture.rows) return;
     const follow = followTail;
     const top = screen.scrollTop,
@@ -504,13 +660,16 @@ function monitorPane(title, toggle, chooser = null) {
     empty.hidden = true;
     copy.disabled = !last.plain;
     writing = true;
-    if (!term) open(capture);
     if (term.cols !== capture.cols || term.rows !== capture.rows) term.resize(capture.cols, capture.rows);
     fit();
     const active = term;
     active.write(capture.display, () => {
       if (term !== active) return;
-      usedCols = occupiedColumns();
+      if (frame.reflow) {
+        const rows = active.buffer.active.cursorY + 1;
+        if (rows < active.rows) active.resize(active.cols, rows);
+      }
+      usedCols = frame.reflow ? active.cols : occupiedColumns();
       fit();
       writing = false;
       screen.scrollTop = follow ? screen.scrollHeight : top;
@@ -565,13 +724,11 @@ function mountMonitor(scope, deliberate = false) {
   stack.hidden = true;
   add(status, stack);
   const pane = content;
-  let ratio = 50,
-    automatic = true;
+  let ratio = 50;
   function toggle(pane) {
     const full = stack.classList.toggle('zoom');
     panes.forEach((p) => p.zoom(full ? pane : null));
     split.hidden = full;
-    if (!full) balance();
   }
   split.tabIndex = 0;
   split.setAttribute('role', 'separator');
@@ -579,30 +736,14 @@ function mountMonitor(scope, deliberate = false) {
   split.setAttribute('aria-label', '调整上下终端高度');
   split.setAttribute('aria-valuemin', '20');
   split.setAttribute('aria-valuemax', '80');
-  function move(value, auto = false) {
-    automatic = auto;
+  function move(value) {
     ratio = Math.max(20, Math.min(80, Math.round(value)));
     stack.style.setProperty('--top', ratio + 'fr');
     stack.style.setProperty('--bottom', 100 - ratio + 'fr');
     split.setAttribute('aria-valuenow', String(ratio));
   }
-  // Give unused GPU space to the terminal until the user moves the divider.
-  const gpuTable = stack.querySelector<HTMLElement>('.device-panel');
-  const gpuBar = stack.querySelector<HTMLElement>('.terminal-bar');
-  function balance() {
-    if (!automatic || stack.hidden || stack.classList.contains('zoom')) return;
-    const height = stack.clientHeight - split.offsetHeight;
-    if (height > 0)
-      move(Math.min(50, Math.ceil((100 * (gpuBar.offsetHeight + gpuTable.offsetHeight + 8)) / height)), true);
-  }
-  // Rebalance on viewport changes, not on each process update or expanded command.
-  let layoutRequest;
-  const layout = new ResizeObserver(() => {
-    cancelAnimationFrame(layoutRequest);
-    layoutRequest = requestAnimationFrame(balance);
-  });
-  layout.observe(stack);
-  move(50, true);
+  move(50);
+  split.title = '拖动调整高度，双击恢复居中';
   split.onpointerdown = (e) => {
     if (e.button === 0) {
       e.preventDefault();
@@ -612,12 +753,9 @@ function mountMonitor(scope, deliberate = false) {
   split.onpointermove = (e) => {
     if (!split.hasPointerCapture(e.pointerId)) return;
     const rect = stack.getBoundingClientRect();
-    move((100 * (e.clientY - rect.top)) / rect.height);
+    move((100 * (e.clientY - rect.top - split.offsetHeight / 2)) / (rect.height - split.offsetHeight));
   };
-  split.ondblclick = () => {
-    automatic = true;
-    balance();
-  };
+  split.ondblclick = () => move(50);
   split.onkeydown = (e) => {
     if (['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(e.key)) {
       e.preventDefault();
@@ -641,13 +779,8 @@ function mountMonitor(scope, deliberate = false) {
     try {
       const data = await call('monitor_frame', { ...scope, component: 'gpu' }, false);
       if (!active() || token !== gpuRevision) return;
-      const initial = !panes[0].pane.dataset.initialized;
       reveal();
       panes[0].render(data);
-      if (initial) {
-        panes[0].pane.dataset.initialized = 'true';
-        balance();
-      }
     } catch {
       if (!active() || token !== gpuRevision) return;
       reveal();
@@ -783,8 +916,6 @@ function mountMonitor(scope, deliberate = false) {
       clearTimeout(timer);
       clearTimeout(gpuTimer);
       observer.disconnect();
-      layout.disconnect();
-      cancelAnimationFrame(layoutRequest);
       document.removeEventListener('visibilitychange', visibility);
       window.removeEventListener('pagehide', hide);
       window.removeEventListener('pageshow', show);

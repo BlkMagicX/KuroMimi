@@ -295,6 +295,15 @@ for raw in sys.stdin:
             reply=json.loads(proc.stdout.readline())["result"]
             assert bool(reply.get("isError"))==fail,(name,str(reply)[:260])
             return reply.get("structuredContent")
+        # A concurrent panel in a different process used to reject both reads.
+        if os.name == "posix":
+            import fcntl
+            for component in ("gpu","terminal"):
+                with (home/f"cache/active-codex-{component}.lock").open("a") as lock:
+                    fcntl.flock(lock,fcntl.LOCK_EX)
+                    snapshot=host("monitor_frame",component=component)
+                    assert ("devices" if component=="gpu" else "frames") in snapshot
+            print("PASS independent monitor snapshots while another client holds legacy locks")
         # Use a private socket even when a developer already has a live study session.
         tmux = shutil.which("tmux")
         if tmux and os.name == "posix":
