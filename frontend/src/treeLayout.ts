@@ -515,14 +515,15 @@ export function contextFlow(
       ? geo.leaves.find((l) => l.version === selected.version && l.experiment === selected.experiment)
       : undefined;
   const empty = { branches, forward, arcs, target: undefined, first: Infinity, last: -1, goal: false };
-  // Schema 2 projects the bound experiment's ancestry, never a mainline
-  // candidate list. With a specific chat, use only its recorded sources.
+  // Experiment preview combines verified ancestry with available results.
+  // A chat instead projects recorded sources only, even for an empty receipt.
   if (!global && target && (data.contextSchema === 2 || target.parent || target.hasChildren)) {
     const path = experimentPath(data, selected, refs);
     for (const leaf of geo.leaves) {
       if (path.has(leaf.experiment) && (leaf !== target || !refs)) forward.add(leaf);
     }
-    if (!refs) return { ...empty, target, first: target.version, last: target.version,
+    if (!refs && (data.contextSchema !== 2 || target.verdict === 'pruned'))
+      return { ...empty, target, first: target.version, last: target.version,
       goal: !!data.goal && target.version === data.versions.length };
   }
   if (
@@ -535,7 +536,9 @@ export function contextFlow(
   const last = selected.version;
   const edition = data.versions[last - 1];
   const evolution = !refs && selected.kind === 'mainline' && selected.doc === 'evolution.md' && last > 1;
-  const limit = data.contextLimits?.[last];
+  // A mainline snapshot's size cap does not constrain on-demand card access.
+  const preview = target && data.contextSchema === 2;
+  const limit = preview ? undefined : data.contextLimits?.[last];
   const focused = target && limit?.byFocus[target.experiment];
   const names = evolution ? edition?.basis || [] : Array.isArray(focused) ? focused : limit?.sources;
   const allowed = names && new Set(names);
@@ -551,7 +554,17 @@ export function contextFlow(
       ? last - 1
       : limit
         ? Math.min(last, ...limit.spine)
-        : 1;
+        : preview ? last : 1;
+  for (const leaf of forward) first = Math.min(first, leaf.version);
+
+  // A stage column blocks the return lane. Use the trunk beyond that row
+  // instead of drawing a peer arc over another experiment or its children.
+  let aboveBarrier = -Infinity, belowBarrier = Infinity;
+  if (target) for (const leaf of geo.leaves) {
+    if (leaf.version !== last || leaf.side !== target.side || !leaf.parent) continue;
+    if (leaf.y < target.y) aboveBarrier = Math.max(aboveBarrier, leaf.y);
+    else belowBarrier = Math.min(belowBarrier, leaf.y);
+  }
   const peers: PositionedLeaf[] = [];
   for (const leaf of geo.leaves) {
     if (
@@ -566,7 +579,9 @@ export function contextFlow(
     } else if (!leaf.included || !data.conclusions?.[leaf.experiment]?.trim()) continue;
     if (evolution && leaf.version >= last) continue;
     if (!refs && allowed && !allowed.has(leaf.experiment)) continue;
-    if (target && leaf.version === last && !forward.size && !target.parent && !target.hasChildren && !leaf.parent && !leaf.hasChildren && leaf.side === target.side) peers.push(leaf);
+    if (target && leaf.version === last && leaf.side === target.side &&
+        !target.parent && !target.hasChildren && !leaf.parent && !leaf.hasChildren &&
+        leaf.y > aboveBarrier && leaf.y < belowBarrier) peers.push(leaf);
     else {
       branches.add(leaf);
       first = Math.min(first, leaf.version);

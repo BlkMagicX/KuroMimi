@@ -65,6 +65,7 @@ def common_files():
         "mcp.json",
         "assets/kuromimi.png",
         "assets/kuromimi.svg",
+        "assets/manual.html",
         "assets/environment.toml",
         "assets/server-authorize.ps1",
         "assets/servers.example.json",

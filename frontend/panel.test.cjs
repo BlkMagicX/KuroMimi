@@ -97,6 +97,10 @@ function panel(sidecar = false) {
       const tool = (params) => {
         const { name, arguments: args } = params;
         calls.push(name);
+        if (name === 'open_manual') {
+          window.manualLaunch = args;
+          return {structuredContent:{opened:true}};
+        }
         if (name === 'monitor_frame' && args.component === 'terminal' && window.journalFixture)
           return {structuredContent:window.journalFixture(args)};
         if (name === 'explore_prepare' && args.action === 'revise') {
@@ -773,6 +777,10 @@ function panel(sidecar = false) {
     await shot('monitor-fixture');
     console.log('PASS compact hardware, scoped GPU counters, verified task grouping, resizable 50/50 split and one experiment terminal');
     await tab('Settings');
+    await page.getByRole('button',{name:'打开操作手册'}).click();
+    await page.waitForFunction(()=>window.manualLaunch && !document.querySelector('main').inert);
+    assert.deepEqual(await page.evaluate(()=>Object.keys(window.manualLaunch).sort()),['panelModule','panelSession']);
+    console.log('PASS Settings opens the local manual without workspace arguments');
     const transport=page.getByRole('combobox',{name:'连接方式'});
     assert.equal(await transport.evaluate(el=>el.tagName),'SELECT');
     await transport.selectOption('windows-wsl');

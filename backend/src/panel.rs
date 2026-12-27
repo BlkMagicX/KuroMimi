@@ -464,6 +464,19 @@ impl Host {
             crate::settings::identity(self)?;
         }
         match name {
+            "open_manual" => {
+                // Only the leased app can launch the bundled page. No user-supplied path or URL.
+                let assets = self.plugin.join("assets");
+                let page = assets.join("manual.html");
+                if assets.is_symlink()
+                    || !fs::symlink_metadata(&page).is_ok_and(|m| m.is_file() && m.len() > 0)
+                {
+                    return Err("操作手册缺失或不完整，请重新安装当前客户端插件。".into());
+                }
+                crate::desktop::launch(page.to_str().ok_or("无法识别操作手册路径。")?)
+                    .map_err(|_| "请检查系统默认浏览器能否打开本地 HTML 文件。")?;
+                Ok(Some(result(json!({"opened":true}))))
+            }
             "context_budget" => {
                 if !panel_request || module != "Explore" {
                     return Err("请从探索页查看上下文预算。".into());

@@ -526,13 +526,20 @@ export function SpineLeafCanvas(props: SpineLeafCanvasProps) {
             </defs>
 
             {geo.leaves.map((leaf) => {
-              const direction = createMemo(() =>
-                leaf === flow().target || (leaf.version === limit() && flow().forward.has(leaf))
-                  ? ' km-flow'
-                  : flow().branches.has(leaf)
-                    ? ' km-flow km-reverse' + (manual(leaf.experiment) ? ' km-manual' : '')
-                    : '',
-              );
+              const direction = createMemo(() => {
+                const { target, forward, branches } = flow();
+                if (leaf === target) {
+                  if (routeOnlyManual()) return ' km-flow km-manual';
+                  return leaf.parent && visiblePath().has(leaf.parent) ? ' km-flow km-upstream' : ' km-flow';
+                }
+                if (forward.has(leaf)) {
+                  const reverse = leaf.version < limit() ? ' km-reverse' : '';
+                  return ' km-flow' + reverse + (manual(leaf.experiment) ? ' km-manual' : ' km-upstream');
+                }
+                if (branches.has(leaf))
+                  return ' km-flow km-reverse' + (manual(leaf.experiment) ? ' km-manual' : '');
+                return '';
+              });
               const x1 = leaf.spineX;
               const y1 = leaf.spineY;
               const x2 = leaf.side === 'right' ? leaf.x : leaf.x + leaf.w;
@@ -545,7 +552,6 @@ export function SpineLeafCanvas(props: SpineLeafCanvasProps) {
                   data-stage={leaf.experiment}
                   data-parent={leaf.parent}
                   opacity={flow().forward.size && !direction() ? 0.25 : 1}
-                  classList={{ 'km-manual': leaf === flow().target && routeOnlyManual() }}
                   class={`km-svg-branch side-${leaf.side} ${highlighted(leaf) ? 'is-highlighted' : leaf.included && leaf.verdict !== 'pruned' ? 'is-muted' : ''}${direction()}`}
                   marker-end="url(#km-link-end)"
                 />
@@ -765,8 +771,12 @@ export function SpineLeafCanvas(props: SpineLeafCanvasProps) {
                     }
                   }}
                 >
-                  <title>{leaf.version < limit() && flow().forward.has(leaf)
-                    ? leaf.experiment + ' · 跨版上游' : leaf.experiment}</title>
+                  <title>{leaf.experiment + (manual(leaf.experiment) ? ' · 按需查阅' :
+                    flow().forward.has(leaf) && leaf !== flow().target
+                      ? leaf.version < limit() ? ' · 跨版上游' : ' · 上游实验'
+                      : related().has(leaf.experiment)
+                        ? focus.refs() ? ' · 已记录来源' : flow().target ? ' · 已纳入，可按需查阅' : ' · 主线来源'
+                        : '')}</title>
                   <rect width={leaf.w} height={leaf.h} rx="12" class="km-node-card" />
                   <rect
                     x="12"

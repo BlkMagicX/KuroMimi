@@ -10,5 +10,7 @@ def verify(call):
         assert not lease(first,'release','a')
         assert not lease(first,'renew','a')
         assert call('panel_start',server='demo',workspace='/demo',panelModule=first,panelSession='a'*32)['structuredContent']['inactive']
+        assert call('open_manual',panelModule=first,panelSession='a'*32)['structuredContent']['inactive']
+        assert call('open_manual',panelModule=second,panelSession='b'*32,path='other.html')['isError']
         assert lease(second,'renew','b')
         assert not lease(second,'release','b')

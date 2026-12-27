@@ -19,7 +19,9 @@ const desktopUpdates = (() => {
     check.title = '检查更新';
     check.setAttribute('aria-label', '检查更新，当前版本 ' + version);
     check.disabled = checking || job() === 'installing';
-    const bar = row(check);
+    const manual = btn('打开操作手册', () => requestTool('open_manual', {}, false), false, 'external');
+    manual.title = '使用默认浏览器打开本机离线手册';
+    const bar = row(check, manual);
     bar.classList.add('release-row');
     box.replaceChildren(bar);
     if (job() === 'done') {

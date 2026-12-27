@@ -321,8 +321,11 @@ main.exploring #content {display:flex;flex-direction:column}
   stroke:var(--tone,var(--sub));
   fill:color-mix(in srgb,var(--tone,var(--sub)) 6%,var(--control));
 }
+.km-tree-svg .km-flow.km-upstream,
 .km-tree-svg .km-svg-leaf-node.is-origin > .km-node-card {
-  stroke: var(--km-pink);
+  stroke: light-dark(#8060d6,#bca5ff);
+}
+.km-tree-svg .km-svg-leaf-node.is-origin > .km-node-card {
   stroke-width: 2;
 }
 .km-tree-svg g.is-selected > .km-node-card {

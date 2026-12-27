@@ -143,7 +143,9 @@ const path = require('node:path');
     });
     const toggles = p.locator('.km-node-meta[role=button]');
     await p.locator('.km-svg-leaf-node .km-leaf-title').nth(2).click();
-    assert.equal(await count('.km-peer-flow,.km-svg-branch.is-highlighted'),0);
+    assert.equal(await count('.km-peer-flow'),5);
+    assert.equal(await count('.km-peer-flow.km-manual,.km-svg-branch.is-highlighted'),0);
+    assert.match(await p.locator('.km-svg-leaf-node[data-experiment="a"] title').first().textContent(),/可按需查阅/);
     assert.equal(await count('.km-svg-branch.km-flow[data-stage="c"]'),1);
     assert.notEqual(await p.locator('.km-svg-branch.km-flow[data-stage="c"]')
       .evaluate(edge=>getComputedStyle(edge).strokeDasharray),'none');
@@ -510,11 +512,13 @@ const path = require('node:path');
     const cardFor = name => p.locator('.km-svg-leaf-node[data-experiment="'+name+'"]');
     const stageRoutes = () => p.locator('.km-svg-branch.km-flow').evaluateAll(paths=>paths.map(path=>path.dataset.stage).sort());
     await cardFor('F').locator('.km-leaf-title').click();
-    assert.deepEqual(await stageRoutes(),['F']);
+    assert.deepEqual(await stageRoutes(),['F','old']);
+    assert.equal(await count('.km-upstream.km-reverse[data-stage="old"]'),1);
     assert.equal(await count('.is-origin[data-experiment="old"]'),1);
     await cardFor('C').locator('.km-leaf-title').click();
     assert.equal(await count('.is-origin'),0);
     assert.deepEqual(await stageRoutes(),['A','B','C']);
+    assert.equal(await count('.km-flow.km-upstream[data-stage="B"]'),1);
     await click('.km-chat-jump');
     assert.deepEqual(await stageRoutes(),['B','C']);
     const meter=p.locator('.km-inspector-header + .km-budget .km-budget-toggle');
@@ -527,6 +531,7 @@ const path = require('node:path');
     assert.match(await meter.innerText(),/Codex/);
     await click('.km-chat-jump');
     assert.deepEqual(await stageRoutes(),['A','B','C']);
+    assert.equal(await count('.km-flow.km-upstream[data-stage="B"]'),1);
     await meter.waitFor();
     assert.match(await meter.innerText(),/预计用量.*900.*128,000/s);
     if(await meter.getAttribute('aria-expanded')!=='true')await meter.click();
@@ -585,6 +590,41 @@ const path = require('node:path');
       return r.right<stage.right && r.left>stage.left;
     });
     console.log('PASS horizontal stages, focused path, evidence clearance, menus and folding across views');
+    // An experiment can look up an included result even if the mainline's L0
+    // cap omitted it. Selecting a receipt must then remove all unread peers.
+    await p.evaluate(() => {
+      KuroMimiWorkbench.unmountExploreWorkbench();
+      const {bridge} = window.fixture;
+      delete bridge.getState().exploreTab;
+      const experiments = ['G','I','other','pruned','blank','private'];
+      const versions = [{version:1, experiments:['past','archived'], archived:['archived'], attachments:[]},
+        {version:2, experiments, attachments:[]}];
+      const leaves = Object.fromEntries([...experiments,'past','archived'].map(n =>
+        [n,{verdict:n==='pruned'?'pruned':'support',included:n!=='private',evidence:[]}]));
+      leaves.G.included = false;
+      const conclusions = Object.fromEntries(Object.keys(leaves).map(n => [n,n==='blank'?'':n]));
+      const data = {versions,experiments,leaves,conclusions,contextSchema:2,
+        contextLimits:{2:{sources:[],spine:[2],byFocus:{}}},revision:'peer',role:'full',allowed:true};
+      const chats = [{experiment:'G',binding:'receipt',note:'查阅 I',agents:{
+        codex:{current:[{source:'e:I',kind:'manual'}],latest:[]},
+        antigravity:{current:[],latest:[]}}}];
+      KuroMimiWorkbench.mountExploreWorkbench({bridge,container:document.querySelector('#content'),
+        data,chats,pins:{chat:[],experiment:[]},running:[]});
+    });
+    await cardFor('G').dispatchEvent('click');
+    assert.deepEqual(await sources(),['I','other']);
+    assert.deepEqual(await stageRoutes(),['G','past']);
+    assert.equal(await count('.km-svg-spine-line.km-flow'),1);
+    await click('.km-chat-jump');
+    assert.deepEqual(await sources(),['I']);
+    assert.equal(await count('.km-peer-flow.km-manual'),1);
+    assert.deepEqual(await stageRoutes(),['G']);
+    await click('.km-agent-ref[title^=Antigravity]');
+    assert.equal(await count('.km-flow'),0);
+    await cardFor('past').dispatchEvent('click');
+    assert.deepEqual(await stageRoutes(),['past']);
+    assert.deepEqual(await sources(),[]);
+    console.log('PASS available peers, historical trunk, empty receipt, manual read and edition boundaries');
     assert.deepEqual(errors, []);
     console.log(
       'PASS tree, temporary evidence, preview, delivery scopes, no host calls, viewport and reduced motion',
