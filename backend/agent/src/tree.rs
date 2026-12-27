@@ -1,7 +1,11 @@
 use super::*;
+#[path = "../../src/blocks.rs"]
+mod blocks;
 #[path = "../../src/context_entry.rs"]
 mod context_entry;
+mod continuation;
 pub(crate) mod knowledge;
+mod lineage;
 pub(crate) mod publish;
 pub fn label(s: &str) -> bool {
     matches!(s, "support" | "refute" | "anomaly")
@@ -158,6 +162,10 @@ impl Workspace {
         if !item["experimentId"].is_string() {
             item["experimentId"] = json!(knowledge::identity(&self.id, n));
         }
+        if !item["lineageId"].is_string() {
+            item["lineageId"] = item["experimentId"].clone();
+        }
+        item["version"] = json!(self.past.get(&fold(n)).copied().unwrap_or(self.head));
         if item["included"] != true {
             let p = self.private_card(&item);
             if p.try_exists()? {
@@ -196,6 +204,66 @@ impl Workspace {
         Ok(())
     }
 
+    // A structural continuation remains a child even when its creator opted
+    // out of loading source material. This traversal never grants read access.
+    fn prune_descendants(&self, root: &str) -> R<Vec<String>> {
+        let mut children = std::collections::HashMap::<String, Vec<String>>::new();
+        let edition = |name: &str| self.past.get(&fold(name)).copied().unwrap_or(self.head);
+        let available = |name: &str| {
+            let k = edition(name);
+            k > 0
+                && k <= self.head
+                && valid(name)
+                && self.edition_members(k).contains(&name)
+                && !list(&self.data["versions"][k - 1]["archived"]).any(|v| v == name)
+                && !self.archived.iter().any(|n| n == name)
+                && safe(format!("experiments/{name}")).is_ok_and(|p| p.is_dir())
+        };
+        for (name, row) in self.data["leaves"].as_object().into_iter().flatten() {
+            let edge = &row["continuation"];
+            let Some(parent) = edge["source"].as_str() else {
+                continue;
+            };
+            let k = edition(parent);
+            if k > edition(name)
+                || version(edge, 0)? != k
+                || (k == edition(name)) != (edge["relation"] == "progress")
+                || !available(name)
+                || !available(parent)
+                || row["continuedFrom"] != knowledge::identity(&self.id, parent)
+                || self.data["leaves"][parent]
+                    .get("experimentId")
+                    .is_some_and(|id| id != &row["continuedFrom"])
+                || row
+                    .get("experimentId")
+                    .is_some_and(|id| id != &knowledge::identity(&self.id, name))
+            {
+                continue;
+            }
+            children
+                .entry(parent.to_owned())
+                .or_default()
+                .push(name.clone());
+        }
+        let mut seen = HashSet::from([root.to_owned()]);
+        let mut pending = vec![root.to_owned()];
+        let mut out = vec![];
+        while let Some(parent) = pending.pop() {
+            if let Some(mut next) = children.remove(&parent) {
+                next.sort();
+                for child in next.into_iter().rev() {
+                    if seen.insert(child.clone()) {
+                        pending.push(child);
+                    }
+                }
+            }
+            if parent != root && self.data["leaves"][&parent]["verdict"] != "pruned" {
+                out.push(parent);
+            }
+        }
+        Ok(out)
+    }
+
     fn save_leaf(&mut self, n: &str, a: &V) -> R<V> {
         check(a.get("historyVisible").is_none(), "不支持此操作。")?;
         if let Some(&k) = self.past.get(&fold(n)) {
@@ -203,16 +271,26 @@ impl Workspace {
             check(
                 matches!(self.role, "experiment" | "full")
                     && version(a, 0)? == k
-                    && k > 0 && k < self.head
+                    && k > 0
+                    && k < self.head
                     && self.edition_members(k).contains(&n)
                     && !list(&self.data["versions"][k - 1]["archived"]).any(|x| x == n)
-                    && a["revision"].is_string() && a["revision"] == self.data["revision"],
+                    && a["revision"].is_string()
+                    && a["revision"] == self.data["revision"],
                 "历史实验归属或版本已变化，请刷新后重新核对。",
             )?;
             check(
                 a["verdict"].is_string()
-                    && ["included", "hypothesis", "summary", "knowledge", "evidence", "rawIndex"]
-                        .iter().all(|key| a.get(*key).is_none()),
+                    && [
+                        "included",
+                        "hypothesis",
+                        "summary",
+                        "knowledge",
+                        "evidence",
+                        "rawIndex",
+                    ]
+                    .iter()
+                    .all(|key| a.get(*key).is_none()),
                 "历史实验只能修改裁决。",
             )?;
         } else {
@@ -225,6 +303,24 @@ impl Workspace {
         }
         let mut leaf = self.leaf(n)?;
         let before = leaf.clone();
+        let pruning = a["verdict"] == "pruned";
+        let descendants = if pruning {
+            self.prune_descendants(n)?
+        } else {
+            vec![]
+        };
+        if a["prunePreview"] == true {
+            check(pruning, "请先选择剪枝。")?;
+            return Ok(json!({"revision":self.data["revision"],"descendants":descendants}));
+        }
+        if pruning && (!descendants.is_empty() || a.get("pruneTargets").is_some()) {
+            check(
+                a["revision"].is_string()
+                    && a["revision"] == self.data["revision"]
+                    && a["pruneTargets"] == json!(descendants),
+                "下游范围已变化，请刷新并重新确认剪枝。",
+            )?;
+        }
         let path = conclusion(n)?;
         if let Some(v) = a["verdict"].as_str().filter(|v| leaf["verdict"] != *v) {
             check(matches!(v, "active" | "pruned") || label(v), "未知裁决。")?;
@@ -328,11 +424,29 @@ impl Workspace {
                 leaf.as_object_mut().unwrap().remove("knowledge");
             }
         }
+        // Apply the same verdict transition to descendants before the single index write.
+        for child in &descendants {
+            let mut row = self.leaf(child)?;
+            row["verdict"] = json!("pruned");
+            row["included"] = json!(false);
+            row["modified"] = json!(SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis());
+            let fields = row.as_object_mut().unwrap();
+            if let Some(summary) = fields.remove("summary") {
+                fields.insert("previousSummary".into(), summary);
+            }
+            fields.remove("sourceStamp");
+            self.store_leaf(child, row)?;
+        }
         self.store_leaf(n, leaf.clone())?;
         self.persist()?;
+        for child in &descendants {
+            let _ = self.activity("edit", &format!("e:{child}"), "");
+        }
         let _ = self.activity("edit", &format!("e:{n}"), "");
         knowledge::project(self, n, &mut leaf, &text(&path).unwrap_or_default(), false);
-        Ok(json!({"experiment":n,"leaf":leaf,"revision":self.data["revision"]}))
+        Ok(
+            json!({"experiment":n,"leaf":leaf,"revision":self.data["revision"],"pruned":descendants}),
+        )
     }
     #[cfg(test)]
     fn overview(&self) -> R<V> {
@@ -424,6 +538,7 @@ impl Workspace {
                 .count();
             d["pendingCount"] = json!(pending);
         }
+        self.mark_upstream(&mut d["leaves"]);
         d["contextSchema"] = json!(2);
         Ok(d)
     }
@@ -438,13 +553,19 @@ impl Workspace {
         }
     }
     fn documents(&self, a: &V) -> R<V> {
-        check(matches!(get(a, "scope"), "" | "included" | "peers" | "pruned"), "未知查询范围。")?;
+        check(
+            matches!(get(a, "scope"), "" | "included" | "peers" | "pruned"),
+            "未知查询范围。",
+        )?;
         let cap = a["ceiling"].as_u64().unwrap_or(self.head as u64) as usize;
         let k = version(a, cap)?;
         check(
             k <= cap && cap <= self.head && (k > 0 || self.head == 0),
             "请核对对话所属主线。",
         )?;
+        if a["view"] == "upstream" {
+            return self.upstream_view(a, k, cap);
+        }
         if a.get("view").is_some() {
             return self.knowledge(a, k, cap);
         }
@@ -481,7 +602,11 @@ impl Workspace {
                 let meta = &d["leaves"][n];
                 let own_edition = j == cap;
                 let requested = a["experiment"] == n;
-                if meta["verdict"] == "pruned"
+                let bound_focus = requested
+                    && own_edition
+                    && a["boundExperiment"] == n
+                    && a["registration"] == self.id;
+                if (meta["verdict"] == "pruned" && !bound_focus)
                     || (!own_edition && meta["included"] != true)
                     || list(&row["archived"]).any(|x| x == n)
                     || !safe(format!("experiments/{n}"))?.is_dir()
@@ -505,16 +630,40 @@ impl Workspace {
                     leaves.push(context_entry::entry(j as u64, n, &l, &content));
                 }
                 if requested {
-                    if let Some(paths) = l["evidence"].as_array().cloned() {
-                        l["evidence"] = json!(paths
-                            .iter()
-                            .filter(|v| v.as_str().is_some_and(|p| matches!(
-                                get(&l["evidenceState"][p], "status"),
-                                "verified" | "unchanged"
-                            )))
-                            .collect::<Vec<_>>());
+                    // Keep paths and their projected status in lockstep. The private
+                    // evidence index and rejected paths never enter the focus.
+                    let mut paths = Vec::new();
+                    let mut states = json!({});
+                    for path in list(&l["evidence"]).filter_map(V::as_str) {
+                        let state = &l["evidenceState"][path];
+                        if matches!(get(state, "status"), "verified" | "unchanged") {
+                            paths.push(path);
+                            states[path] = json!({"status":state["status"]});
+                        }
                     }
-                    focus = json!({"experimentId":l["experimentId"],"sourceRevision":l["sourceRevision"],"knowledge":l["knowledge"],"needsReview":l["needsReview"],"experiment":n,"version":j,"purpose":l["hypothesis"],"verdict":l["verdict"],"conclusion":content,"evidence":l["evidence"]});
+                    focus = json!({"experimentId":l["experimentId"],"lineageId":l["lineageId"],"continuedFrom":l["continuedFrom"],"continuation":l["continuation"],"sourceRevision":l["sourceRevision"],"knowledge":l["knowledge"],"needsReview":l["needsReview"],"experiment":n,"version":j,"purpose":l["hypothesis"],"verdict":l["verdict"],"conclusion":content,"evidence":paths,"evidenceState":states});
+                    focus["summary"] = l["summary"].clone();
+                    if bound_focus {
+                        self.attach_path(a, cap, &mut focus)?;
+                    } else if a.get("ceiling").is_some() {
+                        // Focused reads by unrelated chats cannot follow this node's private lineage.
+                        focus.as_object_mut().unwrap().remove("continuation");
+                    } else if l["continuation"]["references"] == true {
+                        let prev = get(&l["continuation"], "source");
+                        let parent = version(&l["continuation"], 0)?;
+                        if parent > 0
+                            && parent < j
+                            && self.past.get(&fold(prev)) == Some(&parent)
+                            && self.edition_members(parent).contains(&prev)
+                        {
+                            let old = self.leaf(prev)?;
+                            if old["experimentId"] == l["continuedFrom"] {
+                                let prior = text(&conclusion(prev)?).unwrap_or_default();
+                                focus["priorWork"] = json!({"experiment":prev,"version":parent,"conclusionPreview":prior.chars().take(600).collect::<String>(),
+                                  "evidence":old["evidence"],"readOnly":true});
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -536,7 +685,7 @@ impl Workspace {
         } else {
             get(row, "goal")
         };
-        let mut reply = json!({"contextSchema":2,"version":k,"revision":d["revision"],"current":k==self.head,"updated":get(row,"updated"),"summary":spine.last().map_or("",|s|get(s,"summary")),"manualSummary":!get(row,"summary").is_empty(),"basis":spine.last().map(|s|s["basis"].clone()).unwrap_or(json!([])),"documents":docs,"documentTimes":times,"attachments":row.get("attachments").cloned().unwrap_or(json!([])),"l0":{"goal":goal,"spine":spine,"validLeaves":leaves},"activeExperiments":active});
+        let mut reply = json!({"contextSchema":2,"version":k,"revision":d["revision"],"current":k==self.head,"updated":get(row,"updated"),"summary":spine.last().map_or("",|s|get(s,"summary")),"manualSummary":!get(row,"summary").is_empty(),"basis":spine.last().map(|s|s["basis"].clone()).unwrap_or(json!([])),"documents":docs,"documentTimes":times,"attachmentRevision":row["attachmentRevision"],"attachments":row.get("attachments").cloned().unwrap_or(json!([])),"l0":{"goal":goal,"spine":spine,"validLeaves":leaves},"activeExperiments":active});
         if a.get("experiment").is_some() {
             check(!focus.is_null(), "实验不在可见上下文内。")?;
             reply["experimentDetail"] = focus;
@@ -668,7 +817,9 @@ mod tests {
         }
         w.data["leaves"]["accepted"] = json!({"included":true,"verdict":"support"});
         assert_eq!(w.documents(&json!({}))?["basis"], json!(["accepted"]));
-        assert!(w.save_leaf("b", &json!({"verdict":"support","included":true})).is_err());
+        assert!(w
+            .save_leaf("b", &json!({"verdict":"support","included":true}))
+            .is_err());
         w.save_leaf("b", &json!({"verdict":"support"}))?;
         assert_eq!(w.data["leaves"]["b"]["included"], false);
         w.save_leaf("b", &json!({"included":true}))?;
@@ -693,6 +844,27 @@ mod tests {
         )?;
         let leaf = w.overview()?["leaves"]["a"].clone();
         assert_eq!(leaf["evidence"].as_array().unwrap().len(), 19);
+        let current =
+            json!({"experiment":"a","registration":"demo","boundExperiment":"a","ceiling":3});
+        let focus = w.documents(&current)?["experimentDetail"].take();
+        assert_eq!(
+            focus["evidenceState"]["outputs/a/0.txt"]["status"],
+            "unchanged"
+        );
+        assert_eq!(
+            focus["evidenceState"]["outputs/a/raw/data.bin"]["status"],
+            "verified"
+        );
+        assert_eq!(focus["evidenceState"].as_object().unwrap().len(), 19);
+        fs::write("outputs/a/1.txt", "replacement")?;
+        fs::remove_file("outputs/a/2.txt")?;
+        let filtered = w.documents(&current)?["experimentDetail"].take();
+        assert_eq!(filtered["evidence"].as_array().unwrap().len(), 17);
+        for path in ["outputs/a/1.txt", "outputs/a/2.txt"] {
+            assert!(filtered["evidenceState"].get(path).is_none());
+            assert!(!list(&filtered["evidence"]).any(|v| v == path));
+            fs::write(path, "text")?;
+        }
         let mut claims = vec![
             json!({"statement":"条件".repeat(700),"conditions":"","limitations":"","evidenceRefs":[]});
             25
@@ -753,9 +925,21 @@ mod tests {
         );
         let legacy = json!({"view":"card","experiment":"past","scope":"authorized"});
         assert!(w.documents(&legacy).is_err());
-        assert!(w.save_leaf("past",&json!({"historyVisible":true,"revision":w.data["revision"]})).is_err());
+        assert!(w
+            .save_leaf(
+                "past",
+                &json!({"historyVisible":true,"revision":w.data["revision"]})
+            )
+            .is_err());
         let old = json!({"version":"1","revision":w.data["revision"],"verdict":"refute"});
-        for key in ["included", "hypothesis", "summary", "knowledge", "evidence", "rawIndex"] {
+        for key in [
+            "included",
+            "hypothesis",
+            "summary",
+            "knowledge",
+            "evidence",
+            "rawIndex",
+        ] {
             let mut mixed = old.clone();
             mixed[key] = json!(true);
             assert!(w.save_leaf("accepted", &mixed).is_err());
@@ -771,8 +955,12 @@ mod tests {
         assert_eq!(revised["leaf"]["included"], false);
         assert_eq!(w.data["versions"], versions);
         assert!(w.save_leaf("accepted", &old).is_err());
-        assert!(w.documents(&json!({"view":"card","experiment":"accepted"})).is_err());
-        assert!(w.documents(&json!({"view":"card","experiment":"b","ceiling":2,"version":3})).is_err());
+        assert!(w
+            .documents(&json!({"view":"card","experiment":"accepted"}))
+            .is_err());
+        assert!(w
+            .documents(&json!({"view":"card","experiment":"b","ceiling":2,"version":3}))
+            .is_err());
         assert_eq!(text(&conclusion("accepted")?)?, long);
         Ok(())
     }

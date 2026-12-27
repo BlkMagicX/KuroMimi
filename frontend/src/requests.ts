@@ -1,6 +1,7 @@
 // Share only concurrent reads. Never retain a resolved result across a write,
 // a lease change or a workspace switch.
 const reads = new Set([
+  'context_budget',
   'explore_state',
   'chat_list',
   'published_files',

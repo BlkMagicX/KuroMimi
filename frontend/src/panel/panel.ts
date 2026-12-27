@@ -1175,7 +1175,7 @@ function renderOverview(list, chats, expanded) {
         if (canEditExperiment())
           item.append(
             moreButton('历史实验 ' + name, (entry) => {
-              entry('继承代码', 'plus', () => views.explore.inheritExperiment(n, name));
+              entry('延续至当前主线', 'plus', () => views.explore.inheritExperiment(n, name));
             }),
           );
       }

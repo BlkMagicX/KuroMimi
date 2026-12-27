@@ -77,6 +77,40 @@ exec "$HELPER" "$mode"
         receipt = call("explore_prepare", action="publish", content=json.dumps(payload))
         call("explore_confirm", **receipt)
         assert (workspace / ".explore/2/mainline.md").read_bytes() == text
+        previous = workspace / ".explore/1/attachments/a.bin"
+        folder = workspace / ".explore/2/attachments"
+        assert (folder/"a.bin").read_bytes() == binary and not previous.samefile(folder/"a.bin")
+        def review(change, source="", target="", files=None, version=2, fail=False):
+            data = dict(version=version, revision=call("explore_state")["revision"],
+                        change=change, source=source, target=target, files=files or {})
+            return call("explore_prepare", action="attachments", content=json.dumps(data), fail=fail)
+        def commit(*args, **kwargs):
+            receipt = review(*args, **kwargs)
+            assert not call("explore_confirm", **receipt).get("contextWarning")
+        review("delete", "a.bin", version=1, fail=True)
+        review("add", files={"A.bin": "YQ=="}, fail=True)
+        review("rename", "a.bin", "../bad", fail=True)
+        review("rename", "a.bin", "Mainline.md", fail=True)
+        commit("add", files={"b.md": "Yg==", "c.bin": send(binary)})
+        assert (folder/"c.bin").read_bytes() == binary
+        first_stamp = call("explore_state")["versions"][1]["attachmentRevision"]
+        review("rename","a.bin","b.md",fail=True)
+        commit("replace", "a.bin", files={"a.bin":send(binary[::-1])})
+        assert (folder/"a.bin").read_bytes() == binary[::-1] and previous.read_bytes() == binary
+        assert call("explore_state")["versions"][1]["attachmentRevision"] != first_stamp
+        commit("rename", "b.md", "note.md")
+        assert (folder/"note.md").read_bytes() == b"b" and not (folder/"b.md").exists()
+        stale = review("delete", "note.md")
+        (folder/"note.md").write_text("external")
+        call("explore_confirm", fail=True, **stale)
+        assert (folder/"note.md").read_text() == "external"
+        (folder/"z.bin").symlink_to(previous)
+        call("explore_confirm", fail=True, **review("add", files={"d.md": "Yg==", "z.bin":"Yw=="}))
+        assert not (folder/"d.md").exists() and previous.read_bytes() == binary
+        (folder/"z.bin").unlink()
+        commit("delete", "note.md")
+        assert not (folder/"note.md").exists()
+        print("PASS signed attachment edits, historical isolation, conflict, rollback and stale file checks")
         # Changes outside the selected document must not invalidate a review.
         revision = call("explore_state")["revision"]
         revised = text + b"\nFinal"
@@ -104,6 +138,13 @@ exec "$HELPER" "$mode"
         (workspace / "experiments/new").mkdir(parents=True)
         call("explore_confirm", fail=True, **receipt)
         assert not (workspace / ".explore/3").exists()
+        (workspace/"experiments/new").rmdir()
+        payload.update(revision=call("explore_state")["revision"], inheritAttachments=["a.bin"])
+        receipt = call("explore_prepare", action="publish", content=json.dumps(payload))
+        call("explore_confirm", **receipt)
+        assert call("explore_state")["versions"][2]["attachments"] == ["a.bin"]
+        assert not (workspace/".explore/3/attachments/c.bin").exists() and (folder/"c.bin").is_file()
+        print("PASS selective inheritance")
     finally:
         proc.stdin.close()
         proc.wait(timeout=8)

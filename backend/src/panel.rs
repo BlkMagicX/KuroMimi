@@ -359,7 +359,7 @@ impl Host {
             a["owner"]=json!(db.query_row("SELECT c.id FROM conversation c JOIN binding b USING(id) WHERE b.agent=? AND b.local=? AND c.server=? AND c.workspace=? AND c.experiment=? AND c.edition=? AND c.registration=? AND c.state='ready'",rusqlite::params![self.client,binding,server,workspace,experiment,context.0,context.1],|r|r.get::<_,String>(0))?);
         }
         a["ceiling"] = json!(context.0);
-        if op != "mainline_read" {
+        if op != "mainline_read" || !theory(&experiment) {
             a["registration"] = json!(context.1);
             a["boundExperiment"] = json!(experiment)
         }
@@ -434,6 +434,8 @@ impl Host {
             if !matches!(
                 name,
                 "run_command"
+                    | "plot_figure"
+                    | "validate_figure"
                     | "write_file"
                     | "start_experiment"
                     | "stop_experiment"
@@ -462,6 +464,29 @@ impl Host {
             crate::settings::identity(self)?;
         }
         match name {
+            "context_budget" => {
+                if !panel_request || module != "Explore" {
+                    return Err("请从探索页查看上下文预算。".into());
+                }
+                let k: u64 = field(&a, "version")?.parse()?;
+                let id = field(&a, "id")?;
+                let focus = a["experiment"].as_str().unwrap_or("");
+                let mut args = json!({"server":a["server"],"workspace":a["workspace"],
+                    "id":id,"version":k,"ceiling":k,"registration":id});
+                if !focus.is_empty() {
+                    args["experiment"] = json!(focus);
+                    args["boundExperiment"] = json!(focus);
+                }
+                let mut reply = remote.read(self,"mainline_read",&args)?.ok_or("上下文不可用。")?;
+                let data = reply["structuredContent"].take();
+                if data["contextSchema"] != 2 || data["version"] != k ||
+                    (!focus.is_empty() && (data["experimentDetail"]["experiment"] != focus ||
+                                            data["experimentDetail"]["version"] != k)) {
+                    return Err("请刷新后核对主线和实验归属。".into());
+                }
+                let (_,mut cursor) = crate::context::snapshot(data,focus)?;
+                Ok(Some(result(cursor["budget"].take())))
+            }
             "theory_review" if panel_request => remote.review_plan(self, &a).map(Some),
             "layout_prepare" | "layout_history" | "layout_ignore" | "layout_confirm"
             | "audit_layout" => remote.layout(self, name, &a).map(Some),

@@ -62,7 +62,7 @@ const path = require('node:path');
           experiment: 'b',
           binding: 'one',
           note: 'Math',
-          agents: { codex: { current: refs, latest: refs }, antigravity: { current: [], latest: [] } },
+          agents: { codex: { current: refs, latest: refs.slice(0,0) }, antigravity: { current: [], latest: [] } },
         },
         { experiment: 'b', binding: 'two', note: 'Old' },
       ];
@@ -100,6 +100,8 @@ const path = require('node:path');
     assert.ok(await count('.km-manual'));
     assert.equal(await count('.km-peer-flow.km-manual[data-source="a"]'), 1);
     assert.equal(await count('.km-context,.km-delivery'),0);
+    await p.locator('.km-agent-ref').first().dispatchEvent('click');
+    assert.equal(await count('.km-peer-flow.km-manual[data-source="a"]'), 1);
     await p.locator('.km-agent-ref').nth(1).dispatchEvent('click');
     assert.equal(await count('.km-flow'), 0);
     await p.locator('.km-chat-jump').nth(1).dispatchEvent('click');
@@ -133,11 +135,19 @@ const path = require('node:path');
           (_,n)=> 'outputs/'+key+'/long-evidence-file-name-'+n+'.md')};
         data.conclusions[key] = '实验结果 '+key;
       }
+      const receipts = data.experiments.filter(n=>n!=='c').map(n=>({source:'e:'+n,kind:'agent'}));
+      const chats = [{experiment:'c',binding:'read',note:'按需阅读',
+        agents:{codex:{current:receipts,latest:receipts}}}];
       KuroMimiWorkbench.mountExploreWorkbench({bridge,container:document.querySelector('#content'),data,
-        chats:[],pins:{chat:[],experiment:[]},running:[]});
+        chats,pins:{chat:[],experiment:[]},running:[]});
     });
     const toggles = p.locator('.km-node-meta[role=button]');
     await p.locator('.km-svg-leaf-node .km-leaf-title').nth(2).click();
+    assert.equal(await count('.km-peer-flow,.km-svg-branch.is-highlighted'),0);
+    assert.equal(await count('.km-svg-branch.km-flow[data-stage="c"]'),1);
+    assert.notEqual(await p.locator('.km-svg-branch.km-flow[data-stage="c"]')
+      .evaluate(edge=>getComputedStyle(edge).strokeDasharray),'none');
+    await click('.km-chat-jump');
     await p.locator('.km-peer-flow').first().waitFor({state:'attached'});
     const sources = () => p.locator('.km-peer-flow').evaluateAll(edges=>edges.map(e=>e.dataset.source).sort());
     const expected = ['a','b','d','e','f'];
@@ -181,6 +191,8 @@ const path = require('node:path');
       KuroMimiWorkbench.unmountExploreWorkbench();
       const {data,bridge}=window.fixture;
       delete bridge.getState().exploreTab;
+      // Legacy clients still receive peer summaries automatically.
+      delete data.contextSchema;
       data.experiments=['lean4_operator_transfer_proof','osft_trace','h_evolution','seqft_order1','seqlora_trace'];
       data.versions[0].experiments=data.experiments;
       data.conclusions={};
@@ -468,6 +480,111 @@ const path = require('node:path');
       }
     }
     console.log('PASS historical experimental verdicts, role permissions and deferred conclusion');
+    // A pruned subtree grows outwards on its own side. Cross-edition continuations never get a lateral edge.
+    await p.setViewportSize({width: 2048, height: 1200});
+    await p.evaluate(() => {
+      KuroMimiWorkbench.unmountExploreWorkbench();
+      const {bridge} = window.fixture;
+      delete bridge.getState().exploreTab;
+      bridge.getState().shared = false;
+      window.advance = [];
+      const base = {kind:'experiment',limit:128000,base:96000,cause:'upstream',used:900,weights:[35,40,15,5,5],priority:[35,40,15,5,5],sizes:[100,200,100,100,50],first:[100,150,100,100,50]};
+      const fallback = bridge.call;
+      bridge.call = async (name,a) => name==='context_budget' ? base : fallback(name,a);
+      bridge.progressExperiment = (version, name) => window.advance.push([version, name]);
+      const names = ['A','B','C','D','E','F'];
+      const leaves = {};
+      const stage = (name, parent, verdict='active') => {
+        leaves[name] = {experimentId:'id-'+name, verdict, evidence:['outputs/'+name+'/test.md']};
+        if (parent) Object.assign(leaves[name],{continuedFrom:'id-'+parent,
+          continuation:{source:parent,version:2,references:true,relation:'progress'}});
+      };
+      stage('A'); stage('B','A','pruned'); stage('C','B','pruned'); stage('D','B','pruned');
+      stage('E','A','support'); stage('F'); stage('old');
+      Object.assign(leaves.F,{continuedFrom:'id-old',continuation:{source:'old',version:1,references:true,relation:'continuation'}});
+      const versions = [{version:1,experiments:['old'],attachments:[]},{version:2,experiments:names,attachments:[]}];
+      KuroMimiWorkbench.mountExploreWorkbench({bridge,container:document.querySelector('#content'),
+        data:{versions,leaves,experiments:names,role:'full',allowed:true,conclusions:{},revision:'stages',contextSchema:2},
+        chats:[{experiment:'C',binding:'sparse',note:'仅直接来源',agents:{codex:{current:[{source:'e:B',kind:'auto'}],latest:[],budget:{...base,used:812,limit:24000,base:undefined,seq:1}},antigravity:{current:[],latest:[]}}}],pins:{chat:[],experiment:[]},running:[]});
+    });
+    const cardFor = name => p.locator('.km-svg-leaf-node[data-experiment="'+name+'"]');
+    const stageRoutes = () => p.locator('.km-svg-branch.km-flow').evaluateAll(paths=>paths.map(path=>path.dataset.stage).sort());
+    await cardFor('F').locator('.km-leaf-title').click();
+    assert.deepEqual(await stageRoutes(),['F']);
+    assert.equal(await count('.is-origin[data-experiment="old"]'),1);
+    await cardFor('C').locator('.km-leaf-title').click();
+    assert.equal(await count('.is-origin'),0);
+    assert.deepEqual(await stageRoutes(),['A','B','C']);
+    await click('.km-chat-jump');
+    assert.deepEqual(await stageRoutes(),['B','C']);
+    const meter=p.locator('.km-inspector-header + .km-budget .km-budget-toggle');
+    assert.match(await meter.innerText(),/Codex 已交付.*812.*24,000/s);
+    await meter.click();
+    assert.match(await p.locator('.km-budget-grid').innerText(),/\+50/);
+    await p.locator('.km-agent-ref[title^=Antigravity]').click();
+    assert.match(await p.locator('.km-budget').innerText(),/暂无/);
+    await click('.km-chat-jump');
+    assert.match(await meter.innerText(),/Codex/);
+    await click('.km-chat-jump');
+    assert.deepEqual(await stageRoutes(),['A','B','C']);
+    await meter.waitFor();
+    assert.match(await meter.innerText(),/预计用量.*900.*128,000/s);
+    if(await meter.getAttribute('aria-expanded')!=='true')await meter.click();
+    assert.match(await p.locator('.km-budget-growth').innerText(),/直接上游.*128,000.*96,000/);
+    console.log('PASS budget header, weighted growth, per-client delivery, no record and preview restore');
+    assert.equal(await count('.km-svg-branch[data-parent]'),3);
+    assert.equal(await count('.km-continuation-jump'),1);
+    const xCenter = async name => cardFor(name).evaluate(el=>el.getBoundingClientRect().x);
+    assert(await xCenter('C') > await xCenter('B') && await xCenter('B') > await xCenter('A'));
+    assert.equal(await xCenter('C'),await xCenter('D'));
+    for (const name of ['A','B','C','D','E']) await cardFor(name).locator('.km-node-meta[role=button]').click();
+    assert.equal(await count('.km-file'),5);
+    assert(await p.locator('.km-svg-leaf-node > .km-node-card,.km-file .km-node-card')
+      .evaluateAll(cards=>cards.map(c=>c.getBoundingClientRect()).every((a,i,all)=>
+        all.every((b,j)=>i===j || a.bottom<=b.top || a.top>=b.bottom || a.right<=b.left || a.left>=b.right))));
+    await cardFor('B').locator('.km-stage-toggle').click();
+    assert.equal(await cardFor('C').count(),0);
+    assert.equal(await cardFor('D').count(),0);
+    assert.deepEqual(await stageRoutes(),['A','B']);
+    await cardFor('B').locator('.km-leaf-title').click({button:'right'});
+    await p.getByRole('menuitem',{name:'继续推进'}).click();
+    assert.deepEqual(await p.evaluate(()=>window.advance),[[2,'B']]);
+    await p.getByRole('button',{name:'紧凑列表'}).click();
+    assert.equal(await count('.km-list-leaf[data-experiment="C"]'),0);
+    await p.getByRole('button',{name:'展开后续实验 · B'}).click();
+    assert.deepEqual(await p.locator('.km-list-leaf').evaluateAll(rows=>rows.map(r=>r.dataset.experiment)),
+      ['A','B','C','D','E','F','old']);
+    await p.locator('.km-list-leaf[data-experiment="C"]').click({button:'right'});
+    await p.getByRole('menuitem',{name:'继续推进'}).click();
+    assert.deepEqual(await p.evaluate(()=>window.advance),[[2,'B'],[2,'C']]);
+    await p.locator('.km-list-leaf[data-experiment="old"]').click({button:'right'});
+    assert.equal(await p.getByRole('menuitem',{name:'继续推进'}).count(),0);
+    await p.evaluate(() => {
+      KuroMimiWorkbench.unmountExploreWorkbench();
+      const {bridge} = window.fixture;
+      delete bridge.getState().exploreTab;
+      const names = Array.from({length:14},(_,i)=>'step-'+i);
+      const leaves = Object.fromEntries(names.map((name,i)=>[name,{experimentId:name,verdict:'active',
+        continuedFrom:names[i-1],continuation:i ? {relation:'progress',source:names[i-1],version:1} : undefined}]));
+      const versions = [{version:1,experiments:names,attachments:[]}];
+      KuroMimiWorkbench.mountExploreWorkbench({bridge,container:document.querySelector('#content'),
+        data:{versions,leaves,experiments:names,role:'full',allowed:true,conclusions:{},revision:'long'},
+        chats:[],pins:{chat:[],experiment:[]},running:[]});
+    });
+    await cardFor('step-13').dispatchEvent('click');
+    await p.waitForFunction(() => {
+      const r=document.querySelector('[data-experiment="step-13"] .km-node-card').getBoundingClientRect();
+      const stage=document.querySelector('.km-svg-scroll').getBoundingClientRect();
+      return r.width>140 && r.right<stage.right && r.left>stage.left;
+    });
+    assert.equal((await stageRoutes()).length,14);
+    await cardFor('step-1').locator('.km-stage-toggle').dispatchEvent('click');
+    await p.waitForFunction(() => {
+      const r=document.querySelector('[data-experiment="step-1"] .km-node-card').getBoundingClientRect();
+      const stage=document.querySelector('.km-svg-scroll').getBoundingClientRect();
+      return r.right<stage.right && r.left>stage.left;
+    });
+    console.log('PASS horizontal stages, focused path, evidence clearance, menus and folding across views');
     assert.deepEqual(errors, []);
     console.log(
       'PASS tree, temporary evidence, preview, delivery scopes, no host calls, viewport and reduced motion',

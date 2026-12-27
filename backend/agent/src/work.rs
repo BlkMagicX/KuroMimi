@@ -495,6 +495,26 @@ impl Workspace {
             ok(&target.display().to_string())
         })
     }
+    fn execution_target<'a>(&self, a: &'a V) -> R<Option<&'a str>> {
+        let bound = get(a, "boundExperiment");
+        let explicit = get(a, "experiment");
+        check(
+            bound.is_empty() || explicit.is_empty() || explicit == bound,
+            "请使用对话绑定的实验。",
+        )?;
+        let name = if !bound.is_empty() { bound } else { explicit };
+        if name.is_empty() {
+            return Ok(None);
+        }
+        check(
+            self.active.iter().any(|v| v == name)
+                && a.get("ceiling")
+                    .is_none_or(|v| *v == self.head && a["registration"] == self.id),
+            "实验已变化。",
+        )?;
+        self.layout("ensure_layout", &json!({"experiment":name}))?;
+        Ok(Some(name))
+    }
     pub fn work(&mut self, op: &str, a: &V) -> R<V> {
         if let Some(k) = a["ceiling"].as_u64() {
             check(
@@ -591,10 +611,14 @@ impl Workspace {
                     self.layout("ensure_layout", a)?;
                     return self.task(op, a, &cmd);
                 }
-                let proc = Command::new("bash")
-                    .args(["-lc", &cmd])
-                    .stdin(Stdio::null())
-                    .output()?;
+                let proc = if let Some(name) = self.execution_target(a)? {
+                    self.execute_step(name, &cmd, monitor::step_label(a, op))?
+                } else {
+                    Command::new("bash")
+                        .args(["-lc", &cmd])
+                        .stdin(Stdio::null())
+                        .output()?
+                };
                 let output = String::from_utf8_lossy(&proc.stdout);
                 if !proc.status.success() {
                     return Err(String::from_utf8_lossy(&proc.stderr)
@@ -662,11 +686,21 @@ impl Workspace {
         if op == "validate_figure" {
             cmd.arg(scripts.join("check_palette.py"));
         }
-        let output = cmd
-            .arg(path)
-            .args(list(&a["arguments"]).filter_map(V::as_str))
-            .stdin(Stdio::null())
-            .output()?;
+        cmd.arg(path)
+            .args(list(&a["arguments"]).filter_map(V::as_str));
+        let output = if let Some(name) = self.execution_target(a)? {
+            let quote =
+                |s: &std::ffi::OsStr| format!("'{}'", s.to_string_lossy().replace('\'', "'\\''"));
+            let command = format!(
+                "PYTHONPATH={} {} {}",
+                quote(scripts.as_os_str()),
+                quote(cmd.get_program()),
+                cmd.get_args().map(quote).collect::<Vec<_>>().join(" ")
+            );
+            self.execute_step(name, &command, monitor::step_label(a, op))?
+        } else {
+            cmd.stdin(Stdio::null()).output()?
+        };
         check(
             output.status.success(),
             &String::from_utf8_lossy(&output.stderr),

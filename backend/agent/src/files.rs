@@ -112,17 +112,27 @@ impl Workspace {
                 "请核对主线资料范围。",
             )?;
         }
+        let upstream = if !theory && !get(a,"boundExperiment").is_empty() {
+            cap.map(|k|self.upstream_names(a,k)).unwrap_or_default()
+        }else{HashSet::new()};
+        let from_source = |p:&Path|{
+            let mut parts=p.iter().filter_map(|v|v.to_str()).filter(|s|*s!=".");
+            matches!(parts.next(),Some("experiments"|"outputs"))
+                && parts.next().is_some_and(|e|upstream.contains(e))
+                && parts.all(|s|!s.eq_ignore_ascii_case("raw")&&!s.starts_with(['.','~']))
+                && !p.is_symlink()
+        };
         if let Some(n) = cap {
             check(
                 n <= self.head
                     && (n > 0 || self.head == 0)
                     && a["registration"] == self.id
-                    && self.visible(&p, n),
+                    && (self.visible(&p, n)||from_source(&p)),
                 "文件不在可见证据范围内。",
             )?;
         }
         let visible = |p: &Path| {
-            (!theory || self.theory_visible(p)) && cap.is_none_or(|n| self.visible(p, n))
+            (!theory || self.theory_visible(p)) && cap.is_none_or(|n| self.visible(p, n)||from_source(p))
         };
         let offset = a["offset"].as_u64().unwrap_or_default() as usize;
         match op {

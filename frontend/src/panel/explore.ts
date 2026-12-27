@@ -1,5 +1,5 @@
 import { readDocument, uploadPublication } from '../publicationUpload';
-import { experimentKey } from '../experimentIdentity';
+import { continuationOptions, continuationPlan, displayExperiment, progressBasis, progressOptions } from '../experimentIdentity';
 import { chooseFiles, fillFiles } from '../controls';
 import { pdfPages } from './render';
 import { renderFile, nativeFirst } from './preview';
@@ -198,28 +198,8 @@ function createHostBridge() {
     renameExperiment,
     changeExperimentLifecycle: (action, name) => changeExperiment(action, name),
     openArchivesDialog: archivedExperiments,
-    inheritHistoricalExperiment: async (version, name) => {
-      const choice=await inheritanceTarget(name);
-      if(!choice)return;
-      const {sources}=choice;
-      const latest = await lineCall('state');
-      const target=experimentKey(choice.target,latest.versions);
-      state.history = latest;
-      updateRole(latest.role);
-      if (!canEditExperiment()) throw Error('当前设备仅可阅读和同步。');
-      if (
-        await commitLine(
-          'inherit',
-          { version, experiment: name, target, sources },
-          '创建「' + target + '」？',
-          '新实验归入当前主线 ' + latest.versions.length + '。',
-        )
-      ) {
-        checks.delete(state);
-        selectExperiment(target);
-        await show('Explore');
-      }
-    },
+    inheritHistoricalExperiment: inheritExperiment,
+    progressExperiment: (version:number, name:string) => inheritExperiment(version, name, true),
     openLocalFolder: (experiment) => call('open_folder', { experiment }),
     toggleLocalSyncExclusion: async (name) => {
       const restore = Boolean(state.sync?.excluded?.includes(name));
@@ -1102,38 +1082,110 @@ async function manageAccess() {
     }
   }
 }
-async function inheritanceTarget(name:string){
-  const form=node('form'),field=input('新实验名',''),paths=node('textarea');
-  const ok=node('button','继续','accent'),back=node('button','取消');
-  form.method='dialog';ok.value='ok';back.type='button';back.onclick=()=>form.closest('dialog').close();
-  field.required=true;
-  paths.placeholder='可选，每行一个代码目录内的相对文件路径';
-  paths.rows=5;
-  form.append(node('h3','继承「'+name+'」'),field,node('p','留空时自动选择源码。不会继承输出、会话或对话。'),paths,row(back,ok));
-  if(!await showForm(form,'继承实验代码') || !field.value.trim())return null;
-  return {target:field.value.trim(),sources:paths.value.split(/\r?\n/).map(p=>p.trim()).filter(Boolean)};
-}
-async function inheritExperiment(n, name) {
-  const choice=await inheritanceTarget(name);
-      if(!choice)return;
-      const {sources}=choice;
-  const data = await lineCall('state');
-  const target=experimentKey(choice.target,data.versions);
+async function inheritExperiment(n:number, name:string, progress = false) {
+  const owner = state;
+  const data = await lineCall('state', {action:'overview'});
+  const head = data.versions.length;
+  if (owner !== state || head !== state.versions.length ||
+    (progress && (!n || n !== head || !data.experiments.includes(name))))
+    throw Error('主线或实验已变化，请重新打开。');
   state.history = data;
-  if (data.versions.length !== state.versions.length) throw Error('主线已变化，请重新打开实验栏。');
   updateRole(data.role);
-  if (!canEditExperiment()) throw Error('当前设备仅可阅读和同步。');
-  if (
-    await commitLine(
-      'inherit',
-      { version: n, experiment: name, target, sources },
-      '创建「' + target + '」？',
-      '新实验归入当前主线 ' + data.versions.length + '。',
-    )
-  ) {
+  if (state.shared || !canEditExperiment()) throw Error('当前设备仅可阅读和同步。');
+
+  const source = displayExperiment(data, name, n);
+  const title = progress ? '推进实验' : '延续实验';
+  const form = node('form'), field = input('实验名称', progress ? '' : source);
+  const paths = node('textarea'), hypothesis = node('textarea'), basis = node('textarea');
+  const ok = node('button', '继续', 'accent'), back = node('button', '取消');
+  form.method = 'dialog';
+  ok.value = 'ok';
+  back.type = 'button';
+  back.onclick = () => form.closest('dialog').close();
+  field.required = true;
+  form.append(node('h3', title),
+    node('p', progress ? '主线 ' + n + ' · 上游实验 ' + source : '主线 ' + n + ' · ' + source + ' → 主线 ' + head));
+  const fields = node('div', null, 'km-form-stack');
+  form.append(fields);
+  if (progress) {
+    field.placeholder = '为新阶段命名';
+    hypothesis.placeholder = '本阶段要解决什么问题？';
+    basis.placeholder = '上游哪些问题还需要进一步验证？';
+    basis.value = progressBasis(data, name);
+    hypothesis.rows = 2;
+    basis.rows = 3;
+    for (const [label, control] of [['实验名称',field],['实验目的',hypothesis],['推进依据',basis]] as const) {
+      const group = node('div');
+      control.setAttribute('aria-label', label);
+      group.append(node('span', label), control);
+      fields.append(group);
+    }
+    assistInput(field, 'name', {extra: () => ({purpose: hypothesis.value})});
+    assistInput(hypothesis, 'purpose', {experiment: name, version: n});
+    fields.append(node('strong','继承内容'));
+    const refresh = () => {
+      const label = field.value.trim().toLowerCase();
+      const duplicate = [...data.experiments, ...data.archived].some(key =>
+        displayExperiment(data, key, head).toLowerCase() === label);
+      field.setCustomValidity(duplicate ? '实验名称已使用，请为新阶段命名。' : '');
+      ok.disabled = !label;
+    };
+    field.oninput = refresh;
+    refresh();
+  } else fields.append(field);
+
+  const options = node('div', null, 'chat-fields');
+  if (progress) {
+    options.style.gridTemplateColumns = 'repeat(auto-fit, minmax(150px, 1fr))';
+    options.style.rowGap = '3px';
+  }
+  const defaults = {...continuationPlan(data, name, n, false), environment:true};
+  const choices = progress ? progressOptions : continuationOptions;
+  const checksByKey = new Map<string, HTMLInputElement>();
+  for (const [key, label] of choices) {
+    const check = node('input');
+    check.type = 'checkbox';
+    check.checked = defaults[key];
+    checksByKey.set(key, check);
+    const item = node('label', null, 'km-row-inline');
+    if (progress) item.style.margin = '0';
+    item.append(check, document.createTextNode(label));
+    options.append(item);
+    if (key === 'code' && !progress) {
+      paths.placeholder = '可选，每行一个实验内的源码相对路径，留空自动选择';
+      paths.rows = 2;
+      options.append(paths);
+      check.onchange = () => {paths.hidden = !check.checked;};
+    }
+  }
+  form.append(options);
+  if (!progress) form.append(node('small','使用独立目录，保留原终端，不复制 raw。新建对话时可选择引用历史消息。'));
+  form.append(row(back,ok));
+
+  while (await showForm(form,title)) {
+    if (owner !== state || state.history.revision !== data.revision) throw Error('工作区或主线已变化，请重试。');
+    const plan = continuationPlan(data, name, n, false, field.value.trim());
+    for (const [key] of continuationOptions) {
+      if (checksByKey.has(key)) plan[key] = checksByKey.get(key)!.checked;
+    }
+    if (plan.code) plan.sources = paths.value.split(/\r?\n/).map(p => p.trim()).filter(Boolean);
+    if (progress) Object.assign(plan, {
+      relation: 'progress', hypothesis: hypothesis.value.trim(), basis: basis.value.trim(),
+      history: false, references: true, purpose: false, environment: checksByKey.get('environment')!.checked,
+    });
+    const items = choices.filter(([key]) => checksByKey.get(key)!.checked).map(([,label]) => label);
+    const question = progress ? '从「' + source + '」推进至「' + plan.label + '」？' : '延续「' + plan.label + '」至主线 ' + head + '？';
+    const detail = '新目录 ' + plan.target + '。' + (items.join('、') || '仅保留来源关系') +
+      (progress ? '。引用上游科研依据，不复制 raw 或私人对话。' : '。新实验从探索中开始。');
+    if (!await commitLine('inherit', {version:n, experiment:name, target:plan.target, continuations:[plan]}, question, detail)) continue;
+    if (owner !== state) return;
     state.filterVersion = 0;
     checks.delete(state);
-    await overview(target);
+    selectExperiment(plan.target);
+    state.exploreTab = {...state.exploreTab, validOnly:false,
+      selected:{kind:'leaf', version:head, experiment:plan.target}};
+    await show('Explore');
+    return;
   }
 }
 async function resultPicker(n, name = '', cite = false) {

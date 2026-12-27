@@ -253,6 +253,7 @@ impl Connection {
                 matches!(
                     k.as_str(),
                     "session" | "experiment" | "component" | "pane" | "planningEdition"
+                        | "journal" | "offset" | "before"
                 ) || k == "id" && a.get("planningEdition").is_some()
             })
         }

@@ -199,6 +199,7 @@ svg[data-control]{stroke:none;fill:currentColor;flex:none}
 .terminal-screen .xterm-rows{font-variant-ligatures:none}
 @container(max-width:400px){.terminal-screen{padding-inline:3px}}
 .terminal-host{width:max-content}
+.terminal-journal{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;font-size:13px;line-height:1.35;font-variant-ligatures:none;tab-size:8;user-select:text}
 .terminal-empty{font-family:var(--font-sans,system-ui)}
 .terminal-host .xterm-viewport{overflow:hidden!important}
 .terminal-host .xterm-helper-textarea{min-height:0;padding:0;border:none}

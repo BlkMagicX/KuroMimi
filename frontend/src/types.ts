@@ -11,6 +11,21 @@ export interface LeafMeta {
   sourceRevision?:string;
   needsReview?:boolean;
   experimentId?:string;
+  displayName?:string;
+  lineageId?:string;
+  continuedFrom?:string;
+  continuation?: {
+    source: string;
+    version: number;
+    history: boolean;
+    references: boolean;
+    relation?: 'progress' | 'continuation';
+    basis?: string;
+    environment?: boolean;
+    sourceRevision?: string;
+  };
+  upstreamChanged?: boolean;
+  upstreamIndirect?: boolean;
   knowledge?:{claims:Claim[];revision:string};
   evidenceState?:Record<string,{revision:string;status:string;id:string}>;
   verdict: Verdict;
@@ -83,10 +98,30 @@ export interface ContextReference {
   version: string;
   turn: string;
 }
+export interface SnapshotBudget {
+  kind:'experiment'|'mainline';
+  used:number;
+  limit:number;
+  sizes:number[];
+  base?:number;
+  maximum?:number;
+  cause?:'mainline'|'upstream'|'ancestors'|'current'|'catalog'|null;
+  hostLimited?:boolean;
+  totalBase?:number;
+  totalMaximum?:number;
+  total?:number;
+  totalLimit?:number;
+  first?:number[];
+  weights?:number[];
+  priority?:number[];
+  deferred?:boolean;
+  at?:number;
+  seq?:number;
+}
 export interface ChatItem {
   activityRank?: number;
   edition?: number;
-  agents?: Record<string, { current: ContextReference[]; latest: ContextReference[] }>;
+  agents?: Record<string, { budget?:SnapshotBudget; current: ContextReference[]; latest: ContextReference[] }>;
   experiment: string;
   note: string;
   binding: string;
@@ -176,6 +211,7 @@ export interface HostBridge {
   renameExperiment: (name: string) => Promise<void>;
   changeExperimentLifecycle: (action: 'archive' | 'recycle' | 'delete', name: string) => Promise<void>;
   openArchivesDialog: () => Promise<void>;
+  progressExperiment: (version: number, name: string) => Promise<void>;
   inheritHistoricalExperiment: (version: number, name: string) => Promise<void>;
   openLocalFolder: (experiment: string) => Promise<void>;
   toggleLocalSyncExclusion: (experiment: string) => Promise<void>;

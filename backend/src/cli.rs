@@ -166,6 +166,12 @@ impl Host {
                 "write_file"
             }
             "run" => {
+                if input == "--experiment" {
+                    if rest.len() != 4 {
+                        return Err("Use run --experiment NAME COMMAND".into());
+                    }
+                    a["experiment"] = json!(rest[2]);
+                }
                 a["command"] = json!(rest.last());
                 "run_command"
             }
@@ -198,9 +204,14 @@ impl Host {
                 op
             }
             "plot" | "check-figure" => {
-                let offset = if input == "--python" { 3 } else { 1 };
-                if offset == 3 {
-                    let py = rest.get(2).ok_or("Missing project interpreter")?;
+                let mut offset = 1;
+                if input == "--experiment" {
+                    a["experiment"] = json!(rest.get(2).ok_or("Missing experiment")?);
+                    offset += 2;
+                }
+                if rest.get(offset).is_some_and(|arg|arg == "--python") {
+                    let py = rest.get(offset + 1).ok_or("Missing project interpreter")?;
+                    offset += 2;
                     a["environment"] = json!(if py == "python3" { "system" } else { py });
                 }
                 a["path"] = json!(rest.get(offset).ok_or("Missing plot script")?);

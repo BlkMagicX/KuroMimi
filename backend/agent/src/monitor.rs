@@ -1,4 +1,5 @@
 use super::*;
+pub(crate) mod terminal;
 use std::collections::BTreeMap;
 fn output(program: &str, args: &[&str]) -> R<String> {
     // In the C locale tmux otherwise replaces tabs and non-ASCII output with underscores.
@@ -333,7 +334,9 @@ fn gpu(info: &mut V, show_args: bool) {
             if let Ok(samples) = output("nvidia-smi", &["pmon", "-c", "1", "-s", "u"]) {
                 for line in samples.lines() {
                     let mut f = line.split_whitespace();
-                    if let (Some(index), Some(pid), Some(_), Some(sm)) = (f.next(), f.next(), f.next(), f.next()) {
+                    if let (Some(index), Some(pid), Some(_), Some(sm)) =
+                        (f.next(), f.next(), f.next(), f.next())
+                    {
                         if let (Ok(index), Ok(pid)) = (index.parse::<u32>(), pid.parse::<u32>()) {
                             sm_samples.insert((index, pid), number(sm));
                         }
@@ -344,7 +347,9 @@ fn gpu(info: &mut V, show_args: bool) {
         rows
     };
     for line in rows.lines() {
-        let mut fields = line.splitn(if info["gpuSource"] == "nvitop" { 5 } else { 4 }, ',').map(str::trim);
+        let mut fields = line
+            .splitn(if info["gpuSource"] == "nvitop" { 5 } else { 4 }, ',')
+            .map(str::trim);
         let uuid = fields.next().unwrap_or_default();
         let Some(pid) = fields.next().and_then(|p| p.parse::<u32>().ok()) else {
             continue;
@@ -353,7 +358,10 @@ fn gpu(info: &mut V, show_args: bool) {
         let utilization = if info["gpuSource"] == "nvitop" {
             number(fields.next().unwrap_or_default())
         } else {
-            indices.get(uuid).and_then(|&id| sm_samples.remove(&(id, pid))).unwrap_or(V::Null)
+            indices
+                .get(uuid)
+                .and_then(|&id| sm_samples.remove(&(id, pid)))
+                .unwrap_or(V::Null)
         };
         let command = fields.next().and_then(process_name).unwrap_or("—");
         let item=jobs.entry(pid).or_insert_with(||json!({"pid":pid,"user":"—","cpu":"—","mem":"—","time":"—","command":command,"devices":[],"gpuUsage":{}}));
@@ -402,7 +410,7 @@ fn gpu(info: &mut V, show_args: bool) {
     }
     if show_args {
         for (&pid, job) in &mut jobs {
-            if let Some(V::Object(fields)) = process_args(Path::new("/proc"),pid) {
+            if let Some(V::Object(fields)) = process_args(Path::new("/proc"), pid) {
                 job.as_object_mut().unwrap().extend(fields);
             }
         }
@@ -427,25 +435,59 @@ fn log_layout(op: &str, alternate: &str, command: &str) -> bool {
         && alternate == "0"
         && !matches!(
             command.trim_start_matches('-'),
-            "vi" | "vim" | "nvim" | "emacs" | "nano" | "less" | "more" | "man" | "watch"
-                | "top" | "htop" | "btop" | "nvtop" | "tmux" | "screen" | "mc" | "fzf"
+            "vi" | "vim"
+                | "nvim"
+                | "emacs"
+                | "nano"
+                | "less"
+                | "more"
+                | "man"
+                | "watch"
+                | "top"
+                | "htop"
+                | "btop"
+                | "nvtop"
+                | "tmux"
+                | "screen"
+                | "mc"
+                | "fzf"
         )
 }
 fn sgr(text: &str) -> String {
-    let mut chars = text.chars().peekable();
+    let mut chars = text.chars();
     let mut out = String::new();
     while let Some(c) = chars.next() {
-        if c == '\x1b' && chars.peek() == Some(&'[') {
-            chars.next();
-            let args = chars
-                .by_ref()
-                .take(98)
-                .take_while(|c| c.is_ascii_digit() || ";:".contains(*c))
-                .collect::<String>();
-            if args.len() <= 96 {
-                out.push_str(&format!("\x1b[{args}m"))
+        if c == '\x1b' {
+            match chars.next() {
+                Some('[') => {
+                    let mut args = String::new();
+                    for v in chars.by_ref() {
+                        if ('@'..='~').contains(&v) {
+                            if v == 'm'
+                                && args.len() <= 96
+                                && args.chars().all(|c| c.is_ascii_digit() || ";:".contains(c))
+                            {
+                                out.push_str(&format!("\x1b[{args}m"));
+                            }
+                            break;
+                        }
+                        if args.len() <= 96 {
+                            args.push(v)
+                        }
+                    }
+                }
+                Some(']' | 'P' | '_' | '^') => {
+                    let mut esc = false;
+                    for v in chars.by_ref() {
+                        if v == '\x07' || (esc && v == '\\') {
+                            break;
+                        }
+                        esc = v == '\x1b';
+                    }
+                }
+                _ => {}
             }
-        } else if c == '\n' || !c.is_control() {
+        } else if matches!(c, '\r' | '\n' | '\t') || !c.is_control() {
             out.push(c)
         }
     }
@@ -601,6 +643,22 @@ impl Workspace {
         info.as_object_mut()
             .unwrap()
             .extend(status.as_object().unwrap().clone());
+        if op == "monitor_frame"
+            && (selected.is_empty() || pane.is_some())
+            && pane.is_none_or(|p| p[8] == "1")
+        {
+            if let Ok(Some(journal)) = self.journal(target, a) {
+                // Keep full snapshots for the first request, interactive programs and
+                // older clients. A journal reader only needs the next byte range.
+                let incremental = journal["id"] == a["journal"]
+                    && journal["total"] != 0
+                    && pane.is_none_or(|p| !busy(p) || log_layout(op, &p[17], &p[10]));
+                info["journal"] = journal;
+                if incremental {
+                    return Ok(info);
+                }
+            }
+        }
         if let Some(p) = pane.filter(|_| matches!(op, "monitor_frame" | "terminal_output")) {
             let capture = |row: &[String]| -> R<(String, bool)> {
                 let id = row[2].as_str();
@@ -659,6 +717,19 @@ impl Workspace {
         Ok(info)
     }
 }
+pub(super) fn step_label<'a>(a: &'a V, op: &'a str) -> &'a str {
+    a["step"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(match op {
+            "run_command" => "执行命令",
+            "plot_figure" => "绘图",
+            "validate_figure" => "检查图表",
+            "resume_experiment" => "继续实验",
+            "start_experiment" => "运行实验",
+            _ => op,
+        })
+}
 fn busy(p: &[String]) -> bool {
     p[5] == "0"
         && (p[8] == "1"
@@ -675,22 +746,18 @@ impl Workspace {
             self.active.iter().any(|n| n == name) && lifecycle::valid_exp(name),
             "请选择当前实验。",
         )?;
-        let groups = self.panes()?;
-        let rows = groups.get(name);
-        let managed = rows
-            .into_iter()
-            .flatten()
-            .filter(|row| row[8] == "1")
-            .collect::<Vec<_>>();
-        let managed = managed
-            .into_iter()
-            .filter(|p| selected.is_empty() || p[2] == selected)
-            .collect::<Vec<_>>();
         check(
-            selected.is_empty() || managed.len() == 1,
-            "任务窗格已变化，请刷新。",
+            get(a, "boundExperiment").is_empty() || get(a, "boundExperiment") == name,
+            "请使用对话绑定的实验。",
         )?;
         if op == "stop_experiment" {
+            let groups = self.panes()?;
+            let managed = groups
+                .get(name)
+                .into_iter()
+                .flatten()
+                .filter(|p| p[8] == "1" && (selected.is_empty() || p[2] == selected))
+                .collect::<Vec<_>>();
             check(
                 managed.len() == 1 && managed[0][5] == "0",
                 "无活动的托管任务。",
@@ -699,71 +766,27 @@ impl Workspace {
             return Ok(json!({"session":name,"interrupt_requested":true}));
         }
         check(a["additional"] != true, "每个实验复用一个独立终端。")?;
-        let cwd = self.root.to_str().ok_or("Invalid workspace")?;
-        if let Some(old) = managed.first() {
-            check(managed.len() == 1, "存在旧版并行任务，请先确认原任务。")?;
-            if old[5] == "0" {
-                return Ok(json!({"session":name,"pane":old[2],"state":"running"}));
-            }
-            // No -k: even if another client resumes first, never replace a live process.
-            check(
-                output(
-                    "tmux",
-                    &[
-                        "display-message",
-                        "-p",
-                        "-t",
-                        &old[2],
-                        "#{pane_dead}:#{@kuromimi_task}",
-                    ],
-                )? == "1:1",
-                "终端状态已变化，请刷新。",
-            )?;
-            output(
-                "tmux",
-                &["respawn-pane", "-t", &old[2], "-c", cwd, "bash", "-lc", cmd],
-            )?;
-            return Ok(json!({"session":name,"pane":old[2],"state":"resumed"}));
-        }
-        check(
-            rows.is_none(),
-            "此实验已有手动管理的 tmux 终端，请在原终端继续。",
-        )?;
-        let gate = r#"for i in {1..100}; do
-  if [[ "$(tmux show-options -pqv -t "$TMUX_PANE" @kuromimi_task)" == 1 ]]; then exec bash -lc "$1"; fi
-  sleep 0.1
-done
-exit 1"#;
-        let alias = self.session_name(name);
-        let pane = output(
-            "tmux",
-            &[
-                "new-session",
-                "-s",
-                &alias,
-                "-d",
-                "-P",
-                "-F",
-                "#{pane_id}",
-                "-c",
-                cwd,
-                "bash",
-                "-c",
-                gate,
-                "kuromimi",
-                cmd,
-            ],
-        )?;
-        for (k, v) in [("remain-on-exit", "on"), ("@kuromimi_task", "1")] {
-            output("tmux", &["set-option", "-p", "-t", &pane, k, v])?;
-        }
-        Ok(json!({"session":name,"pane":pane,"state":"started"}))
+        self.submit(
+            name,
+            selected,
+            cmd,
+            step_label(a, op),
+            a["enqueue"] == true,
+            None,
+        )
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn journal_keeps_progress_and_colors_only() {
+        assert_eq!(
+            sgr("\x1b]0;title\x07ab\x1b[2K\r\x1b[32m完成\x1b[0m\r\n"),
+            "ab\r\x1b[32m完成\x1b[0m\r\n"
+        );
+    }
     #[test]
     fn join_soft_wraps_only_for_log_snapshots() {
         assert!(log_layout("monitor_frame", "0", "python3"));

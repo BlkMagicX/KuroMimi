@@ -1,3 +1,4 @@
+import { journalView } from './journal';
 import { FitAddon } from '@xterm/addon-fit';
 import {
   node,
@@ -27,6 +28,11 @@ function highlightLog(lines: string[]) {
       return line;
     }
     if (styled) return line;
+    if (line.startsWith('── ')) {
+      if (line.startsWith('── 完成 · ')) return paint('32', line);
+      if (line.startsWith('── 失败或中断 · ')) return paint('31', line);
+      return paint('1;35', line);
+    }
     if (/^\s*(?:={3,}|-{3,})\s*\S/.test(line)) return paint('1;35', line);
     if (/\b(?:error|exception|failed|fatal|traceback)\b/i.test(line)) return paint('31', line);
     if (/\b(?:warning|warn|deprecated|ignored|not valid)\b/i.test(line)) return paint('33', line);
@@ -386,7 +392,7 @@ function devicePanel(actions: HTMLElement) {
   return { box, update, text };
 }
 
-function monitorPane(title, toggle, chooser = null) {
+function monitorPane(title, toggle, chooser = null, wake = () => {}) {
   const pane = node('section', null, 'terminal-pane'),
     bar = node('div', null, 'terminal-bar');
   const screen = node('div', null, 'terminal-screen'),
@@ -421,10 +427,12 @@ function monitorPane(title, toggle, chooser = null) {
     screen.classList.add('gpu-screen');
     screen.replaceChildren(devices.box);
   }
+  const journal = chooser ? journalView(screen, wake, highlightLog) : null;
   const copy = action('复制内容', 'copy', async () => {
     const selection = window.getSelection();
-    const picked = selection?.anchorNode && devices?.box.contains(selection.anchorNode) ? selection.toString() : '';
-    const text = picked || term?.getSelection() || devices?.text() || last?.plain;
+    const source = devices?.box || (journal && !journal.log.hidden ? journal.log : null);
+    const picked = selection?.anchorNode && source?.contains(selection.anchorNode) ? selection.toString() : '';
+    const text = picked || term?.getSelection() || devices?.text() || source?.textContent || last?.plain;
     if (!text) return;
     try {
       await copyText(text);
@@ -432,9 +440,9 @@ function monitorPane(title, toggle, chooser = null) {
       clearTimeout(copyTimer);
       copyTimer = setTimeout(() => copy.replaceChildren(icon('copy')), 1400);
     } catch {
-      if (devices) {
+      if (source) {
         const range = document.createRange();
-        range.selectNodeContents(devices.box);
+        range.selectNodeContents(source);
         selection.removeAllRanges();
         selection.addRange(range);
       } else term?.selectAll();
@@ -508,7 +516,8 @@ function monitorPane(title, toggle, chooser = null) {
     return screen.scrollHeight - screen.scrollTop - screen.clientHeight < 6;
   }
   screen.onscroll = () => {
-    if (screen.clientHeight && !writing) followTail = atEnd();
+    if (!journal.log.hidden) journal.scroll();
+    else if (screen.clientHeight && !writing) followTail = atEnd();
   };
   // Work from rendered cells, including wide glyphs and the cursor. A remote
   // pane can be much wider than its output, especially for short log lines.
@@ -539,6 +548,7 @@ function monitorPane(title, toggle, chooser = null) {
   }
   // Keep terminal cells at their natural width. Only the local viewport scrolls.
   function fit() {
+    if (!journal.log.hidden) return journal.fit();
     if (!term || !screen.clientWidth || !last) return;
     const style = getComputedStyle(screen);
     const width = availableWidth(style);
@@ -618,6 +628,7 @@ function monitorPane(title, toggle, chooser = null) {
   window.addEventListener('pointercancel', release);
   function reset() {
     release();
+    journal.reset();
     term?.dispose();
     term = null;
     last = null;
@@ -634,6 +645,17 @@ function monitorPane(title, toggle, chooser = null) {
     screen.scrollTop = screen.scrollLeft = 0;
   }
   function render(frame, reason?) {
+    if (frame?.journal) {
+      if (term) reset();
+      const selection = window.getSelection();
+      if (!selection?.isCollapsed && journal.log.contains(selection?.anchorNode)) return;
+      viewport.hidden = true;
+      empty.hidden = true;
+      const more = journal.render(frame.journal);
+      copy.disabled = !journal.log.textContent;
+      return more;
+    }
+    if (!journal.log.hidden) reset();
     const hasTerminal = !!String(frame?.text || '').replace(/\x1b\[[0-9;:]*m/g, '').trim();
     if (!hasTerminal && term) reset();
     if (!hasTerminal) {
@@ -680,6 +702,7 @@ function monitorPane(title, toggle, chooser = null) {
   return {
     pane,
     render,
+    cursor: journal.cursor,
     reset,
     appearance,
     zoom,
@@ -719,7 +742,7 @@ function mountMonitor(scope, deliberate = false) {
   }
   const chooser = select({}, '', selectSession, '会话');
   status.setAttribute('role', 'status');
-  const panes = [monitorPane('计算资源', toggle), monitorPane('终端', toggle, chooser)];
+  const panes = [monitorPane('计算资源', toggle), monitorPane('终端', toggle, chooser, () => schedule())];
   stack.append(panes[0].pane, split, panes[1].pane);
   stack.hidden = true;
   add(status, stack);
@@ -808,6 +831,7 @@ function mountMonitor(scope, deliberate = false) {
     const key = JSON.stringify([names, value]);
     if (key === known && chooser.value === value) return;
     const items = choices(names);
+    for(const name of names) items[name]=state.history?.leaves?.[name]?.displayName || name;
     if (value && names.length && !names.includes(value)) items[value] = value + ' · 目录已移除';
     known = key;
     options(chooser, items, value);
@@ -826,7 +850,7 @@ function mountMonitor(scope, deliberate = false) {
     try {
       const data = await call(
         'monitor_frame',
-        { ...scope, component: 'terminal', ...(selected ? { experiment: selected } : {}) },
+        { ...scope, component: 'terminal', ...(selected ? { experiment: selected } : {}), ...panes[1].cursor() },
         false,
       );
       if (!active() || revision !== token) return;
@@ -844,7 +868,7 @@ function mountMonitor(scope, deliberate = false) {
         return;
       }
       if (!data.connected) {
-        panes[1].render(null, '终端连接暂时中断，正在重连。');
+        if (!panes[1].cursor().journal) panes[1].render(null, '终端连接暂时中断，正在重连。');
         delay = 3000;
         return;
       }
@@ -852,12 +876,16 @@ function mountMonitor(scope, deliberate = false) {
         deliberate = false;
         void participation.visit('e:' + selected);
       }
+      if (data.experiment !== selected || (data.selected && data.selected !== selected)) throw Error('session');
+      const frame = data.frames.find((f) => !f.gpu);
+      if (data.journal && (data.journal.total || !frame) && !(data.running && frame?.reflow === false)) {
+        if (panes[1].render({journal: data.journal})) delay = 50;
+        return;
+      }
       if (!data.selected) {
         panes[1].render(null, '此实验尚无 tmux 终端。');
         return;
       }
-      if (data.selected !== selected || data.experiment !== selected) throw Error('session');
-      const frame = data.frames.find((f) => !f.gpu);
       if (frame && current?.finished) {
         // tmux 3.2 moves the previous screen to history and pads the exit notice.
         // Collapse only that gap; never move the viewport to a dead cursor.
@@ -871,7 +899,7 @@ function mountMonitor(scope, deliberate = false) {
       mimi.frame(false, false);
       reveal();
       delay = 3500;
-      panes[1].render(null, '终端连接暂时中断，正在重连。');
+      if (!panes[1].cursor().journal) panes[1].render(null, '终端连接暂时中断，正在重连。');
     } finally {
       busy = false;
       schedule(revision === token ? delay : 0);

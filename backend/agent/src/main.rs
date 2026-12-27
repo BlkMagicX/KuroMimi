@@ -499,6 +499,12 @@ fn request(v: &V, once: bool) -> R<V> {
     }
 }
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("--terminal-worker") {
+        std::process::exit(monitor::terminal::worker().unwrap_or_else(|e| {
+            eprintln!("实验终端异常：{e}");
+            1
+        }));
+    }
     let once = std::env::args().nth(1).as_deref() == Some("--once");
     loop {
         // A signed, one-shot publish can carry binary streams after the JSON header.
@@ -607,7 +613,7 @@ mod workflow_tests {
         assert_eq!(frame["processes"][0]["gpuUsage"]["0"]["usedMiB"], 85.0);
         assert_eq!(frame["processes"][0]["gpuUsage"]["0"]["utilization"], 36.0);
         assert!(frame.get("logText").is_none() && frame.get("logName").is_none());
-        let skipped=w.monitor("monitor_frame",&json!({"experiment":n,"pane":"%3"}))?;
+        let skipped = w.monitor("monitor_frame", &json!({"experiment":n,"pane":"%3"}))?;
         assert!(skipped["frames"].as_array().unwrap().is_empty());
         for path in ["raw/a", "child/raw/b"] {
             let p = Path::new("outputs").join(n).join(path);

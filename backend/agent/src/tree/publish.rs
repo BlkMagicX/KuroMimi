@@ -126,7 +126,98 @@ fn title(s: &str) -> String {
         .take(120)
         .collect()
 }
+fn attachment_name(name: &str) -> R<()> {
+    check(
+        valid(name)
+            && !name.trim().is_empty()
+            && !name.chars().any(char::is_control)
+            && !matches!(
+                fold(name).as_str(),
+                "mainline.md" | "baseline.md" | "evolution.md"
+            ),
+        "附件名无效或与主线正文重名。",
+    )
+}
+
 impl Workspace {
+    // The review and locked commit must select the same files. Always check
+    // against the edition manifest, never accept arbitrary paths in .explore.
+    fn attachment_inputs(&self, p: &V) -> R<Vec<String>> {
+        let files = p["files"].as_object().ok_or("无效的文件列表。")?;
+        let existing = self.data["versions"]
+            .as_array()
+            .and_then(|rows| rows.last())
+            .map(|row| {
+                list(&row["attachments"])
+                    .filter_map(V::as_str)
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        let mut names = HashSet::new();
+        let mut selected = Vec::new();
+        if p["action"] == "publish" {
+            if let Some(values) = p.get("inheritAttachments") {
+                for value in values.as_array().ok_or("请核对继承的附件。")? {
+                    let name = value.as_str().ok_or("无效的附件名。")?;
+                    check(existing.contains(&name), "所选附件已变化。")?;
+                    selected.push(name.to_owned());
+                }
+            } else {
+                selected.extend(existing.into_iter().map(str::to_owned));
+            }
+            for name in &selected {
+                attachment_name(name)?;
+                check(names.insert(fold(name)), "请勿重复继承附件。")?;
+            }
+        } else {
+            check(
+                self.head > 0 && version(p, 0)? == self.head,
+                "只能管理当前主线的附件。",
+            )?;
+            let change = field(p, "change")?;
+            let source = get(p, "source");
+            let target = get(p, "target");
+            check(
+                match change {
+                    "add" => !files.is_empty() && source.is_empty() && target.is_empty(),
+                    "replace" => {
+                        files.len() == 1 && files.contains_key(source) && target.is_empty()
+                    }
+                    "rename" => files.is_empty() && target != source && !target.is_empty(),
+                    "delete" => files.is_empty() && target.is_empty(),
+                    _ => false,
+                },
+                "请核对附件操作和所选文件。",
+            )?;
+            if change != "add" {
+                check(existing.contains(&source), "附件已变化。")?;
+                attachment_name(source)?;
+                selected.push(source.to_owned());
+            }
+            names.extend(existing.into_iter().filter(|s| *s != source).map(fold));
+            if change == "rename" {
+                attachment_name(target)?;
+                check(names.insert(fold(target)), "目标附件名已存在。")?;
+            }
+        }
+        for name in files.keys() {
+            if p["action"] == "publish"
+                && matches!(
+                    name.as_str(),
+                    "mainline.md" | "baseline.md" | "evolution.md"
+                )
+            {
+                continue;
+            }
+            attachment_name(name)?;
+            check(
+                names.insert(fold(name)),
+                "附件重名，请取消继承同名文件或使用替换。",
+            )?;
+        }
+        Ok(selected)
+    }
+
     // Bind a review to exactly the inputs it can replace or use as evidence.
     // File digests also detect edits outside the metadata revision mechanism.
     pub(crate) fn publication_scope(&self, p: &V) -> R<V> {
@@ -140,11 +231,32 @@ impl Workspace {
             Ok(json!(format!("{:x}", hash.finalize())))
         }
         let action = field(p, "action")?;
+        if action == "inherit" && p.get("continuations").is_some() {
+            check(
+                matches!(self.role, "full" | "experiment"),
+                "实验权限不足。",
+            )?;
+            return Ok(json!({"head":self.head,"continuations":self.continuation_scope(p)?}));
+        }
         check(
-            self.role == "full" && matches!(action, "publish" | "baseline" | "revise"),
+            self.role == "full"
+                && matches!(action, "publish" | "baseline" | "revise" | "attachments"),
             "请核对主线权限。",
         )?;
         let mut scope = json!({"head":self.head,"documents":{}});
+        if matches!(action, "attachments" | "publish") {
+            let selected = self.attachment_inputs(p)?;
+            if self.head > 0 {
+                let row = &self.data["versions"][self.head - 1];
+                scope["attachments"] = row["attachments"].clone();
+                scope["attachmentRevision"] = row["attachmentRevision"].clone();
+            }
+            for name in selected {
+                let path = safe(format!(".explore/{}/attachments/{name}", self.head))?;
+                check(path.is_file(), "源附件不存在或不可读。")?;
+                scope["attachmentHashes"][&name] = digest(&path)?;
+            }
+        }
         if self.head > 0 {
             let row = &self.data["versions"][self.head - 1];
             for name in ["mainline.md", "baseline.md", "evolution.md"] {
@@ -161,6 +273,9 @@ impl Workspace {
             }
         }
         if action == "publish" {
+            if p.get("continuations").is_some() {
+                scope["continuations"] = self.continuation_scope(p)?;
+            }
             scope["goal"] = json!(format!("{:x}", Sha256::digest(get(&self.data, "goal"))));
             for basis in list(&p["basis"]) {
                 let name = basis.as_str().ok_or("无效的演进依据。")?;
@@ -254,6 +369,9 @@ impl Workspace {
                 now.microsecond()
             );
             match action {
+                "inherit" if p.get("continuations").is_some() => {
+                    self.continue_experiments(p, &mut stage)?
+                }
                 "inherit" => {
                     let n = field(p, "experiment")?;
                     let dest = field(p, "target")?;
@@ -316,10 +434,21 @@ impl Workspace {
                                     && files.contains_key("evolution.md")),
                         "请补齐发布文档。",
                     )?;
-                    let mut attachments = vec![];
+                    let mut attachments = self.attachment_inputs(p)?;
                     let mut names = HashSet::new();
                     let edition = tmp.join("edition");
                     fs::create_dir(&edition)?;
+                    for name in &attachments {
+                        let path = safe(
+                            root.join((v - 1).to_string())
+                                .join("attachments")
+                                .join(name),
+                        )?;
+                        check(path.is_file(), "无法继承此附件。")?;
+                        fs::create_dir_all(edition.join("attachments"))?;
+                        let mut out = File::create_new(edition.join("attachments").join(name))?;
+                        io::copy(&mut File::open(path)?, &mut out)?;
+                    }
                     for (name, raw) in files {
                         check(
                             valid(name)
@@ -340,7 +469,7 @@ impl Workspace {
                             document(&bytes)?;
                             fs::write(edition.join(name), bytes)?;
                         } else {
-                            attachments.push(name);
+                            attachments.push(name.clone());
                             fs::create_dir_all(edition.join("attachments"))?;
                             let mut file =
                                 File::create_new(edition.join("attachments").join(name))?;
@@ -393,6 +522,52 @@ impl Workspace {
                     let summary = clean(&json!(get(p, "summary")), TEXT_BYTES)?;
                     self.data["versions"].as_array_mut().unwrap().push(json!({"version":v,"date":date,"title":title(body),"summary":summary,"basis":basis,"evolution":files.contains_key("evolution.md"),"baseline":files.contains_key("baseline.md"),"attachments":attachments}));
                     stage.mv(edition, root.join(v.to_string()))?;
+                    if p.get("continuations").is_some() {
+                        self.continue_experiments(p, &mut stage)?;
+                    }
+                }
+                "attachments" => {
+                    self.attachment_inputs(p)?;
+                    let folder = safe(root.join(v.to_string()).join("attachments"))?;
+                    if !folder.try_exists()? {
+                        stage.mkdir(&folder)?;
+                    }
+                    let row = &mut self.data["versions"][v - 1];
+                    let mut names: Vec<_> = list(&row["attachments"]).cloned().collect();
+                    let source = get(p, "source");
+                    let change = field(p, "change")?;
+                    let old = tmp.join("old");
+                    if change != "add" {
+                        let path = safe(folder.join(source))?;
+                        check(path.is_file(), "附件不存在。")?;
+                        stage.mv(path, &old)?;
+                        let i = names
+                            .iter()
+                            .position(|val| val == source)
+                            .ok_or("原附件已变化。")?;
+                        if change == "rename" {
+                            let target = field(p, "target")?;
+                            stage.mv(&old, safe(folder.join(target))?)?;
+                            names[i] = json!(target);
+                        } else if change == "delete" {
+                            names.remove(i);
+                        }
+                    }
+                    for (i, (name, raw)) in files.iter().enumerate() {
+                        let staging = tmp.join(format!("incoming-{i}"));
+                        let mut out = File::create_new(&staging)?;
+                        receive(&mut io::stdin().lock(), raw, &mut out)?;
+                        drop(out);
+                        if change == "replace" {
+                            fs::set_permissions(&staging, fs::metadata(&old)?.permissions())?;
+                        } else {
+                            names.push(json!(name));
+                        }
+                        stage.mv(staging, safe(folder.join(name))?)?;
+                    }
+                    row["attachments"] = json!(names);
+                    row["attachmentRevision"] = json!(updated);
+                    row["updated"] = json!(updated);
                 }
                 "revise" | "baseline" => {
                     check(

@@ -1,4 +1,7 @@
-import { FileChoice } from './FileChoice';
+import { ContextBudget } from './ContextBudget';
+import { displayExperiment, relatives } from './experimentIdentity';
+import { readDocument, uploadPublication } from './publicationUpload';
+import { MainlineAttachments } from './MainlineAttachments';
 import { chooseFiles, controlIcon, showActions } from './controls';
 import { useFocus } from './focus';
 import { onCleanup, createEffect, on, createSignal, createMemo, createComputed } from 'solid-js';
@@ -193,7 +196,7 @@ function ChatListSection({
                     type="button"
                     class="km-icon-btn km-agent-ref"
                     aria-pressed={focus.dialog()?.id === chat.binding && focus.dialog()?.agent === agent}
-                    title={agent === 'codex' ? 'Codex 最近交付' : 'Antigravity 最近交付'}
+                    title={agent === 'codex' ? 'Codex 当前对话引用' : 'Antigravity 当前对话引用'}
                     onClick={() => focus.select(chat.binding, agent)}
                   >
                     {agent === 'codex' ? '◉' : '✦'}
@@ -586,6 +589,39 @@ export function NodeInspector(props: NodeInspectorProps) {
           : selected.doc === 'baseline.md' && v.baseline
             ? 'baseline.md'
             : 'mainline.md';
+      let importPicker!: HTMLInputElement;
+      const reimport = (file?: File) => {
+        if (!file) return;
+        const { bridge } = props;
+        const { revision } = data;
+        const id = hostState.id;
+        const current = () => importPicker.isConnected && bridge.getState() === hostState &&
+          hostState.id === id && props.data.revision === revision && version === head() && canEditMainline();
+        void bridge.guard(async () => {
+          if (!/\.(md|markdown|tex|txt)$/i.test(file.name)) throw Error('请选择 Markdown、LaTeX 或纯文本文件。');
+          const text = await readDocument(file).catch(error => {
+            if (error instanceof TypeError) throw Error('请使用 UTF-8 编码。');
+            throw error;
+          });
+          if (!text.trim() || text.includes('\0')) throw Error('请选择非空的 UTF-8 文档。');
+          const upload = await uploadPublication(new Blob([text]), content => {
+            if (!current()) throw Error('主线已变化，请重新选择文件。');
+            return bridge.call('explore_prepare', { id, action: 'upload', content });
+          });
+          if (!current()) throw Error('主线已变化，请重新选择文件。');
+          const receipt = await bridge.call('explore_prepare', {
+            id, action: 'revise',
+            content: JSON.stringify({ version, revision, files: { [docKey]: upload }, draftTickets: [] }),
+          });
+          if (!current()) {
+            if (bridge.getState() === hostState && hostState.id === id)
+              await bridge.call('explore_prepare', { id, action: 'cancel', content: receipt.ticket }).catch(() => {});
+            throw Error('主线已变化，请重新选择文件。');
+          }
+          await bridge.call('explore_confirm', { id, ...receipt });
+          if (bridge.getState() === hostState && hostState.id === id) await props.onReload(true);
+        });
+      };
       const setDocKey = (doc: DocKey) => {
         setExtra(null);
         props.onSelect({
@@ -717,6 +753,8 @@ export function NodeInspector(props: NodeInspectorProps) {
               </div>
             </div>
           </header>
+          {!isShared && data.contextSchema === 2 && <ContextBudget bridge={props.bridge} chats={props.chats}
+            version={version} revision={data.revision} />}
 
           {isHead && data.draft && canEditMainline() && (
             <div class="km-draft-banner">
@@ -842,13 +880,15 @@ export function NodeInspector(props: NodeInspectorProps) {
                   </button>
                 )}
                 {isHead && canEditMainline() && (
-                  <button
-                    type="button"
-                    class="km-btn-subtle"
-                    onClick={() => props.bridge.guard(() => props.bridge.editLine(docKey))}
-                  >
-                    修改
-                  </button>
+                  <>
+                    <input ref={importPicker} type="file" hidden accept=".md,.markdown,.tex,.txt"
+                      onChange={e => reimport(e.currentTarget.files?.[0])} />
+                    <button type="button" class="km-btn-subtle"
+                      title={'选择文件后直接替换主线 ' + version + ' 的 ' + docKey}
+                      onClick={() => chooseFiles(importPicker)}>
+                      重新导入
+                    </button>
+                  </>
                 )}
               </div>
             </div>
@@ -860,10 +900,10 @@ export function NodeInspector(props: NodeInspectorProps) {
                 <InlinePreview bridge={props.bridge} version={version - 1} path="mainline.md" />
               </>
             )}
-            {v.attachments?.length > 0 && (
-              <FileChoice title="选择主线附件"
-                files={v.attachments.map(att => ({path:'attachments/' + att, label:att}))}
-                value={preview()} onPick={path => path ? togglePreview(path) : setExtra(null)} />
+            {(v.attachments?.length > 0 || (isHead && canEditMainline())) && (
+              <MainlineAttachments bridge={props.bridge} names={v.attachments || []} version={version}
+                editable={isHead && canEditMainline()} revision={data.revision} preview={preview()}
+                pick={path => setExtra(path ? { scope: scope(), path } : null)} reload={() => props.onReload(true)} />
             )}
             {v.attachments?.some((att) => preview() === 'attachments/' + att) && (
               <InlinePreview bridge={props.bridge} version={version} path={preview()} updated={v.updated} />
@@ -893,6 +933,8 @@ export function NodeInspector(props: NodeInspectorProps) {
     const evidenceOpen = () => Boolean(preview()) && !rawPath(preview());
     const leafEditable = isCurrentLeaf && canEditLeaf();
     const meta = normalizeLeaf(data.leaves?.[expName]);
+    const related = relatives(data,expName);
+    const prior = data.leaves?.[expName]?.continuation;
     const conclusionText = data.conclusions?.[expName] || '';
     const isRunning = isCurrentLeaf && running.includes(expName);
     const isPinned = (pins?.experiment || []).includes(expName);
@@ -930,12 +972,25 @@ export function NodeInspector(props: NodeInspectorProps) {
     }) => {
       let saved = false;
       await props.bridge.guard(async () => {
-        const res = await props.bridge.call('explore_leaf_save', {
+        const args = {
           id: hostState.id,
           experiment: expName,
           ...(!isCurrentLeaf ? {version: String(leafVersion), revision: data.revision} : {}),
           ...patch,
-        });
+        };
+        let cascade = {};
+        if (patch.verdict === 'pruned') {
+          const check = await props.bridge.call('explore_leaf_save', { ...args, prunePreview:true });
+          if (!Array.isArray(check.descendants) || check.revision !== data.revision)
+            throw Error('实验已变化，请刷新后重新剪枝。');
+          const targets: string[] = check.descendants;
+          if (targets.length && !await props.bridge.ask('同时剪枝 ' + targets.length + ' 个下游实验？',
+            [expName, ...targets].join('、') + '\n这些实验会退出上下文，文件和对话保留，运行中的任务不受影响。恢复上游不会自动恢复下游。')) return;
+          if (activeScope.current !== requestScope || props.bridge.getState() !== hostState) return;
+          cascade = {revision:check.revision, pruneTargets:targets};
+        }
+        const res = await props.bridge.call('explore_leaf_save', { ...args, ...cascade });
+        if (props.bridge.getState() !== hostState) return;
         props.onPatchExploreState((prev) => ({
           ...prev,
           revision: res.revision,
@@ -945,6 +1000,7 @@ export function NodeInspector(props: NodeInspectorProps) {
           },
         }));
         saved = true;
+        if (res.pruned?.length || related.some(link => !link.prior)) await props.onReload(true);
         if (patch.verdict && patch.included === undefined) setFlash(patch.verdict);
         if (patch.included || (patch.hypothesis !== undefined && res.leaf.included)) void summarize();
       });
@@ -1057,7 +1113,7 @@ export function NodeInspector(props: NodeInspectorProps) {
         <header class="km-inspector-header">
           <div class="km-title-group">
             <div class="km-title-line">
-              <h3>{expName}</h3>
+              <h3 title={expName}>{displayExperiment(data,expName,leafVersion)}</h3>
               {leafVersion > 0 ? (
                 <button
                   type="button"
@@ -1090,6 +1146,12 @@ export function NodeInspector(props: NodeInspectorProps) {
 
           <div class="km-header-actions">
             <ParticipantAnchor bridge={props.bridge} subject={`e:${expName}`} />
+            {leafEditable && leafVersion > 0 && (
+              <button type="button" class="km-btn-subtle"
+                onClick={() => props.bridge.guard(() => props.bridge.progressExperiment(leafVersion, expName))}>
+                推进
+              </button>
+            )}
             <div class="km-inline-menu-wrap">
               <button
                 type="button"
@@ -1235,7 +1297,7 @@ export function NodeInspector(props: NodeInspectorProps) {
                             );
                           }}
                         >
-                          继承代码为新实验
+                          延续至当前主线
                         </button>
                       )}
                     </>
@@ -1245,6 +1307,34 @@ export function NodeInspector(props: NodeInspectorProps) {
             </div>
           </div>
         </header>
+          {!isShared && data.contextSchema === 2 && <ContextBudget bridge={props.bridge} chats={props.chats}
+            version={leafVersion} experiment={expName} revision={data.revision} />}
+
+        {related.length>0 && <div class="km-chip-list">
+          {related.map(link => <button class="km-badge-link" type="button"
+            title={displayExperiment(data,link.name,link.version)}
+            onClick={()=>props.onSelect({kind:'leaf',version:link.version,experiment:link.name})}>
+            {link.version === leafVersion
+              ? (link.prior ? '↖ 上游 · ' : '↗ 后续 · ') + displayExperiment(data, link.name, link.version)
+              : (link.prior ? '↖ 延续自主线 ' : '↗ 已延续至主线 ') + link.version}
+          </button>)}
+        </div>}
+        {meta.upstreamChanged && <small role="status" class="km-error-msg">
+          {meta.upstreamIndirect ? '间接上游依据已更新，请核验研究前提。' : '上游依据已更新，请核验研究前提。'}
+        </small>}
+        {prior?.relation === 'progress' && prior.basis && <div class="km-inspector-block">
+          <strong>推进依据</strong>
+          <div style={{'white-space':'pre-wrap','overflow-wrap':'anywhere'}}>{prior.basis}</div>
+        </div>}
+        {prior?.references && prior.relation !== 'progress' && related.some(link => link.prior) && <button type="button" class="km-btn-subtle"
+          onClick={()=>props.onSelect({kind:'leaf',version:prior.version,experiment:prior.source})}>
+          查看原实验结论与关键证据
+        </button>}
+        {prior?.history && !isShared && chats.some(c=>c.experiment===prior.source && c.edition===prior.version && c.state==='ready') &&
+          <details class="km-inspector-block"><summary>历史对话 · 主线 {prior.version}</summary>
+            {chats.filter(c=>c.experiment===prior.source && c.edition===prior.version && c.state==='ready')
+              .map(c=><button class="km-chat-jump" type="button" onClick={()=>props.bridge.guard(()=>props.bridge.openChat(c))}>{c.note}</button>)}
+          </details>}
 
         {/* 1. 5-State Verdict Capsules */}
         <div class="km-inspector-block">

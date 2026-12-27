@@ -17,7 +17,7 @@ export function createFocus(chats: () => ChatItem[], saved: SavedFocus | undefin
     if (!d) return;
     const agents = chats().find((c) => c.binding === d.id)?.agents ?? {};
     const entries = d.agent
-      ? (agents[d.agent]?.latest ?? [])
+      ? (agents[d.agent]?.current ?? agents[d.agent]?.latest ?? [])
       : Object.values(agents).flatMap((a) => a.current);
     const result = new Map<string, string>();
     for (const ref of entries) {

@@ -1,3 +1,4 @@
+import { continuationOptions, continuationPlan, displayExperiment } from './experimentIdentity';
 import { readDocument, uploadPublication, type PublicationFile } from './publicationUpload';
 import { chooseFiles, controlIcon } from './controls';
 import { createMemo, createSignal, onMount, createEffect, on } from 'solid-js';
@@ -57,6 +58,10 @@ export function EvolutionModal({ bridge, data, mode, plan, onClose, onSuccess }:
   const [basis, setBasis] = createSignal(new Set(validCandidates.filter(e => plan?.basis ? plan.basis.includes(e) : sourceVersion.get(e) === head())));
   const [files, setFiles] = createSignal<Record<string, UploadedFile>>(proposed);
 
+  const candidates = !isBackfill && head() ? data.experiments.filter(name => !data.archived?.includes(name)) : [];
+  const [continuing, setContinuing] = createSignal(new Map<string, ReturnType<typeof continuationPlan>>());
+  const previousAttachments = isBackfill ? [] : data.versions[head() - 1]?.attachments || [];
+  const [inherited, setInherited] = createSignal(new Set(previousAttachments));
   const [uploadTarget, setUploadTarget] = createSignal<string>('');
   const [editingSlot, setEditingSlot] = createSignal<DocKey | null>(null);
   const [previewSlot, setPreviewSlot] = createSignal<DocKey | null>(null);
@@ -196,6 +201,8 @@ export function EvolutionModal({ bridge, data, mode, plan, onClose, onSuccess }:
       };
       if (!isBackfill) {
         payload.basis = [...basis()];
+        if (continuing().size) payload.continuations = [...continuing().values()];
+        payload.inheritAttachments = previousAttachments.filter(name => inherited().has(name));
         if (summary().trim()) payload.summary = summary().trim();
       }
       const receipt = await bridge.call('explore_prepare', {
@@ -209,8 +216,11 @@ export function EvolutionModal({ bridge, data, mode, plan, onClose, onSuccess }:
         : head() > 0
           ? `主线 ${head()} 及其实验将冻结为只读历史，此操作不可撤销。`
           : '现有实验将归入主线 1。';
+      const attachmentNotes = !isBackfill && (previousAttachments.length || attachments().length)
+        ? '继承 ' + inherited().size + ' 份附件，新增 ' + attachments().length + ' 份。' : '';
+      const carryNotes = continuing().size ? '延续实验 ' + [...continuing().values()].map(p => p.label + (p.models ? '（含模型）' : '') + (p.outputs ? '（含输出）' : '')).join('、') + '。' : '';
       const decisions = slots.map(k => DOC_LABELS[k] + (files()[k] ? "（提交）" : head() ? "（沿用）" : "（未提供）")).join("、");
-      if (!(await bridge.ask(confirmTitle, decisions + "。" + confirmDetail))) {
+      if (!(await bridge.ask(confirmTitle, decisions + "。" + attachmentNotes + carryNotes + confirmDetail))) {
         await bridge.call('explore_prepare', {id:hostState.id,action:'cancel',content:receipt.ticket}).catch(() => {});
         setBusy(false);
         return;
@@ -398,6 +408,25 @@ export function EvolutionModal({ bridge, data, mode, plan, onClose, onSuccess }:
           })}
         </section>
 
+        {previousAttachments.length > 0 && (
+          <section>
+            <strong>继承上一版附件</strong>
+            <div class="km-chip-list">
+              {previousAttachments.map(name => (
+                <label class="km-evidence-chip">
+                  <input type="checkbox" checked={inherited().has(name)} disabled={busy()}
+                    onChange={e => {
+                      const next = new Set(inherited());
+                      if (e.currentTarget.checked) next.add(name);
+                      else next.delete(name);
+                      setInherited(next);
+                    }} />
+                  <span>{name}</span>
+                </label>
+              ))}
+            </div>
+          </section>
+        )}
         {attachments().length > 0 && (
           <div class="km-chip-list">
             {attachments().map((att) => (
@@ -421,6 +450,33 @@ export function EvolutionModal({ bridge, data, mode, plan, onClose, onSuccess }:
             ))}
           </div>
         )}
+
+        {candidates.length > 0 && <section>
+          <strong>延续实验（可选）</strong>
+          <div class="km-chip-list">
+            {candidates.map(name => <label class="km-evidence-chip">
+              <input type="checkbox" disabled={busy()} checked={continuing().has(name)}
+                onChange={e => {
+                  const next=new Map(continuing());
+                  if (e.currentTarget.checked) next.set(name,continuationPlan(data,name,head(),true));
+                  else next.delete(name);
+                  setContinuing(next);
+                }} />
+              <span>{displayExperiment(data,name,head())}</span>
+            </label>)}
+          </div>
+          {[...continuing().values()].map(plan => <details>
+            <summary>{plan.label} · 延续范围</summary>
+            <div class="km-chip-list">
+              {continuationOptions.map(([key,label]) => <label class="km-evidence-chip">
+                <input type="checkbox" checked={plan[key]} disabled={busy()} onChange={e => {
+                  plan[key]=e.currentTarget.checked;
+                }} />{label}
+              </label>)}
+            </div>
+            <small>不复制 raw。历史消息仅在新建对话时按选择引用。</small>
+          </details>)}
+        </section>}
 
         {error() && (
           <p class="km-error-msg" role="alert">

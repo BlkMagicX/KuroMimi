@@ -260,14 +260,14 @@ impl Connection {
             // The agent rechecks the signed registration, role, scope, ACL
             // and revision under its write lock. Refresh only the expiry.
             payload["expires"] =
-                json!(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() + 180);
+                json!(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() + REQUEST_LIFETIME);
             if payload["device"] != id {
                 return Err("本机设备已变化。".into());
             }
             let mut request = scope.clone();
             request["signature"] = json!(sign(&key, &payload, "kuromimi-explore")?);
             request["payload"] = payload;
-            let data = self.rpc_stream(
+            let mut data = self.rpc_stream(
                 h,
                 server,
                 workspace,
@@ -277,6 +277,12 @@ impl Connection {
                 ticket.sources,
             )?;
             let payload = &request["payload"];
+            if payload["action"] == "attachments"
+                && crate::memory::notify_attachments(&h.root, payload).is_err()
+            {
+                data["contextWarning"] =
+                    json!("附件已保存，本机对话未能自动刷新，请从探索页重新打开主线对话。");
+            }
             if payload["action"] == "revise" {
                 for ticket in payload["draftTickets"]
                     .as_array()
@@ -332,7 +338,7 @@ impl Connection {
         if !data.is_object()
             || !matches!(
                 action,
-                "publish" | "baseline" | "approve" | "inherit" | "revise"
+                "publish" | "baseline" | "approve" | "inherit" | "revise" | "attachments"
             )
         {
             return Err("无效的主线操作。".into());
@@ -350,13 +356,21 @@ impl Connection {
         payload["action"] = json!(action);
         payload["revision"] = rev.clone();
         payload["accessRevision"] = json!(state["accessRevision"].as_str().unwrap_or(""));
-        payload["expires"] = json!(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() + 180);
+        payload["expires"] = json!(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() + REQUEST_LIFETIME);
         for k in ["target", "experiment"] {
             payload[k] = json!(data[k].as_str().unwrap_or(""))
         }
         for k in ["summary", "goal"] {
             if let Some(v) = data.get(k) {
                 payload[k] = v.clone()
+            }
+        }
+        if matches!(action, "publish" | "inherit") {
+            if let Some(plans) = data.get("continuations") {
+                if !plans.is_array() || plans.as_array().unwrap().is_empty() {
+                    return Err("请选择要延续的实验。".into());
+                }
+                payload["continuations"] = plans.clone();
             }
         }
         if action == "inherit" {
@@ -393,6 +407,26 @@ impl Connection {
             *data = json!({"stream":sources.len(),"size":upload.size,"sha256":format!("{:x}",upload.hash.finalize())});
             sources.push(upload.file);
         }
+        if action == "attachments" {
+            if head == 0 || version != head as u64 {
+                return Err("只能管理当前主线的附件。".into());
+            }
+            payload["change"] = data["change"].clone();
+            payload["source"] = json!(data["source"].as_str().unwrap_or(""));
+        }
+        if action == "publish" {
+            payload["inheritAttachments"] = data
+                .get("inheritAttachments")
+                .cloned()
+                .or_else(|| {
+                    state["versions"]
+                        .as_array()?
+                        .last()?
+                        .get("attachments")
+                        .cloned()
+                })
+                .unwrap_or(json!([]));
+        }
         if action == "publish" && head > 0 {
             let previous = &state["versions"][head - 1];
             for name in ["mainline.md", "baseline.md", "evolution.md"] {
@@ -404,12 +438,25 @@ impl Connection {
                 }
             }
         }
-        if matches!(action, "publish" | "baseline" | "revise") {
+        if matches!(action, "publish" | "baseline" | "revise" | "attachments")
+            || payload.get("continuations").is_some()
+        {
             let mut query = scope.clone();
             let mut review = json!({"action":action,"basis":payload["basis"],"files":{}});
-            for name in ["mainline.md", "baseline.md", "evolution.md"] {
-                if payload["files"].get(name).is_some() {
-                    review["files"][name] = json!(true);
+            for name in payload["files"].as_object().unwrap().keys() {
+                review["files"][name] = json!(true);
+            }
+            for key in [
+                "version",
+                "change",
+                "source",
+                "target",
+                "inheritAttachments",
+                "continuations",
+                "experiment",
+            ] {
+                if let Some(value) = payload.get(key) {
+                    review[key] = value.clone();
                 }
             }
             if payload.get("summary").is_some() {
@@ -562,3 +609,9 @@ impl Connection {
         Ok(result(json!({"ticket":token,"confirm":confirm})))
     }
 }
+
+
+// The helper rejects deadlines more than 180s ahead of its clock. Keep
+// a margin for SSH hosts with slightly different clocks. This starts at
+// confirmation, independently of the time spent reviewing the change.
+const REQUEST_LIFETIME: u64 = 150;

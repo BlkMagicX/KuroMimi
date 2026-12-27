@@ -36,7 +36,18 @@ function noteScope(name) {
   const edition = (state.history?.versions || state.versions || []).find((v) => v.experiments?.includes(name));
   return { experiment: name, version: edition?.version };
 }
-function chatPrompt(existing?: string, remove?: string, which = '') {
+async function chatPrompt(existing?: string, remove?: string, which = '') {
+  const link = existing && !remove && state.history?.leaves?.[existing]?.continuation;
+  const owner = state;
+  const previous = link && (link.history || link.environment !== false) ? (await call('chat_list')).chats.filter(c =>
+    c.experiment===link.source && c.edition===link.version && c.state==='ready') : [];
+  if (state!==owner) throw Error('工作区已切换。');
+  const environment=input('Python 环境',(link?.environment !== false && previous[0]?.environment) || state.environment || 'system');
+  const history=node('select');
+  history.setAttribute('aria-label','引用历史对话');
+  history.append(new Option('不引用历史对话',''));
+  if (link?.history) for (const [idx,chat] of previous.entries())
+    history.append(new Option((idx+1)+' · '+chat.note,chat.binding));
   const dlg = node('dialog', null, 'chat-dialog'),
     form = node('form');
   const theory = existing?.startsWith('@mainline-');
@@ -68,6 +79,14 @@ function chatPrompt(existing?: string, remove?: string, which = '') {
     const fields = node('div', null, 'chat-fields');
     if (!existing) fields.append(name);
     fields.append(note);
+    if (link) {
+      fields.append(node('small','Python 环境'),environment);
+      if (link.history && previous.length) {
+        fields.append(node('small','按需引用主线 '+link.version+' 的对话（本机最近 24 条，最多 8000 字）'), history);
+        history.onchange=()=>{const selected=previous.find(c=>c.binding===history.value);
+          if(selected?.environment) environment.value=selected.environment;};
+      }
+    }
     if (!existing) views.explore.assistInput(name, 'name', { extra: () => ({ note: note.value }) });
     views.explore.assistInput(
       note,
@@ -88,24 +107,28 @@ function chatPrompt(existing?: string, remove?: string, which = '') {
   document.querySelector('main').append(dlg);
   dlg.showModal();
   (remove ? check : existing ? note : name).focus();
-  return new Promise<{ experiment: string; note: string }>((done) => {
+  return new Promise<{ experiment: string; note: string; environment?:string; historyBinding?:string }>((done) => {
     form.onsubmit = (e) => {
       e.preventDefault();
       if (!ok.disabled) dlg.close('ok');
     };
     dlg.onclose = () => {
       dlg.remove();
-      done(dlg.returnValue === 'ok' ? { experiment: name.value.trim(), note: note.value.trim() } : null);
+      done(dlg.returnValue === 'ok' ? { experiment: name.value.trim(), note: note.value.trim(),
+        ...(link?{environment:environment.value.trim() || 'system'}:{}),
+        ...(link?.history && history.value?{historyBinding:history.value}:{}) } : null);
     };
   });
 }
 // Request the silent desktop binding path on both Antigravity surfaces.
 const chatSurface = () => (agy ? { surface: 'global' } : {});
 async function chatCommit(action, scope, extra) {
-  const receipt = await call('chat_prepare', { ...scope, ...extra, action });
+  const {historyBinding, environment, ...identity} = scope;
+  const receipt = await call('chat_prepare', { ...identity, ...extra, action,
+    ...(environment?{environment}:{}), ...(historyBinding?{historyBinding}:{}) });
   const confirm = chatName(scope.experiment, scope.note);
   if (receipt.title !== confirm) throw Error('名称不一致，请重新打开实验。');
-  return call('chat_confirm', { ...scope, ticket: receipt.ticket, confirm, ...chatSurface() });
+  return call('chat_confirm', { ...identity, ticket: receipt.ticket, confirm, ...chatSurface() });
 }
 async function chatResult(result, scope, binding?: string) {
   if (result.unavailable) {
@@ -277,7 +300,7 @@ function disclosureFold(toggle, detail, expanded) {
 function experimentDisclosure(name, expanded, label) {
   const toggle = node('button', null, 'exp-toggle');
   toggle.title = name + ' · ' + label;
-  toggle.append(icon('down'), icon('folder'), node('span', name));
+  toggle.append(icon('down'), icon('folder'), node('span', state.history?.leaves?.[name]?.displayName || name));
   if (isPinned('experiment', name)) toggle.append(icon('pin'));
   const detail = node('div', null, 'chat-list'),
     fold = disclosureFold(toggle, detail, expanded);

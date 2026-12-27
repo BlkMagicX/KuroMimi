@@ -180,6 +180,9 @@ fn recycled_items(dir: &Path) -> R<Vec<V>> {
     Ok(result)
 }
 fn remap_leaf(leaf: &mut V, from: &str, to: &str) {
+    if leaf.get("displayName").is_some() {
+        leaf["displayName"] = json!(to);
+    }
     if let Some(paths) = leaf["evidence"].as_array_mut() {
         for value in paths {
             if let Some(relative) = value
@@ -192,6 +195,25 @@ fn remap_leaf(leaf: &mut V, from: &str, to: &str) {
     }
 }
 impl Workspace {
+    // Resolve links by the original identity, not a possibly reused folder
+    // name. This also repairs an absent child restored after a parent rename.
+    fn relink_progress(&mut self) {
+        let Some(rows) = self.data["leaves"].as_object_mut() else { return };
+        let ids: HashMap<String, String> = rows.iter()
+            .filter(|(n, _)| !self.past.contains_key(&fold(n)))
+            .filter_map(|(n, row)| Some((row["experimentId"].as_str()?.to_owned(), n.clone())))
+            .collect();
+        for (n, row) in rows {
+            if !self.past.contains_key(&fold(n))
+                && row["continuation"]["version"] == self.head
+                && row["continuation"]["relation"] == "progress"
+            {
+                if let Some(parent) = ids.get(get(row,"continuedFrom")) {
+                    row["continuation"]["source"] = json!(parent);
+                }
+            }
+        }
+    }
     fn recycle_experiment(&mut self, op: &str, a: &V, dir: &Path) -> R<V> {
         let n = field(a, "experiment")?;
         let action = field(a, "action")?;
@@ -305,6 +327,7 @@ impl Workspace {
                             leaf["included"] = json!(false);
                         }
                         self.data["leaves"][dest] = leaf;
+                        self.relink_progress();
                         self.persist()?;
                     }
                 }
@@ -554,6 +577,7 @@ impl Workspace {
                 if let Some(mut leaf) = self.data["leaves"].as_object_mut().unwrap().remove(n) {
                     remap_leaf(&mut leaf, n, new);
                     self.data["leaves"][new] = leaf;
+                    self.relink_progress();
                     self.persist()?;
                 }
             }

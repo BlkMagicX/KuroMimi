@@ -132,6 +132,7 @@ for raw in sys.stdin:
     reply={"id":q["id"],"result":{}}
     if q["method"]=="thread/start":
         loaded=True
+        if (root/"continuation-chat").exists(): uid="38c74a24-d81e-447a-9991-30a816a1ec62"
         if q["params"].get("sandbox")=="read-only": uid="71cac85f-6ba5-4606-844c-590d381db074"
         (root/"cwd").write_text(q["params"]["cwd"])
         reply["result"]={"thread":{"id":uid,"cwd":q["params"]["cwd"],"projectId":None},"sandbox":{"type":"readOnly"},"approvalPolicy":"never"}
@@ -438,6 +439,24 @@ for raw in sys.stdin:
         assert db.execute("SELECT source FROM reference WHERE id=? AND kind='manual' ORDER BY source",[theory["binding"]]).fetchall()==[("f:"+evidence,),("f:outputs/study/two/plot.png",)]
         assert db.execute("SELECT origin FROM context_event WHERE id=? AND source=?",[theory["binding"],"f:"+evidence]).fetchone()==("user",)
         assert not submit((root/"cwd").read_text())
+        def edit_attachment(change, files):
+            args=dict(version=1,revision=request("explore_state")["revision"],change=change,files=files,
+                      source="" if change=="add" else "fresh.md")
+            ticket=request("explore_prepare",action="attachments",content=json.dumps(args))
+            assert not request("explore_confirm",**ticket).get("contextWarning")
+        edit_attachment("add",{"fresh.md":"YWJj"})
+        edit_attachment("replace",{"fresh.md":"ZGVm"})
+        assert receipts()["waiting"]==1
+        update=submit((root/"cwd").read_text())["hookSpecificOutput"]["additionalContext"]
+        assert "fresh.md" in update and "attachmentsNotLoaded" in update and "attachmentRevision" in update
+        stamp=request("explore_state")["versions"][0]["attachmentRevision"]
+        edit_attachment("replace",{"fresh.md":"Z2hp"})
+        update=submit((root/"cwd").read_text())["hookSpecificOutput"]["additionalContext"]
+        assert "fresh.md" in update and stamp not in update
+        edit_attachment("delete",{})
+        update=submit((root/"cwd").read_text())["hookSpecificOutput"]["additionalContext"]
+        assert "fresh.md" not in update and receipts()["waiting"]==0
+        print("PASS mainline attachment updates coalesce and refresh next turn, including same-name replacements")
         old,current=outdated_marker("codex",local)
         direct=submit((root/"cwd").read_text())["hookSpecificOutput"]["additionalContext"]
         assert "save_markdown" in direct and "quoted text only" not in direct
@@ -525,8 +544,8 @@ for raw in sys.stdin:
             Thread(target=api.serve_forever,daemon=True).start()
             mock=dict(env,ANTIGRAVITY_LS_ADDRESS="127.0.0.1:"+str(api.server_port),ANTIGRAVITY_CSRF_TOKEN="fixture")
             with subprocess.Popen([exe],env=mock,text=True,stdin=subprocess.PIPE,stdout=subprocess.PIPE) as agy:
-                def chat(name,fail=False,**args):
-                    print(json.dumps(dict(id=1,method="tools/call",params=dict(name=name,arguments={**area,**args},_meta={"conversationId":"native"} if name=="theory_manage" else {}))),file=agy.stdin,flush=True)
+                def chat(name,fail=False,metadata=None,**args):
+                    print(json.dumps(dict(id=1,method="tools/call",params=dict(name=name,arguments={**area,**args},_meta=metadata if metadata is not None else ({"conversationId":"native"} if name=="theory_manage" else {})))),file=agy.stdin,flush=True)
                     reply=json.loads(agy.stdout.readline())["result"]
                     assert bool(reply.get("isError"))==fail,(name,str(reply)[:250])
                     return reply.get("structuredContent")
@@ -550,11 +569,12 @@ for raw in sys.stdin:
                     event=dict(hookEventName="PreToolUse",conversationId="native",toolCall=dict(name=name,args=fields))
                     outcome=json.loads(subprocess.check_output([exe,"--agy-hook"],env=dict(mock,**extra),input=json.dumps(event).encode()))
                     assert outcome["decision"]==decision,(name,outcome)
+                    return outcome.get("overwrite",{})
                 def lazy(**params):
                     fields=dict(ServerName=json.dumps(server),ToolName=json.dumps("theory_manage"),
                                 Arguments=json.dumps({**area,**params}))
-                    guard("call_mcp_tool",fields)
-                    return chat(json.loads(fields["ToolName"]),**json.loads(fields["Arguments"]))
+                    fields.update(guard("call_mcp_tool",fields))
+                    return chat(json.loads(fields["ToolName"]),metadata={},**json.loads(fields["Arguments"]))
                 for tool in ("theory_manage","theory_read","math_check","workspace_status"):
                     schema=schema_dir/(tool+".json")
                     schema.write_text(json.dumps({"name":tool}))
@@ -580,6 +600,60 @@ for raw in sys.stdin:
                 guard("read_file",dict(Path=str(schema_dir/"math_check.json")),"deny")
                 guard("read_file",dict(Path=str(schema_dir/"theory_manage.json"),path=str(root/"theory_manage.json")),"deny")
                 print("PASS AGY lazy tools, encoded selectors, schema reads, scope and analysis restrictions")
+                read_args=dict(**area,operation="documents",view="catalog")
+                chat("theory_read",metadata={},fail=True,**read_args)
+                chat("theory_manage",metadata={},fail=True,operation="list")
+                def receipt(tool,body):
+                    params=dict(serverName=server,toolName=tool,arguments=body)
+                    return guard("call_mcp_tool",params)["arguments"]
+                def restricted():
+                    return receipt("theory_read",read_args)
+                # Do not merge the fixture's default area into unscoped requests.
+                def bare(tool,body,meta=None,fail=False):
+                    print(json.dumps(dict(id=101,method="tools/call",params=dict(name=tool,arguments=body,_meta=meta or {}))),file=agy.stdin,flush=True)
+                    reply=json.loads(agy.stdout.readline())["result"]
+                    assert bool(reply.get("isError"))==fail,(tool,str(reply)[:170])
+                    return reply.get("structuredContent")
+                print(json.dumps(dict(id=102,method="tools/list",params={})),file=agy.stdin,flush=True)
+                schemas={t['name']: t['inputSchema'] for t in json.loads(agy.stdout.readline())['result']['tools']}
+                for t in ("theory_read","theory_manage","workspace_status"):
+                    assert not {'server','workspace'}.intersection(schemas[t]['required'])
+                for partial in ({},{"server":area['server']},{"workspace":area['workspace']}):
+                    arg=dict(**partial,operation='documents',view='catalog')
+                    filled=receipt('theory_read',arg)
+                    assert filled['workspace']==area['workspace'] and filled['server']==area['server']
+                    assert bare('theory_read',filled)['view']=='catalog'
+                    assert bare('theory_read',arg,dict(conversationId='native'))['view']=='catalog'
+                    bare('theory_read',arg,fail=True)
+                q=dict(operation='documents',view='card',experiment='study')
+                encoded=guard("call_mcp_tool",dict(ServerName=json.dumps(server),ToolName=json.dumps("theory_read"),Arguments=json.dumps(q)))
+                assert bare('theory_read',json.loads(encoded["Arguments"]))['view']=='card'
+                assert bare('theory_manage',receipt('theory_manage',dict(operation="list")))['edition']==1
+                assert bare('workspace_status',guard('workspace_status',{}))['scope']=='bound_mainline'
+                assert bare('workspace_status',guard("call_mcp_tool",dict(ServerName=server,ToolName="workspace_status"))["Arguments"])['scope']=='bound_mainline'
+                bare('workspace_status',{},dict(conversationId='no-such-chat'),fail=True)
+                guard("theory_read",dict(q,server='wrong'),"deny")
+                guard("theory_read",dict(q,workspace='/wrong'),"deny")
+                print("PASS no implicit fixture scope, bound AGY card, metadata, planning and status")
+                first,second=restricted(),restricted()
+                assert first["kmCall"]!=second["kmCall"]
+                chat("theory_read",metadata={"conversationId":"experiment-native"},fail=True,**restricted())
+                chat("theory_read",metadata={},fail=True,**dict(restricted(),scope="peers"))
+                chat("theory_read",metadata={},fail=True,**dict(restricted(),workspace=str(other)))
+                guard("call_mcp_tool",dict(serverName=server,toolName="theory_read",arguments=read_args,args=read_args),"deny")
+                guard("theory_read",dict(read_args,kmCall="fake"),"deny")
+                for authorized in (second,first):
+                    assert chat("theory_read",metadata={},**authorized)["view"]=="catalog"
+                    chat("theory_read",metadata={},fail=True,**authorized)
+                direct=guard("mcp__kuromimi__theory_read",read_args)
+                assert chat("theory_read",metadata={},**read_args,**direct)["view"]=="catalog"
+                stale=restricted()
+                with sqlite3.connect(home/"conversations/chats.sqlite3") as ticket_db:
+                    ticket_db.execute("UPDATE agy_call SET expires=0 WHERE nonce=?",[stale["kmCall"]])
+                ticket_db.close()
+                chat("theory_read",metadata={},fail=True,**stale)
+                assert "chats" in lazy(operation="list")
+                print("PASS AGY missing MCP metadata, bound reads and planning, concurrent receipts, replay, expiry and mismatches")
                 staged=chat("theory_manage",operation="create_chat",note="AGY planning",task="Task only")
                 assert any(c["binding"]==staged["binding"] for c in chat("theory_manage",operation="list")["chats"])
                 chat("theory_manage",operation="run_command",fail=True)
@@ -593,14 +667,39 @@ for raw in sys.stdin:
                     assert chat("chat_open",**args,binding=opened["binding"])["conversationId"]=="native"
                 revise("obsolete purpose")
                 revise("final purpose")
+                def scope_only():
+                    steps=flush()["injectSteps"]
+                    assert len(steps)==1, len(steps)
+                    hint=steps[0]["systemMessage"]["systemMessage"]
+                    assert area["server"] in hint and area["workspace"] in hint and ".explore/1/attachments/" in hint
+                    return True
+                def latest_budget():
+                    row=next(c for c in host("chat_list")["chats"] if c["binding"]==opened["binding"])
+                    return row["agents"]["antigravity"].get("budget")
+                assert latest_budget() is None
                 initial=str(flush())
+                first_budget=latest_budget()
+                assert first_budget["kind"]=="mainline" and 0<first_budget["used"]<=first_budget["total"]<=first_budget["totalLimit"]<=480000
                 assert "KuroMimi theory" in initial and "final purpose" in initial
                 assert initial.count("Current causal context")==1 and "obsolete purpose" not in initial
+                with sqlite3.connect(home/"conversations/chats.sqlite3") as legacy:
+                    prefix="legacy skill text"*3600+"\\nCurrent causal context.\\nold body only"
+                    legacy.execute("UPDATE chat_injections SET payload=? WHERE kind='init' AND binding IN (SELECT binding FROM antigravity_chats WHERE thread='native')",[prefix])
+                legacy.close()
+                recovered=str(flush())
+                assert area["workspace"] in recovered and area["server"] in recovered
+                assert "Current causal context" in recovered and "final purpose" in recovered
+                assert "old body only" not in recovered and "legacy skill text" not in recovered and scope_only()
+                print("PASS one-time recovery of clipped AGY mainline from verified scope")
                 revise("obsolete purpose")
                 revise("测试目的")
+                assert latest_budget()["seq"]>=first_budget["seq"]
+                before=latest_budget()
                 updated=str(flush())
+                assert latest_budget()["seq"]>before["seq"]
+                print("PASS Antigravity budget receipts after delivery only")
                 assert updated.count("Current causal context")==1 and "obsolete purpose" not in updated
-                assert "测试目的" in updated and flush()=={}
+                assert "测试目的" in updated and scope_only()
                 with sqlite3.connect(home/"conversations/chats.sqlite3") as db:
                     key=db.execute("SELECT binding FROM antigravity_chats WHERE thread='native'").fetchone()[0]
                 db.close()
@@ -624,9 +723,17 @@ for raw in sys.stdin:
                 assert note.read_text()=="$x$"
                 print("PASS legacy sidebar policy on both hosts and AGY local Markdown edits")
                 print("PASS AGY initial and subsequent context revisions coalesced")
+                edit_attachment("add",{"fresh.md":"YWJj"})
+                update=str(flush())
+                assert "fresh.md" in update and "attachmentRevision" in update and scope_only()
+                edit_attachment("delete",{})
+                update=str(flush())
+                assert "fresh.md" not in update and "attachmentsNotLoaded" in update and scope_only()
+                print("PASS AGY attachment refresh without reopening the mainline")
             api.shutdown()
         print("PASS AGY theory open and reopen, deferred experiment environment and revoked workspace access")
         import layout,mainline
+        chat_launcher=launcher.read_bytes()
         layout.verify(request,workspace,fake,launcher)
         def bound(thread,name,arguments,fail):
             send(25,"tools/call",dict(name=name,arguments=arguments,_meta=dict(threadId=thread)))
@@ -634,6 +741,28 @@ for raw in sys.stdin:
             assert bool(reply.get("isError"))==fail,(name,str(reply)[:260])
             return reply.get("structuredContent")
         mainline.verify(request,home,area,bound,workspace)
+        import continuation
+        launcher.write_bytes(chat_launcher)
+        launcher.chmod(0o700)
+        def handoff(target):
+            with sqlite3.connect(home/"conversations/chats.sqlite3") as db:
+                src=db.execute("SELECT id FROM conversation WHERE experiment='study' AND state='ready' AND edition=1").fetchone()[0]
+                db.execute("INSERT INTO message(id,agent,origin,external,role,body,attachments) VALUES(?,'codex','fixture','handoff','assistant','private-handoff-only','[]')",[src])
+            db.close()
+            (root/"continuation-chat").touch()
+            args=dict(experiment=target,note="continue")
+            for source,fail in [(theory["binding"],True),(src,False)]:
+                ticket=host("chat_prepare",action="add",environment="system",historyBinding=source,**args)
+                host("chat_confirm",**args,ticket=ticket["ticket"],confirm=ticket["title"],fail=fail)
+            assert "private-handoff-only" in deliveries.read_text().splitlines()[-1]
+            assert "private-handoff-only" not in (workspace/".explore/index.json").read_text()
+            request("mainline_read",view="upstream",experiment="study",fail=True)
+            lookup=dict(account,view="upstream",experiment="study")
+            source=bound("38c74a24-d81e-447a-9991-30a816a1ec62","mainline_read",lookup,False)
+            assert source["version"]==1 and source["atCreation"]["verdict"]=="refute" and source["readOnly"]
+            assert "private-handoff-only" not in json.dumps(source)
+            print("PASS bound upstream lookup, isolated snapshot and explicit local handoff")
+        continuation.verify(request,workspace,handoff)
         # Synthetic second workspace: exercise real authorization and page cursors over MCP.
         import time
         (registry/"access/second.json").write_text(json.dumps(dict(acl,id="second",admin=public,workspace=str(other))))

@@ -1,5 +1,7 @@
+import { displayExperiment } from './experimentIdentity';
+import { showActions } from './controls';
 import { useFocus } from './focus';
-import { createMemo, onCleanup } from 'solid-js';
+import { createMemo, createSignal, createEffect, onCleanup } from 'solid-js';
 import { ChatItem, ExploreState, PinsState, SelectedNode, VERDICT_META } from './types';
 import {
   buildEditionGroups,
@@ -7,6 +9,7 @@ import {
   evidenceLayout,
   nameLines,
   contextFlow,
+  experimentPath,
   type PositionedLeaf,
   type TreeGeometry,
 } from './treeLayout';
@@ -21,6 +24,7 @@ export interface SpineLeafCanvasProps {
   selected: SelectedNode;
   onSelect: (node: SelectedNode) => void;
   onCreateFirstMainline?: () => void;
+  onProgress?: (version: number, name: string) => void;
 }
 function cleanSingleLine(text: string): string {
   return (text || '')
@@ -60,6 +64,32 @@ function treeViewport(selection: () => SelectedNode) {
       stage.style.setProperty('--pan-y', view.y + 'px');
       stage.style.setProperty('--zoom', String(view.zoom));
     };
+    // A long chain should not shrink to fit a single screen. On first layout
+    // keep text legible, and pan just far enough to reveal an inspector jump.
+    const deep = geo.leaves.some(l => l.depth >= 3);
+    const reveal = (node: SelectedNode, initial: boolean) => {
+      if (!deep || !stage.isConnected || !stage.clientWidth) return;
+      const svg = stage.querySelector('svg')!;
+      const base = svg.getBoundingClientRect().width / geo.width / view.zoom;
+      if (!base) return;
+      if (initial && view.zoom === 1 && !view.x && !view.y) view.zoom = Math.max(1, 0.74 / base);
+      const card = node.kind === 'leaf'
+        ? geo.leaves.find(l => l.version === node.version && l.experiment === node.experiment)
+        : node.kind === 'mainline' ? geo.spines.find(s => s.version === node.version) : geo.goal;
+      if (!card) return;
+      const scale = base * view.zoom;
+      const bringInside = (center: number, room: number) =>
+        Math.min(Math.max(center, -room), room) - center;
+      const marginX = Math.max(0, (stage.clientWidth - card.w * scale) / 2 - 26);
+      const marginY = Math.max(0, (stage.clientHeight - card.h * scale) / 2 - 26);
+      view.x += bringInside(view.x + (card.x + (card.w - geo.width) / 2) * scale, marginX);
+      view.y += bringInside(view.y + (card.y + (card.h - geo.height) / 2) * scale, marginY);
+      paint();
+    };
+    if (deep) createEffect(() => {
+      const node = selection();
+      queueMicrotask(() => reveal(node, true));
+    });
     // An expansion can change the viewBox height and the selected row's
     // offset. Compensate in screen pixels after the new SVG is mounted.
     queueMicrotask(() => {
@@ -67,6 +97,15 @@ function treeViewport(selection: () => SelectedNode) {
       const old = previous;
       previous = geo;
       const node = selection();
+      if (old && old.width !== geo.width && old.leaves.some(l => l.depth >= 3)) {
+        // Folding the longest branch can bring the trunk back into a single
+        // screen. Discard the old off-screen pan and recompute the fit.
+        view.x = view.y = 0;
+        view.zoom = 1;
+        paint();
+        reveal(node, true);
+        return;
+      }
       if (!old || old.width !== geo.width || node.kind !== 'leaf' || !focus.focused()) return;
       const matches = (l: PositionedLeaf) => l.version === node.version && l.experiment === node.experiment;
       const before = old.leaves.find(matches);
@@ -80,7 +119,8 @@ function treeViewport(selection: () => SelectedNode) {
     const wheel = (e: WheelEvent) => {
       e.preventDefault();
       const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? stage.clientHeight : 1;
-      const zoom = Math.min(4, Math.max(0.25, view.zoom * Math.exp(-e.deltaY * unit * 0.002)));
+      const max = deep ? Math.max(4, 2 * geo.width / stage.clientWidth) : 4;
+      const zoom = Math.min(max, Math.max(0.25, view.zoom * Math.exp(-e.deltaY * unit * 0.002)));
       if (zoom === view.zoom) return;
       const rect = stage.getBoundingClientRect();
       const ratio = zoom / view.zoom;
@@ -123,6 +163,7 @@ function treeViewport(selection: () => SelectedNode) {
       view.x = view.y = 0;
       view.zoom = 1;
       paint();
+      reveal(selection(), true);
     };
     stage.addEventListener('wheel', wheel, {
       passive: false,
@@ -158,6 +199,53 @@ function listChats(names: string[]) {
 export function SpineLeafCanvas(props: SpineLeafCanvasProps) {
   const viewport = treeViewport(() => props.selected);
   const focus = useFocus();
+  const [folded, setFolded] = createSignal(new Set<string>());
+  const selectedPath = createMemo(() => experimentPath(props.data, props.selected));
+  const visiblePath = createMemo(() => experimentPath(props.data, props.selected, focus.refs()));
+  // Inspector jumps and newly created stages may point inside a folded branch.
+  createEffect(() => {
+    const path = selectedPath();
+    const node = props.selected;
+    if (node.kind === 'leaf') setFolded(old => {
+      if (!old.size) return old;
+      const next = new Set(old);
+      for (const name of path) if (name !== node.experiment) next.delete(name);
+      return next.size === old.size ? old : next;
+    });
+  });
+  function toggleBranch(version: number, experiment: string) {
+    const next = new Set(folded());
+    if (!next.delete(experiment)) {
+      if (props.selected.kind === 'leaf' && props.selected.version === version && selectedPath().has(experiment)) props.onSelect({ kind: 'leaf', version, experiment });
+      next.add(experiment);
+    }
+    setFolded(next);
+  }
+  function branchLabel(name: string) {
+    return (folded().has(name) ? '展开' : '收起') + '后续实验 · ' + name;
+  }
+  let menu: HTMLDivElement | undefined;
+  onCleanup(() => menu?.remove());
+  function contextMenu(e: MouseEvent, version: number, experiment: string) {
+    if (!props.onProgress || version !== props.data.versions.length || version === 0) return;
+    e.preventDefault();
+    menu?.remove();
+    const anchor = e.currentTarget as HTMLElement;
+    const popup = document.createElement('div');
+    menu = popup;
+    popup.className = 'menu exp-actions';
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = '继续推进';
+    button.onclick = () => {
+      popup.hidePopover();
+      if (anchor.isConnected && props.data.versions.length === version)
+        props.onProgress?.(version, experiment);
+    };
+    popup.append(button);
+    document.body.append(popup);
+    showActions(anchor, popup, () => popup.remove(), {x: e.clientX, y: e.clientY});
+  }
   const expanded = createMemo(() => {
     const open = new Set(focus.expanded());
     const refs = focus.refs();
@@ -177,7 +265,7 @@ export function SpineLeafCanvas(props: SpineLeafCanvasProps) {
   const layout = createMemo(() =>
     props.viewMode === 'list'
       ? {
-          groups: buildEditionGroups(props.data, props.chats, props.pins, props.running, props.validOnly),
+          groups: buildEditionGroups(props.data, props.chats, props.pins, props.running, props.validOnly, folded()),
         }
       : {
           geo: computeTreeGeometry(
@@ -188,11 +276,22 @@ export function SpineLeafCanvas(props: SpineLeafCanvasProps) {
             props.validOnly,
             props.compact,
             expanded(),
+            folded(),
           ),
         },
   );
   let lastFiles = new Set<string>();
   const scene = () => {
+    const links = new Map<string, number[]>();
+    for(const v of props.data.versions) {
+      for(const name of (v.version===props.data.versions.length ? props.data.experiments : v.experiments) || []) {
+        const link=props.data.leaves?.[name]?.continuation;
+        if (!link || link.version >= v.version || v.archived?.includes(name)) continue;
+        const children=links.get(link.source) || [];
+        if (!children.includes(v.version)) children.push(v.version);
+        links.set(link.source,children);
+      }
+    }
     if (layout().groups) {
       const groups = layout().groups!;
       const goalSelected = createMemo(() => focus.focused() && props.selected.kind === 'goal');
@@ -250,69 +349,42 @@ export function SpineLeafCanvas(props: SpineLeafCanvasProps) {
 
                 {g.leaves.length > 0 && (
                   <div class="km-list-leaves">
-                    {g.leaves
-                      .filter((item) => item.meta.verdict !== 'pruned')
-                      .map((item) => {
-                        const vm = VERDICT_META[item.meta.verdict];
-                        const isSel = createMemo(
-                          () => props.selected.kind === 'leaf' && props.selected.experiment === item.name,
-                        );
-                        return (
+                    {g.leaves.map(item => {
+                      const vm = VERDICT_META[item.meta.verdict];
+                      const prior = item.meta.continuation;
+                      const isSel = () => props.selected.kind === 'leaf' &&
+                        props.selected.version === g.version && props.selected.experiment === item.name;
+                      return (
+                        <div class="km-stage-row" style={{'margin-left': `min(${item.depth * 20}px, 48%)`}}
+                          classList={{ 'is-child': !!item.parent, 'is-upstream': focus.focused() && visiblePath().has(item.name) && !isSel() }}>
                           <button
                             type="button"
+                            data-experiment={item.name} data-version={g.version}
                             class={`km-list-leaf verdict-${item.meta.verdict} ${isSel() ? 'is-selected' : ''}`}
-                            onClick={() =>
-                              props.onSelect({
-                                kind: 'leaf',
-                                experiment: item.name,
-                                version: g.version,
-                              })
-                            }
+                            onContextMenu={e => contextMenu(e, g.version, item.name)}
+                            onClick={() => props.onSelect({kind:'leaf', experiment:item.name, version:g.version})}
                           >
                             <span class={`km-verdict-tag verdict-${item.meta.verdict}`}>{vm.short}</span>
                             <div class="km-list-leaf-main">
                               <div class="km-list-leaf-title">
-                                <strong title={item.name}>{item.name}</strong>
+                                <strong title={item.name}>{displayExperiment(props.data,item.name,g.version)}</strong>
+                                {prior && prior.version < g.version && <small>↖ 主线 {prior.version}</small>}
+                                {links.has(item.name) && <small>↗ 主线 {links.get(item.name)!.join('、')}</small>}
                                 {item.running && <span class="km-run-dot" title="任务运行中" />}
-                                {item.meta.evidence.length > 0 && (
-                                  <span class="km-mini-ev">{item.meta.evidence.length} 证据</span>
-                                )}
+                                {item.meta.evidence.length > 0 && <span class="km-mini-ev">{item.meta.evidence.length} 证据</span>}
                                 {item.chatCount > 0 && <small>{item.chatCount} 对话</small>}
                               </div>
                               {listChats(item.recent)}
                             </div>
                           </button>
-                        );
-                      })}
-
-                    {g.leaves
-                      .filter((item) => item.meta.verdict === 'pruned')
-                      .map((item) => {
-                        const isSel = createMemo(
-                          () => props.selected.kind === 'leaf' && props.selected.experiment === item.name,
-                        );
-                        return (
-                          <button
-                            type="button"
-                            class={`km-list-leaf verdict-pruned ${isSel() ? 'is-selected' : ''}`}
-                            onClick={() =>
-                              props.onSelect({
-                                kind: 'leaf',
-                                experiment: item.name,
-                                version: g.version,
-                              })
-                            }
-                          >
-                            <span class="km-verdict-tag verdict-pruned">剪枝</span>
-                            <div class="km-list-leaf-main">
-                              <div class="km-list-leaf-title">
-                                <strong title={item.name}>{item.name}</strong>
-                              </div>
-                              {listChats(item.recent)}
-                            </div>
-                          </button>
-                        );
-                      })}
+                          {item.hasChildren && <button type="button" class="km-stage-toggle"
+                            aria-label={branchLabel(item.name)} aria-expanded={!folded().has(item.name)}
+                            onClick={() => toggleBranch(g.version, item.name)}>
+                            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5 3l5 5-5 5" /></svg>
+                          </button>}
+                        </div>
+                      );
+                    })}
                   </div>
                 )}
               </section>
@@ -382,6 +454,10 @@ export function SpineLeafCanvas(props: SpineLeafCanvasProps) {
     const dim = (version: number, name?: string, pruned = false) => {
       if (!focus.focused() || props.selected.kind === 'goal') return pruned ? 0.65 : 1;
       if (name && props.selected.kind === 'leaf' && name === props.selected.experiment) return 1;
+      if (flow().forward.size && name) {
+        if (visiblePath().has(name)) return 1;
+        if (!related().has(name)) return 0.28;
+      }
       if (pruned || version > limit()) return 0.15;
       if (name) return related().has(name) ? 1 : version === limit() ? 0.65 : 0.35;
       if (version === limit()) return 1;
@@ -410,6 +486,7 @@ export function SpineLeafCanvas(props: SpineLeafCanvasProps) {
     );
     const basis = createMemo(() => new Set(evolution()?.basis));
     const highlighted = (leaf: PositionedLeaf) =>
+      !(props.data.contextSchema === 2 && focus.focused() && props.selected.kind !== 'goal') &&
       leaf.verdict !== 'pruned' && leaf.included &&
       (!evolution() || (leaf.version === evolution()!.version - 1 && basis().has(leaf.experiment)));
     const goalSelected = createMemo(() => focus.focused() && props.selected.kind === 'goal');
@@ -450,7 +527,7 @@ export function SpineLeafCanvas(props: SpineLeafCanvasProps) {
 
             {geo.leaves.map((leaf) => {
               const direction = createMemo(() =>
-                leaf === flow().target
+                leaf === flow().target || (leaf.version === limit() && flow().forward.has(leaf))
                   ? ' km-flow'
                   : flow().branches.has(leaf)
                     ? ' km-flow km-reverse' + (manual(leaf.experiment) ? ' km-manual' : '')
@@ -465,6 +542,9 @@ export function SpineLeafCanvas(props: SpineLeafCanvasProps) {
               return (
                 <path
                   d={d}
+                  data-stage={leaf.experiment}
+                  data-parent={leaf.parent}
+                  opacity={flow().forward.size && !direction() ? 0.25 : 1}
                   classList={{ 'km-manual': leaf === flow().target && routeOnlyManual() }}
                   class={`km-svg-branch side-${leaf.side} ${highlighted(leaf) ? 'is-highlighted' : leaf.included && leaf.verdict !== 'pruned' ? 'is-muted' : ''}${direction()}`}
                   marker-end="url(#km-link-end)"
@@ -643,6 +723,10 @@ export function SpineLeafCanvas(props: SpineLeafCanvasProps) {
               const top = (pruned ? 6 : 9) + leaf.contentTop;
               const badgeY = top + 8.5;
               const counts: string[] = [];
+              const link = props.data.leaves[leaf.experiment]?.continuation;
+              const prior = link && link.version < leaf.version ? link : undefined;
+              const right = leaf.w - (leaf.hasChildren ? 24 : 0);
+              if(links.has(leaf.experiment)) counts.push('↗ M'+links.get(leaf.experiment)!.join('/'));
               if (leaf.chatCount && !pruned) counts.push(leaf.chatCount + ' 对话');
               if (leaf.evidence.length) counts.push(leaf.evidence.length + ' 证据');
               const metaText = counts.join(' · ');
@@ -652,6 +736,7 @@ export function SpineLeafCanvas(props: SpineLeafCanvasProps) {
               return (
                 <g
                   class={`km-svg-leaf-node side-${leaf.side} verdict-${leaf.verdict} ${isSel() ? 'is-selected' : ''}`}
+                  classList={{ 'is-origin': leaf.version < limit() && flow().forward.has(leaf) }}
                   opacity={dim(leaf.version, leaf.experiment, pruned)}
                   style={{
                     transform: `translate(${leaf.x}px, ${leaf.y}px)`,
@@ -664,6 +749,8 @@ export function SpineLeafCanvas(props: SpineLeafCanvasProps) {
                     })
                   }
                   role="treeitem"
+                  data-experiment={leaf.experiment} data-version={leaf.version}
+                  onContextMenu={e => contextMenu(e, leaf.version, leaf.experiment)}
                   aria-label={leaf.experiment}
                   aria-selected={isSel()}
                   tabindex={0}
@@ -678,7 +765,8 @@ export function SpineLeafCanvas(props: SpineLeafCanvasProps) {
                     }
                   }}
                 >
-                  <title>{leaf.experiment}</title>
+                  <title>{leaf.version < limit() && flow().forward.has(leaf)
+                    ? leaf.experiment + ' · 跨版上游' : leaf.experiment}</title>
                   <rect width={leaf.w} height={leaf.h} rx="12" class="km-node-card" />
                   <rect
                     x="12"
@@ -697,15 +785,27 @@ export function SpineLeafCanvas(props: SpineLeafCanvasProps) {
                   >
                     {vm.short}
                   </text>
-                  {leaf.running && <circle cx={leaf.w - 14} cy={badgeY} r="4" class="km-svg-run-dot" />}
+                  {leaf.hasChildren && <g role="button" tabindex={0} class="km-stage-toggle"
+                    aria-label={branchLabel(leaf.experiment)} aria-expanded={!folded().has(leaf.experiment)}
+                    transform={`translate(${leaf.w - 24} ${badgeY - 8})`}
+                    onClick={e => { e.stopPropagation(); toggleBranch(leaf.version, leaf.experiment); }}
+                    onKeyDown={e => {
+                      if (['Enter', ' '].includes(e.key)) {
+                        e.stopPropagation(); e.preventDefault(); toggleBranch(leaf.version, leaf.experiment);
+                      }
+                    }}>
+                    <rect x="-4" y="-4" width="24" height="24" rx="6" />
+                    <path d="M5 3l5 5-5 5" />
+                  </g>}
+                  {leaf.running && <circle cx={right - 14} cy={badgeY} r="4" class="km-svg-run-dot" />}
                   {metaText && (
                     <text
-                      x={leaf.running ? leaf.w - 24 : leaf.w - 12}
+                      x={leaf.running ? right - 24 : right - 12}
                       y={badgeY}
                       text-anchor="end"
                       dominant-baseline="central"
                       class="km-node-meta"
-                      textLength={metaText.length > 15 && leaf.w < 220 ? leaf.w - tagW - 42 : undefined}
+                      textLength={metaText.length * 9 > right - tagW - 42 ? right - tagW - 42 : undefined}
                       lengthAdjust="spacingAndGlyphs"
                       role={leaf.evidence.length ? 'button' : undefined}
                       tabindex={leaf.evidence.length ? 0 : undefined}
@@ -736,7 +836,13 @@ export function SpineLeafCanvas(props: SpineLeafCanvasProps) {
                       {line}
                     </text>
                   ))}
-                  {cardChats(leaf.recent, leaf.w, titleEnd + 23)}
+                  {prior && <text class="km-node-meta km-continuation-jump" x="12" y={titleEnd+20}
+                    dominant-baseline="central" role="button" tabindex={0}
+                    onClick={e=>{e.stopPropagation();props.onSelect({kind:'leaf',version:prior.version,experiment:prior.source});}}
+                    onKeyDown={e=>{if(['Enter',' '].includes(e.key)){e.stopPropagation();e.preventDefault();props.onSelect({kind:'leaf',version:prior.version,experiment:prior.source});}}}>
+                    ↖ 延续自主线 {prior.version}
+                  </text>}
+                  {cardChats(leaf.recent, leaf.w, titleEnd + (prior ? 43 : 23))}
                 </g>
               );
             })}

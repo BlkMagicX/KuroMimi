@@ -37,6 +37,7 @@ pub struct Codex {
     child: Child,
     rx: mpsc::Receiver<Value>,
     number: u64,
+    usage: Option<Value>,
 }
 impl Drop for Codex {
     fn drop(&mut self) {
@@ -70,7 +71,9 @@ impl Codex {
                 .map_while(std::result::Result::ok)
             {
                 if let Ok(v) = serde_json::from_str::<Value>(&row) {
-                    if v.get("id").is_some() && tx.send(v).is_err() {
+                    if (v.get("id").is_some() || v["method"] == "thread/tokenUsage/updated")
+                        && tx.send(v).is_err()
+                    {
                         break;
                     }
                 }
@@ -80,6 +83,7 @@ impl Codex {
             child,
             rx,
             number: 0,
+            usage: None,
         };
         api.call("initialize",json!({"clientInfo":{"name":"kuromimi","version":h.catalog["initialize"]["serverInfo"]["version"]},"capabilities":{"experimentalApi":true}}))?;
         writeln!(
@@ -89,6 +93,14 @@ impl Codex {
         )?;
         Ok(api)
     }
+    pub fn capacity(&self, tid: &str) -> crate::context::capacity::Capacity {
+        use crate::context::capacity::Capacity;
+        self.usage
+            .as_ref()
+            .filter(|v| v["threadId"] == tid)
+            .map(Capacity::read)
+            .unwrap_or(Capacity::UNKNOWN)
+    }
     pub fn call(&mut self, method: &str, params: Value) -> Result<Value> {
         self.number += 1;
         writeln!(
@@ -97,11 +109,16 @@ impl Codex {
             json!({"id":self.number,"method":method,"params":params})
         )?;
         // Retry the wait, not the command. A late reply may acknowledge a committed write.
-        let msg = match self.rx.recv_timeout(Duration::from_secs(23)) {
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                self.rx.recv_timeout(Duration::from_secs(67))?
+        let deadline = std::time::Instant::now() + Duration::from_secs(90);
+        let msg = loop {
+            let value = self
+                .rx
+                .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))?;
+            if value["method"] == "thread/tokenUsage/updated" {
+                self.usage = Some(value["params"].clone());
+                continue;
             }
-            reply => reply?,
+            break value;
         };
         if msg["id"] != self.number {
             return Err(format!("Codex 返回了不匹配的响应（{method}）。").into());

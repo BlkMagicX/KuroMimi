@@ -106,19 +106,62 @@ fn granted_file(policy: &Value, root: &Path, raw: &str) -> bool {
             .flatten()
             .any(|v| v == raw)
 }
+fn route<'a>(args: &'a Value, keys: &[&str]) -> Option<std::borrow::Cow<'a, str>> {
+    let mut values = keys.iter().filter_map(|k| args.get(k));
+    let value = values.next()?;
+    if values.next().is_some() {
+        return None;
+    }
+    selector(value)
+}
+fn mcp_route(
+    args: &Value,
+) -> (
+    Option<std::borrow::Cow<'_, str>>,
+    Option<std::borrow::Cow<'_, str>>,
+) {
+    (
+        route(args, &["ServerName", "serverName", "server_name", "server"]),
+        route(args, &["ToolName", "toolName", "tool_name", "tool"]),
+    )
+}
+const PREFIXES: &[&str] = &[
+    "",
+    "mcp_kuromimi_",
+    "mcp__kuromimi__",
+    "kuromimi.",
+    "mcp_kuromimi_kuromimi_",
+    "mcp__kuromimi_kuromimi__",
+];
+
+fn authorized_call(root: &Path, tid: &str, name: &str, args: &Value) -> Result<Value> {
+    if name == "call_mcp_tool" {
+        let (server, tool) = mcp_route(args);
+        if server.as_deref().is_some_and(kuromimi_server) {
+            if let Some(t) = tool.as_deref().filter(|t| crate::agy_call::supported(t)) {
+                let mut keys = ["Arguments", "arguments", "args"]
+                    .into_iter()
+                    .filter(|k| args.get(*k).is_some());
+                let key = keys.next().unwrap_or("Arguments");
+                if keys.next().is_some() {
+                    return Err("Ambiguous MCP arguments".into());
+                }
+                return crate::agy_call::authorize(root, tid, t, args, Some(key));
+            }
+        }
+    } else if let Some(t) = PREFIXES.iter().find_map(|p| {
+        name.strip_prefix(p)
+            .filter(|s| crate::agy_call::supported(s))
+    }) {
+        return crate::agy_call::authorize(root, tid, t, args, None);
+    }
+    Ok(json!({"decision":"allow"}))
+}
+
 fn mainline_call(root: &Path, policy: &Value, name: &str, args: &Value) -> bool {
     match name {
         "call_mcp_tool" => {
-            let route = |keys: &[&str]| {
-                let mut values = keys.iter().filter_map(|k| args.get(k));
-                let value = values.next()?;
-                if values.next().is_some() {
-                    return None;
-                }
-                selector(value)
-            };
-            let server = route(&["ServerName", "serverName", "server_name", "server"]);
-            let tool = route(&["ToolName", "toolName", "tool_name", "tool"]);
+            let (server, tool) = mcp_route(args);
             server
                 .as_deref()
                 .zip(tool.as_deref())
@@ -191,16 +234,9 @@ fn mainline_call(root: &Path, policy: &Value, name: &str, args: &Value) -> bool 
             .split_once("__")
             .is_some_and(|(s, t)| provider(policy, s, t)),
         "list_files" | "search_files" => false,
-        _ => [
-            "",
-            "mcp_kuromimi_",
-            "mcp__kuromimi__",
-            "kuromimi.",
-            "mcp_kuromimi_kuromimi_",
-            "mcp__kuromimi_kuromimi__",
-        ]
-        .iter()
-        .any(|prefix| name.strip_prefix(prefix).is_some_and(mainline_tool)),
+        _ => PREFIXES
+            .iter()
+            .any(|prefix| name.strip_prefix(prefix).is_some_and(mainline_tool)),
     }
 }
 
@@ -236,7 +272,7 @@ fn guard(root: &Path, e: &Value) -> Result<Value> {
                 .is_some_and(|s|s.starts_with("https://")||s.starts_with("http://"));
             let policy=optional(&root.join("config/mainline.json"))?;
             if mainline_call(root,&policy,name, args) || public_url || matches!(name,"search_web"|"web_search"|"view_content_chunk"){
-                return Ok(json!({"decision":"allow"}));
+                return authorized_call(root, tid, name, args);
             }
             if name == "call_mcp_tool" {
                 return Ok(json!({"decision":"deny","reason":"无法核验服务和操作范围，请核对调用参数。"}));
@@ -324,6 +360,13 @@ pub fn delivered(
             }
         }
     }
+    // Pending injections never count. Roll this receipt back with the references.
+    if full && c["budget"].is_object() {
+        db.execute(
+            "INSERT OR REPLACE INTO context_budget(id,agent,local,payload) VALUES(?,?,?,?)",
+            params![id, agent, local, c["budget"].to_string()],
+        )?;
+    }
     let mut versions = HashMap::new();
     let stamp = |v: &Value, k: &str| {
         v[k].as_str()
@@ -383,6 +426,53 @@ pub fn delivered(
     Ok(())
 }
 
+// Antigravity clips a large injected step by bytes. Split only the transport
+// representation, after validating the original snapshot and recording its cursor.
+fn inject_text(steps: &mut Vec<Value>, mut text: &str) {
+    const BUDGET: usize = 32_000;
+    while !text.is_empty() {
+        let mut bytes = 0;
+        let mut end = 0;
+        let mut newline = None;
+        for ch in text.chars() {
+            bytes += match ch {
+                '"' | '\\' => 2,
+                c if c.is_control() => 6,
+                _ => ch.len_utf8(),
+            };
+            if bytes > BUDGET {
+                if let Some(boundary) = newline {
+                    end = boundary;
+                }
+                break;
+            }
+            end += ch.len_utf8();
+            if ch == '\n' && bytes >= BUDGET / 2 {
+                newline = Some(end);
+            }
+        }
+        let (chunk, rest) = text.split_at(end);
+        steps.push(json!({"systemMessage":{"systemMessage":chunk}}));
+        text = rest;
+    }
+}
+
+#[test]
+fn context_steps_keep_multibyte_and_escaped_content() {
+    let raw = format!("{}\n{}\nEND", "中🙂".repeat(12000), "\\\"x".repeat(16000));
+    let mut steps = vec![];
+    inject_text(&mut steps, &raw);
+    assert!(steps.len() > 2);
+    assert!(steps.iter().all(|v| v.to_string().len() <= 32_100));
+    assert_eq!(
+        steps
+            .iter()
+            .map(|v| v["systemMessage"]["systemMessage"].as_str().unwrap())
+            .collect::<String>(),
+        raw
+    );
+}
+
 fn agy(root: &Path, e: &Value) -> Result<Value> {
     let event = field(e, "hookEventName")?;
     if event == "PreToolUse" {
@@ -410,7 +500,11 @@ fn agy(root: &Path, e: &Value) -> Result<Value> {
     let mut db = memory::open(root)?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let Some((id,local))=tx.query_row("SELECT c.id,b.local FROM conversation c JOIN binding b USING(id) JOIN antigravity_chats n ON n.binding=b.local WHERE b.agent='antigravity' AND n.thread=? AND c.state NOT IN ('archived','deleted') AND n.state NOT IN ('archived','deleted')",[tid],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))).optional()? else{return Ok(json!({}))};
-    memory::check_pending(&tx, &id, "antigravity", &local)?;
+    memory::recover_legacy_init(&tx, &local)?;
+    let capacity = crate::context::capacity::Capacity::read(e);
+    if !memory::check_pending(&tx, &id, "antigravity", &local, capacity)? {
+        return Ok(json!({}));
+    }
     let queued=tx.prepare("SELECT id,kind,payload FROM chat_injections WHERE binding=? AND delivered=0 ORDER BY kind!='init',id")?.query_map([&local],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
     let turn = format!("{:032x}", rand::random::<u128>());
     let init = queued.iter().any(|(_, k, _)| k == "init");
@@ -455,16 +549,31 @@ fn agy(root: &Path, e: &Value) -> Result<Value> {
                 }
             }
         }
-        if !text.is_empty() {
-            steps.push(json!({"systemMessage":{"systemMessage":text}}));
-        }
+        inject_text(&mut steps, &text);
         tx.execute("UPDATE chat_injections SET delivered=1 WHERE id=?", [key])?;
     }
-    for history in memory::pending(&tx, "antigravity", &id, &local)? {
-        steps.push(json!({"systemMessage":{"systemMessage":history}}));
-    }
+
     if let Ok(Some(policy)) = crate::chats::resumed_policy(root, &tx, "antigravity", &id, &local) {
-        steps.push(json!({"systemMessage":{"systemMessage":policy}}));
+        inject_text(&mut steps, &policy);
+    }
+    // A revision or a resumed chat can lack the original setup entirely.
+    if let Some(hint) = crate::agy_call::hint(&tx, tid)? {
+        steps.insert(0, json!({"systemMessage":{"systemMessage":hint}}));
+    }
+    let used = steps
+        .iter()
+        .map(|v| {
+            v["systemMessage"]["systemMessage"]
+                .as_str()
+                .map_or(0, str::len)
+                + 1
+        })
+        .sum::<usize>();
+    if used > capacity.0 {
+        return Ok(json!({}));
+    }
+    for history in memory::pending_in(&tx, "antigravity", &id, &local, capacity.after(used))? {
+        inject_text(&mut steps, &history);
     }
     tx.commit()?;
     Ok(if steps.is_empty() {

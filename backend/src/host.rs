@@ -253,7 +253,15 @@ impl Host {
                 }
                 Ok(v)
             }
-            "tools/list" => Ok(json!({"tools":self.catalog["tools"]})),
+            "tools/list" => {
+                let mut tools = self.catalog["tools"].clone();
+                if self.agy {
+                    for tool in tools.as_array_mut().unwrap() {
+                        crate::agy_call::extend_schema(tool);
+                    }
+                }
+                Ok(json!({"tools":tools}))
+            }
             "resources/list" => Ok(json!({"resources":self.catalog["resources"]})),
             "resources/read" => {
                 let uri = field(p, "uri")?;

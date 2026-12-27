@@ -104,7 +104,7 @@ impl Session {
             .results
             .recv_timeout(Duration::from_secs(if streaming {
                 1800
-            } else if request[0] == "run_command" {
+            } else if matches!(request[0].as_str(), Some("run_command" | "plot_figure" | "validate_figure")) {
                 310
             } else {
                 65

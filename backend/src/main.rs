@@ -1,3 +1,4 @@
+mod agy_call;
 mod wire;
 // Route independent reads concurrently. Confirmation tickets and preview
 // chunks stay on their owning lane.
@@ -57,7 +58,7 @@ fn lane(method: &str, name: &str) -> Lane {
     match name {
         "panel_session" => Lane::Control,
         "activity_panel" => Lane::Activity,
-        "explore_state" | "explore_read" | "explore_files" | "conclusion_read" => Lane::Overview,
+        "context_budget" | "explore_state" | "explore_read" | "explore_files" | "conclusion_read" => Lane::Overview,
         "chat_list" | "panel_transfer" => Lane::Chats,
         "theory_read" | "math_check" | "mainline_read" | "list_files" | "search_files"
         | "read_file" | "experiment_status" => Lane::Files,
@@ -89,7 +90,7 @@ fn lane_worker(
     let (send, recv) = mpsc::channel::<(Option<String>, Value)>();
     thread::spawn(move || {
         let mut connection = remote::Connection::default();
-        for (key, msg) in recv {
+        for (key, mut msg) in recv {
             if msg["method"] != "tools/call" {
                 let out = match host.rpc(&msg) {
                     Ok(data) => json!({"jsonrpc":"2.0","id":msg["id"],"result":data}),
@@ -110,7 +111,9 @@ fn lane_worker(
             }
             let transfer = matches!(group, Lane::Transfer(_))
                 .then(|| sync::transfer_id(&msg["params"]["arguments"]).unwrap_or_default());
-            let data = match host.native(&msg, &mut connection) {
+            let data = match agy_call::resolve(&host, &mut msg)
+                .and_then(|_| host.native(&msg, &mut connection))
+            {
                 Ok(Some(data)) => data,
                 Ok(None) => host::fail("此工作区未配置所需服务。"),
                 Err(err) => host::fail(&err.to_string()),
@@ -237,7 +240,7 @@ fn main() -> io::Result<()> {
                 let key = if method == "tools/call"
                     && matches!(
                         name,
-                        "explore_state"
+                        "context_budget" | "explore_state"
                             | "chat_list"
                             | "explore_read"
                             | "published_files"

@@ -86,9 +86,66 @@ function panel(sidecar = false) {
         chats: [{experiment:'@mainline-1',edition:1,binding:'main-chat',note:'test',state:'ready'}],
         archived: [],
       };
+      if (window.continueFixture) {
+        data.versions[0].experiments=['alpha'];
+        Object.assign(data.leaves.alpha,{experimentId:'old',lineageId:'old'});
+        data.versions.push({version:2,experiments:[],baseline:true,attachments:[]},
+          {version:3,experiments:['beta'],baseline:true,attachments:[]});
+        data.experiments=['beta'];
+        data.chats=[{experiment:'alpha',note:'question',edition:1,binding:'old-chat',state:'ready',environment:'prior-env'}];
+      }
       const tool = (params) => {
         const { name, arguments: args } = params;
         calls.push(name);
+        if (name === 'monitor_frame' && args.component === 'terminal' && window.journalFixture)
+          return {structuredContent:window.journalFixture(args)};
+        if (name === 'explore_prepare' && args.action === 'revise') {
+          window.reimport = JSON.parse(args.content);
+          return {structuredContent:{ticket:'reimport',confirm:'revise-3'}};
+        }
+        if (name === 'explore_confirm' && args.ticket === 'reimport') {
+          const {version, files} = window.reimport;
+          const row = data.versions[version-1];
+          row.updated = data.revision = String(Number(data.revision)+1);
+          Object.assign(window.reimported ||= {},files);
+          return {structuredContent:{version}};
+        }
+        if (name === 'explore_prepare' && args.action === 'inherit') {
+          window.lastPlan=JSON.parse(args.content).continuations[0];
+          return {structuredContent:{ticket:'carry',confirm:'inherit-1'}};
+        }
+        if (name === 'explore_confirm' && args.ticket==='carry') {
+          const plan=window.lastPlan;
+          data.experiments.push(plan.target);
+          data.versions[2].experiments=data.experiments;
+          const parent=data.leaves[plan.experiment];
+          data.leaves[plan.target]={experimentId:'new-'+plan.target,lineageId:'old',continuedFrom:parent.experimentId,displayName:plan.label,
+            verdict:'active',included:false,evidence:[],hypothesis:plan.hypothesis||'上游验证假设',upstreamChanged:plan.relation==='progress',
+            continuation:{source:plan.experiment,version:plan.version,relation:plan.relation,history:plan.history,
+              references:plan.references,basis:plan.basis,environment:plan.environment}};
+          data.chats.push({experiment:plan.target,note:'existing',edition:3,binding:'chat-'+plan.target,state:'ready',environment:'parent-env'});
+          return {structuredContent:{version:3}};
+        }
+        if (name === 'explore_prepare' && args.action === 'attachments') {
+          window.lastAttachment = JSON.parse(args.content);
+          return {structuredContent:{ticket:'attachment',confirm:'attachments-1'}};
+        }
+        if (name === 'explore_confirm' && args.ticket === 'attachment') {
+          const {change, files, source, target} = window.lastAttachment;
+          const row = data.versions[0];
+          const stored = window.currentAttachments ||= {};
+          if (change === 'rename') {
+            row.attachments[row.attachments.indexOf(source)] = target;
+            stored[target] = stored[source];
+          } else if (change === 'delete') {
+            row.attachments = row.attachments.filter(name => name !== source);
+          } else {
+            if (change === 'add') row.attachments.push(...Object.keys(files));
+            Object.assign(stored, files);
+          }
+          row.updated = data.revision = String(Number(data.revision)+1);
+          return {structuredContent:{version:1}};
+        }
         if (name === 'explore_leaf_save') {
           const leaf = data.leaves[args.experiment];
           leaf.evidence = args.evidence;
@@ -118,7 +175,7 @@ function panel(sidecar = false) {
           'memo.md':'# Revision',
           'formula.tex':'\\frac{a}{b}',
         };
-        const encoded = {...Object.fromEntries(Object.entries(files).map(([k,v])=>[k,btoa(String.fromCharCode(...new TextEncoder().encode(v)))])),...window.samples};
+        const encoded = {...Object.fromEntries(Object.entries(files).map(([k,v])=>[k,btoa(String.fromCharCode(...new TextEncoder().encode(v)))])),...window.samples,...window.currentAttachments};
         const bytes = encoded[args.path?.split('/').pop()] || '';
         const result =
           {
@@ -145,7 +202,7 @@ function panel(sidecar = false) {
             review_diff: {patch:'@@ -1 +1 @@\n-old\n+new'},
             native_preview: { path: '/cache/' + args.path },
             activity_panel: { items: {}, members: {} },
-            explore_read: { data: bytes || btoa('doc') },
+            explore_read: { data: window.reimported?.[args.path] || bytes || btoa('doc') },
             monitor_frame: args.component==='gpu' ? {
               cpu:{threads:32,usedMiB:8192,totalMiB:32768,utilization:13.4},
               devices:[{index:0,name:'RTX A6000',usedMiB:812,totalMiB:49140,utilization:85,temperature:57,power:70,limit:300},{index:1,name:'RTX A6000',usedMiB:21779,totalMiB:49140,utilization:97}],
@@ -182,6 +239,120 @@ function panel(sidecar = false) {
         send({ id, result: tool(params) });
       });
     };
+    // Exercise the real picker, approval, navigation and private history opt-in.
+    const carry=await b.newPage({viewport:{width:1480,height:950}});
+    carry.setDefaultTimeout(5000);
+    carry.on('pageerror',e=>errors.push(e.message));
+    await carry.setContent('<!doctype html><script>window.continueFixture=true;(' + host + ')()</script>' + panel());
+    await carry.locator('.km-svg-leaf-node[aria-label="alpha"]').dispatchEvent('click');
+    await carry.getByRole('button',{name:'管理实验 alpha'}).click();
+    await carry.getByRole('menuitem',{name:'延续至当前主线'}).click();
+    const form=carry.getByRole('dialog',{name:'延续实验'});
+    assert.equal(await form.getByLabel('实验名称').inputValue(),'alpha');
+    assert(await form.getByLabel('实验代码与配置').isChecked());
+    assert(!await form.getByLabel('模型与检查点').isChecked());
+    assert(!await form.getByLabel('已有实验输出').isChecked());
+    await form.getByLabel('模型与检查点').check();
+    await form.getByRole('button',{name:'继续'}).click();
+    await carry.locator('#confirm [value=ok]').click();
+    await carry.locator('.km-inspector[aria-label="实验 alpha--KM3 检查器"]').waitFor();
+    assert.equal(await carry.locator('.km-inspector h3').innerText(),'alpha');
+    assert.deepEqual(await carry.evaluate(()=>window.lastPlan),{
+      experiment:'alpha',version:1,target:'alpha--KM3',label:'alpha',history:true,references:true,
+      purpose:true,models:true,code:true,outputs:false,sources:[]
+    });
+    await carry.locator('.km-svg-leaf-node[aria-label="alpha--KM3"]').dispatchEvent('click');
+    assert.equal(await carry.locator('.km-continuation-path').count(),0);
+    await carry.locator('.km-continuation-jump').dispatchEvent('click');
+    assert.equal(await carry.locator('.km-continuation-path').count(),0);
+    await carry.getByRole('button',{name:/已延续至主线 3/}).click();
+    await carry.getByRole('button',{name:/新建对话/}).click();
+    const prompt=carry.getByRole('dialog',{name:'新建对话'});
+    assert.equal(await prompt.getByLabel('Python 环境').inputValue(),'prior-env');
+    assert.equal(await prompt.getByLabel('引用历史对话').inputValue(),'');
+    await prompt.getByLabel('引用历史对话').selectOption('old-chat');
+    await prompt.getByRole('button',{name:'取消'}).click();
+    await carry.locator('.km-svg-spine-node').first().dispatchEvent('click');
+    assert.equal(await carry.locator('.km-continuation-path').count(),0);
+    const docTabs=carry.locator('.km-inspector .km-doc-tabs');
+    const reimport=docTabs.getByRole('button',{name:'重新导入'});
+    const selectDoc=async files=>{
+      const chooser=carry.waitForEvent('filechooser');
+      await reimport.click();
+      await (await chooser).setFiles(files);
+    };
+    const revisions=()=>carry.evaluate(()=>calls.filter(n=>n==='explore_confirm').length);
+    const before=await revisions();
+    await selectDoc([]);
+    await selectDoc({name:'empty.md',mimeType:'text/markdown',buffer:Buffer.from('  ')});
+    await carry.waitForFunction(()=>!document.querySelector('main').hasAttribute('aria-busy'));
+    assert.equal(await revisions(),before);
+    for (const [tab,key] of [['主干','mainline.md'],['实验底座','baseline.md'],['演进变量','evolution.md']]) {
+      await docTabs.getByRole('button',{name:tab,exact:true}).click();
+      const text='# New '+tab;
+      await selectDoc({name:'local.markdown',mimeType:'text/markdown',buffer:Buffer.from(text+'\r\n')});
+      await carry.locator('.km-inline-preview h1').filter({hasText:'New '+tab}).waitFor();
+      const change=await carry.evaluate(()=>window.reimport);
+      assert.deepEqual(change.files,{[key]:Buffer.from(text+'\n').toString('base64')});
+      assert.equal(change.version,3);
+      assert.deepEqual(change.draftTickets,[]);
+      assert.equal(await carry.locator('dialog[open]').count(),0);
+      assert.equal(await docTabs.locator('.is-active').innerText(),tab);
+    }
+    assert.equal(await revisions(),before+3);
+    await carry.locator('.km-svg-spine-node').last().dispatchEvent('click');
+    assert.equal(await reimport.count(),0);
+    console.log('PASS direct document reimport, cancellation, empty file, all three slots and frozen edition');
+    await carry.locator('.km-svg-leaf-node[aria-label="alpha"]').dispatchEvent('click');
+    const advance = carry.getByRole('button',{name:'推进',exact:true});
+    assert.equal(await advance.count(),0);
+    await carry.locator('.km-svg-leaf-node[aria-label="alpha--KM3"]').dispatchEvent('click');
+    await advance.click();
+    const next=carry.getByRole('dialog',{name:'推进实验'});
+    assert.equal(await next.getByLabel('实验名称').inputValue(),'');
+    assert(await next.getByLabel('实验代码与配置').isChecked());
+    assert(await next.getByLabel('Python 环境').isChecked());
+    assert(!await next.getByLabel('模型与检查点').isChecked());
+    assert(!await next.getByLabel('已有实验输出').isChecked());
+    assert.match(await next.getByLabel('推进依据').inputValue(),/上游验证假设/);
+    await next.getByLabel('实验名称').fill('stage2');
+    await next.getByLabel('实验目的').fill('验证泛化');
+    await next.getByLabel('推进依据').fill('检验新条件');
+    await next.getByRole('button',{name:'继续'}).click();
+    await carry.locator('#confirm [value=ok]').click();
+    await carry.locator('.km-inspector[aria-label="实验 stage2 检查器"]').waitFor();
+    assert.deepEqual(await carry.evaluate(()=>window.lastPlan),{
+      experiment:'alpha--KM3',version:3,target:'stage2',label:'stage2',history:false,references:true,
+      purpose:false,models:false,code:true,outputs:false,sources:[],environment:true,
+      relation:'progress',hypothesis:'验证泛化',basis:'检验新条件'
+    });
+    await carry.getByText('检验新条件',{exact:true}).waitFor();
+    await carry.getByText(/上游依据已更新/).waitFor();
+    await carry.getByRole('button',{name:/新建对话/}).click();
+    assert.equal(await prompt.getByLabel('Python 环境').inputValue(),'parent-env');
+    assert.equal(await prompt.getByLabel('引用历史对话').count(),0);
+    await prompt.getByRole('button',{name:'取消'}).click();
+    await carry.getByRole('button',{name:/上游 · alpha/}).click();
+    await carry.getByRole('button',{name:/后续 · stage2/}).click();
+    await advance.click();
+    await next.getByLabel('实验名称').fill('stage3');
+    await next.getByLabel('Python 环境').uncheck();
+    await next.getByLabel('实验代码与配置').uncheck();
+    await next.getByRole('button',{name:'继续'}).click();
+    await carry.locator('#confirm [value=ok]').click();
+    await carry.locator('.km-inspector[aria-label="实验 stage3 检查器"]').waitFor();
+    const stage3=await carry.evaluate(()=>window.lastPlan);
+    assert(!stage3.environment && !stage3.code && stage3.experiment==='stage2');
+    await carry.getByRole('button',{name:/新建对话/}).click();
+    assert.equal(await prompt.getByLabel('Python 环境').inputValue(),'system');
+    await prompt.getByRole('button',{name:'取消'}).click();
+    await carry.locator('.km-svg-leaf-node[aria-label="stage3"]').dispatchEvent('contextmenu',{clientX:120,clientY:180});
+    await carry.getByRole('menuitem',{name:'继续推进'}).click();
+    await next.getByRole('button',{name:'取消'}).click();
+    assert.deepEqual(await carry.evaluate(()=>window.lastPlan),stage3);
+    console.log('PASS multistage progression, upstream navigation, stale notice, environment opt-out and private history isolation');
+    await carry.close();
+    console.log('PASS cross-edition picker, display name, navigation without continuation lines and optional private chat handoff');
     await page.setContent('<!doctype html><script>(' + host + ')()</script>' + panel());
     await page.waitForSelector('.km-svg-leaf-node');
     await page.locator('.km-inline-preview article').first().waitFor();
@@ -293,6 +464,48 @@ function panel(sidecar = false) {
     await inspector.getByText('Appendix B',{exact:true}).waitFor();
     assert.equal(await inspector.getByText('Appendix A',{exact:true}).count(),0);
     if (process.env.KM_TEST_SHOTS) await page.screenshot({clip:await inspector.boundingBox(),path:join(process.env.KM_TEST_SHOTS,'attachments.png'),animations:'disabled'});
+    const confirmAttachment = () => page.locator('#confirm [value=ok]').click();
+    const uploadAttachment = async (button, name, body) => {
+      const chooser = page.waitForEvent('filechooser');
+      await button.click();
+      await (await chooser).setFiles({name, mimeType:'text/markdown', buffer:Buffer.from('# '+body)});
+      await confirmAttachment();
+      await inspector.getByText(body,{exact:true}).waitFor();
+    };
+    const manage = async name => {
+      await inspector.getByRole('button',{name:'管理附件'}).click();
+      return inspector.getByRole('menuitem',{name});
+    };
+    await uploadAttachment(inspector.getByRole('button',{name:'添加主线附件'}),'new.md','Added');
+    await uploadAttachment(await manage('替换附件'),'other.md','Replaced');
+    assert.equal(await attachments.inputValue(),'attachments/new.md');
+    await (await manage('重命名附件')).click();
+    await inspector.getByLabel('新附件名').fill('paper.md');
+    await inspector.getByRole('button',{name:'重命名',exact:true}).click();
+    await confirmAttachment();
+    await page.waitForFunction(()=>document.querySelector('[aria-label="选择主线附件"]').value==='attachments/paper.md');
+    await (await manage('删除附件')).click();
+    await page.locator('#confirm [value=cancel]').click();
+    assert.equal(await attachments.inputValue(),'attachments/paper.md');
+    await (await manage('删除附件')).click();
+    await confirmAttachment();
+    await page.waitForFunction(()=>document.querySelector('[aria-label="选择主线附件"]').options.length===3);
+    assert.equal(await attachments.inputValue(),'');
+    console.log('PASS attachment picker, replace preview, rename, cancel and delete');
+    await inspector.getByRole('button',{name:'演进',exact:true}).click();
+    const evolution = page.getByRole('dialog',{name:'发布主线 2'});
+    const appendixA = evolution.getByRole('checkbox',{name:'appendix_a.md'});
+    assert(await appendixA.isChecked());
+    await appendixA.uncheck();
+    assert(!(await appendixA.isChecked()) && await evolution.getByRole('checkbox',{name:'appendix_b.md'}).isChecked());
+    const alpha = evolution.getByRole('checkbox',{name:'alpha',exact:true}).last();
+    assert(!await alpha.isChecked());
+    await alpha.check();
+    await evolution.getByText('alpha · 延续范围').click();
+    assert(await evolution.getByLabel('实验目的').isChecked());
+    assert(!await evolution.getByLabel('已有实验输出').isChecked());
+    await evolution.getByRole('button',{name:'取消'}).click();
+    console.log('PASS inherited attachment defaults and individual opt-out');
     await inspector.getByRole('button',{name:'管理对话'}).click();
     await inspector.getByRole('menuitem',{name:'引用实验成果'}).click();
     const dialog = page.getByRole('dialog',{name:'引用实验成果'});
@@ -502,7 +715,57 @@ function panel(sidecar = false) {
     await page.evaluate(()=>window.testTerminal.text+='\ntail two');
     await logRows.filter({hasText:'tail two'}).waitFor();
     assert.equal(await logScreen.evaluate(el=>el.scrollTop),100);
-    await page.evaluate(()=>{delete window.testTerminal; delete navigator.clipboard});
+    await page.evaluate(()=>{
+      const old='first command\n'+'old line\n'.repeat(80);
+      const recent='second command\n'+'log line\n'.repeat(730)+'\x1b[32m检查完成\x1b[0m\r\nprogress 10%\r';
+      window.stream={id:'j1',offline:false,requests:[],more:'',interactive:false,closed:false};
+      window.journalFixture=args=>{
+        const {experiment}=args, s=window.stream;
+        s.requests.push(args);
+        if(s.offline) return {connected:false,experiments:['alpha','beta'],experiment};
+        const all=old+recent+s.more;
+        const bytes=new TextEncoder().encode(all);
+        const total=bytes.length;
+        const reset=args.journal!==s.id;
+        const start=reset ? old.length : args.before!=null ? 0 : args.offset;
+        const end=reset ? total : args.before ?? total;
+        return {experiments:['alpha','beta'],experiment,connected:true,selected:s.closed?'':experiment,
+          running:!s.closed,frames:s.closed?[]:[{cols:80,rows:24,text:'fixed screen',reflow:!s.interactive}],
+          journal:{id:s.id,start,end,total,reset,text:new TextDecoder().decode(bytes.slice(start,end))}};
+      };
+    });
+    const journal=page.locator('.terminal-journal');
+    await journal.filter({hasText:'检查完成'}).waitFor();
+    assert(!(await journal.textContent()).includes('first command'));
+    assert((await journal.textContent()).includes('second command'));
+    assert(await logScreen.evaluate(el=>el.scrollTop>1000));
+    await logScreen.evaluate(el=>el.scrollTop=0);
+    await journal.filter({hasText:'first command'}).waitFor();
+    const anchor=await logScreen.evaluate(el=>el.scrollTop);
+    assert(anchor>800);
+    await page.evaluate(()=>window.stream.more='progress 100%\r\n<script>untrusted</script>\n');
+    await journal.filter({hasText:'progress 100%'}).waitFor();
+    assert.equal(await journal.locator('script').count(),0);
+    assert(!(await journal.textContent()).includes('progress 10%'));
+    assert.equal(await logScreen.evaluate(el=>el.scrollTop),anchor);
+    await page.getByRole('region',{name:'终端',exact:true}).locator('.copy-action').click();
+    assert.equal(await page.evaluate(()=>window.copiedLog),await journal.textContent());
+    await logScreen.evaluate(el=>el.scrollTop=el.scrollHeight);
+    await page.evaluate(()=>{stream.requests=[];stream.offline=true;});
+    await page.waitForFunction(()=>stream.requests.length);
+    await page.evaluate(()=>{stream.more+='reconnected\n';stream.closed=true;stream.offline=false;});
+    await journal.filter({hasText:'reconnected'}).waitFor();
+    assert(await page.evaluate(()=>stream.requests.every(req=>req.journal==='j1' && req.offset>0)));
+    assert.equal((await journal.textContent()).split('second command').length,2);
+    assert(await logScreen.evaluate(el=>el.scrollHeight-el.scrollTop-el.clientHeight<5));
+    await page.evaluate(()=>{stream.id='j2';stream.more='rotated';});
+    await journal.filter({hasText:'rotated'}).waitFor();
+    assert(!(await journal.textContent()).includes('first command'));
+    await page.evaluate(()=>{stream.closed=false;stream.interactive=true;});
+    await logRows.filter({hasText:'fixed screen'}).waitFor();
+    assert(!await journal.isVisible());
+    console.log('PASS byte cursor, earlier pages, scroll anchoring, progress redraw, reconnect, closed pane, reset and interactive grid');
+    await page.evaluate(()=>{delete window.journalFixture; delete window.testTerminal; delete navigator.clipboard});
     console.log('PASS adaptive logs, wide characters, original copy, scroll retention and return to fixed grid');
     await page.evaluate(()=>{window.finished=true});
     await page.locator('.xterm-rows').filter({hasText:'Pane is dead'}).waitFor();

@@ -113,6 +113,7 @@ export function ExploreWorkbench({
   const tab = hostState.exploreTab;
   const focus = createFocus(chats, tab?.focus, !!initialExperiment, data);
   const select = (node: SelectedNode) => {
+    if (node.kind==='leaf' && !data().leaves?.[node.experiment]?.included) setValidOnly(false);
     focus.reset(true);
     setSelected(node);
   };
@@ -535,6 +536,9 @@ export function ExploreWorkbench({
               compact={compactTree()}
               selected={selected()}
               onSelect={select}
+              onProgress={head() > 0 && canEditExperiment()
+                ? (version: number, name: string) => void bridge.guard(() => bridge.progressExperiment(version, name))
+                : undefined}
               onCreateFirstMainline={canEditMainline() ? () => setEvoModal('publish') : undefined}
             />
           </div>

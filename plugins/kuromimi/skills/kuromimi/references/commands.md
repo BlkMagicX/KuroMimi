@@ -16,7 +16,18 @@ On macOS run `~/kuromimi/kuromimi`. On Windows use `& "$HOME/kuromimi/kuromimi.p
 
 ## Explore
 
+Use 推进 from an experiment in the current edition to branch into independent work. The signed plan keeps the upstream question, explicit reason to proceed and a revision of the supporting record. It copies selected files, excluding raw data and chats. A connection is not an inclusion decision. A changed ancestor requires review and does not reset the downstream verdict. Use 延续 for moving to a later edition.
+
+In a bound experiment chat call mainline_read with view=upstream, the ancestor experiment key and optionally its version. Compare atCreation with the current conclusion and evidenceState. Only follow validated incoming links. If changed, unavailable or marked for review, do not assume a prior result still holds. Use view=section to read the mainline around an excerpt's document and start line. The stages use different budgets as work develops. Empty allocations are redistributed, never used to load unrequested sibling conversations.
+
+
 Use the current edition menu to edit the outline, baseline or change notes. Import a Markdown file or ask the local Agent to draft it from the selected document. Review the proposed text and confirm before the signed update reaches the server. Other authorized clients refresh from the same registered project, even when output sync is paused. Publishing the next edition freezes the preceding one.
+
+In Explore, use + beside the current edition’s attachment picker to add files. Select an attachment and use its menu to replace its contents, rename it or delete it. Replacement keeps the original filename. Confirm each change. Local mainline chats refresh the attachment list on their next turn. Read the contents on demand. New editions copy checked attachments by default. Clear a checkbox to omit a file from the new edition. Historical copies are read-only.
+
+To continue unfinished work, open a historical experiment in Explore and choose Continue in current edition from its menu. Alternatively select active experiments when advancing the mainline. A fresh storage key keeps the old directories, chats and terminals intact. The same display name may be used in later editions. Both directions of the link are visible in the inspector.
+
+Purpose, source and configuration, history links and prior evidence references are selected by default. Code selection accepts paths relative to the original experiment. Checkpoints and regular output files are opt-in copies on the server. The picker excludes raw subtrees, hidden paths, linked files, environment and build caches. Old conclusions, verdicts and inclusion decisions are never assigned to the new stage. Review absolute paths in copied scripts before running them. New chats may reuse an environment and explicitly quote up to 24 recent messages and 8,000 characters from one local source conversation. Native conversations and private history remain separate.
 
 Development agents can use `mainline_read` and `mainline_propose`. Pass server, workspace and id to both (and optional `version` or `experiment` to `mainline_read` for on-demand L2 inspection). To propose an edit include revision, path and the full Markdown content. A pending draft is local until the user confirms in Explore. Do not approve drafts programmatically.
 
@@ -105,5 +116,7 @@ Inside an active experiment, authorized shell deletion of files and subexperimen
 Run `~/kuromimi/kuromimi tool list` for the complete catalogue. For a pinned tool, use `~/kuromimi/kuromimi --server NAME --workspace PATH tool review_sync`. To register an exact root after explicit authorization, use `~/kuromimi/kuromimi --server NAME --workspace PATH tool register_workspace '{"id":"project"}'`. Use unregister_workspace with the same ID and path to remove it. Prefer these operations over editing the registry. Use the MCP server for structured arguments. A direct shell has the remote account's permissions. The dedicated file writer enforces a protected mainline path.
 
 ## Structure management
+
+Use `tool run_command '{"experiment":"NAME","step":"Check inputs","command":"python check.py"}'` for a short experiment step. Long steps use `start_experiment` or `resume_experiment` with the same arguments. Only add `"enqueue":true` to an authorized long step to execute it after the current batch succeeds. Queued work stops at the first failed or interrupted command. Commands with no experiment outside a bound chat stay outside tmux. Output persists on the remote host under `$HOME/.local/share/kuromimi/terminals` and is readable by workspace members with monitor access. It does not sync as a research result. Do not print secrets.
 
 Run `layout audit` for a read-only report. Before a generic write or run for an existing active experiment, use `tool ensure_layout '{"experiment":"NAME"}'` with the pinned server and workspace, or call `ensure_layout` through MCP. Never use it to create an experiment. Only the user can confirm or undo organization in Explore.
