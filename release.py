@@ -116,12 +116,17 @@ def publish():
         raise SystemExit("Commit the release source before publishing.")
     source = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=HERE, text=True).strip()
     tag = f"v{VERSION}"
+    manual = (HERE / PLUGIN / "assets/manual.html").read_bytes()
+    if f"<title>KuroMimi · 操作手册 {VERSION}</title>".encode() not in manual:
+        raise SystemExit("Update the manual for the release version before publishing.")
     packages = list(installers())
     for path in packages:
         if path.is_symlink() or not path.is_file():
             raise SystemExit(f"Missing installer: {path}")
         with zipfile.ZipFile(path) as archive:
             root = "KuroMimi/plugins/kuromimi/"
+            if archive.read(root + "assets/manual.html") != manual:
+                raise SystemExit(f"Installer manual differs from the release source: {path}")
             manifest = json.loads(archive.read(root + "plugin.json"))
             config = "mcp_config.json" if "-AGY-" in path.name else "mcp.json"
             binary = "kuromimi-mcp.exe" if "-Windows-" in path.name else "kuromimi-mcp"
