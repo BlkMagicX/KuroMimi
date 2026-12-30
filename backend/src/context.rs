@@ -71,6 +71,7 @@ pub fn limits(info: &Value) -> Result<Value> {
     let empty = json!({});
     let mut total_spine = 0;
     let mut total_leaves = 0;
+    let mut history_text = context_entry::MAX_DIRECTORY;
     for row in rows.iter().chain(rows.is_empty().then_some(&empty)) {
         let version = num(row);
         let group = if version == rows.len() as u64 {
@@ -102,6 +103,12 @@ pub fn limits(info: &Value) -> Result<Value> {
             total_spine += node.size;
             spine.push(node);
         }
+        let mut current_text = context_entry::MAX_DIRECTORY;
+        let remaining = if version == rows.len() as u64 {
+            &mut current_text
+        } else {
+            &mut history_text
+        };
         for n in list(&group["experiments"]).filter_map(Value::as_str) {
             let leaf = &info["leaves"][n];
             let Some(text) = info["conclusions"][n].as_str().filter(|s| !s.is_empty()) else {
@@ -111,7 +118,7 @@ pub fn limits(info: &Value) -> Result<Value> {
                 continue;
             }
             let item = if info["contextSchema"] == 2 {
-                Item::new(context_entry::entry(version, n, leaf, text))
+                Item::new(context_entry::entry(version, n, leaf, text, remaining))
             } else {
                 let summary = leaf["summary"]
                     .as_str()
@@ -131,7 +138,7 @@ pub fn limits(info: &Value) -> Result<Value> {
             // sources come from its own ancestry, not the ranked mainline.
             let selected = choose(&spine, &order, "", &group["goal"], usize::MAX);
             if selected.spine.len() != spine.len() || selected.leaves.len() != leaves.len() {
-                result[version.to_string()] = json!({"spine":selected.spine.iter().map(|v|num(v)).collect::<Vec<_>>(),"sources":selected.leaves.iter().map(|v|name(v)).collect::<Vec<_>>(),"byFocus":{}});
+                result[version.to_string()] = json!({"spine":selected.spine.iter().map(|v|num(v)).collect::<Vec<_>>(),"sources":selected.leaves.iter().map(name).collect::<Vec<_>>(),"byFocus":{}});
             }
             continue;
         }
@@ -244,7 +251,7 @@ impl Host {
 
 // Select the smallest tier covering the scoped serialized demand. The
 // envelope controls admission, never the authority to read more sources.
-const DIRECTORY: [usize; 3] = [96_000, 128_000, 192_000];
+const DIRECTORY: [usize; 3] = [96_000, 128_000, context_entry::MAX_DIRECTORY];
 const DOCUMENTS: [usize; 3] = [400_000, 600_000, 800_000];
 fn tier(demand: usize, limits: [usize; 3]) -> usize {
     limits
@@ -327,7 +334,7 @@ pub fn snapshot(mut data: Value, focus: &str) -> Result<(Value, Value)> {
 struct Selection<'a> {
     limit: usize,
     spine: Vec<&'a Value>,
-    leaves: Vec<&'a Value>,
+    leaves: Vec<Value>,
 }
 fn ranked<'a>(leaves: &'a [Item], basis: &HashSet<String>, k: u64) -> Vec<&'a Item> {
     let mut items = leaves
@@ -376,10 +383,34 @@ fn choose<'a>(
         }
     }
     let mut selected = vec![];
-    for item in candidates {
-        if name(&item.value) != focus && used + item.size <= limit {
+    // Admit summaries and knowledge cards before spending spare room
+    // on full conclusions. A partial entry is explicit and can be re-read by card.
+    for item in candidates
+        .iter()
+        .filter(|i| !i.value["conclusion"].is_string())
+        .chain(
+            candidates
+                .iter()
+                .filter(|i| i.value["conclusion"].is_string()),
+        )
+    {
+        if name(&item.value) == focus {
+            continue;
+        }
+        if used + item.size <= limit {
             used += item.size;
-            selected.push(&item.value)
+            selected.push(item.value.clone());
+        } else if let Some(text) = item.value["conclusion"].as_str() {
+            let mut excerpt = item.value.clone();
+            excerpt["conclusion"] = json!("");
+            excerpt["conclusionPartial"] = json!(true);
+            let available = limit.saturating_sub(used + length(&excerpt) + 2);
+            let prefix = context_entry::passage(text, available);
+            if !prefix.is_empty() {
+                excerpt["conclusion"] = json!(prefix);
+                used += length(&excerpt) + 2;
+                selected.push(excerpt);
+            }
         }
     }
     for item in left {
@@ -422,8 +453,13 @@ fn v2_snapshot(mut data: Value, focus: &str, ceiling: usize) -> Result<(Value, V
         ceiling / 2,
     );
     let omitted = leaves.iter().filter(|v| name(&v.value) != focus).count() - picked.leaves.len();
+    let partial = picked
+        .leaves
+        .iter()
+        .filter(|v| v["conclusionPartial"] == true)
+        .count();
     let l0 = json!({"goal":raw["goal"],"spine":picked.spine,"validLeaves":picked.leaves,
-      "omitted":omitted+spine.len()-picked.spine.len(),"catalog":{"eligible":leaves.len(),"notLoaded":omitted,"view":"catalog","detail":"card","document":"section","peers":"same edition on demand only","note":"Use view=card for claims, conditions and evidence. Catalog entries are not delivered claims."}});
+      "omitted":omitted+spine.len()-picked.spine.len(),"catalog":{"eligible":leaves.len(),"notLoaded":omitted,"partial":partial,"view":"catalog","detail":"card","document":"section","peers":"same edition on demand only","note":"Use view=card for claims, conditions and evidence. Use view=card for the rest of a conclusionPartial entry. Catalog entries are not delivered claims."}});
     let mut valid = json!({});
     for v in &picked.leaves {
         valid[name(v)] = (*v).clone();
@@ -508,10 +544,13 @@ fn v2_snapshot(mut data: Value, focus: &str, ceiling: usize) -> Result<(Value, V
         let l0 = &snap["l0"];
         let sizes =
             ["goal", "spine", "validLeaves", "catalog"].map(|key| l0.get(key).map_or(0, length));
-        cursor["budget"] = json!({"kind":"mainline","used":length(l0),"limit":picked.limit,
+        let delivered = list(&l0["validLeaves"]).count();
+        let partial = partial.min(delivered);
+        cursor["budget"] = json!({"kind":"mainline",
+            "experiments":{"loaded":delivered-partial,"partial":partial,"onDemand":leaves.len()-delivered},"used":length(l0),"limit":picked.limit,
             "base":DIRECTORY[0],"maximum":DIRECTORY[2],"total":length(&snap),
             "totalLimit":total_limit,"totalBase":DOCUMENTS[0],"totalMaximum":DOCUMENTS[2],
-            "sizes":sizes,"deferred":reduced || snap["l1"]["directoryOnly"]==true
+            "sizes":sizes,"deferred":reduced || partial>0 || snap["l1"]["directoryOnly"]==true
                 || snap["l1"]["continue"].is_object() || l0["omitted"].as_u64().unwrap_or(0)>0});
     }
     Ok((snap, cursor))
@@ -520,6 +559,53 @@ fn v2_snapshot(mut data: Value, focus: &str, ceiling: usize) -> Result<(Value, V
 #[cfg(test)]
 mod v2_tests {
     use super::*;
+    #[test]
+    fn missing_abstract_keeps_conclusions_and_respects_review_and_capacity() {
+        let mut remaining = context_entry::MAX_DIRECTORY;
+        let mut make = |n: &str, meta: Value, text: &str| {
+            context_entry::entry(3, n, &meta, text, &mut remaining)
+        };
+        let a = "观测".repeat(1376);
+        let b = "验证".repeat(2322);
+        let data = json!({"contextSchema":2,"version":3,"l0":{"goal":"goal","spine":[],
+            "validLeaves":[make("lean",json!({"summary":"proof"}),&a),
+                make("41",json!({"knowledge":{"claims":[{"statement":"claim"}]}}),&b),
+                make("42",json!({}),&a),make("43",json!({"summary":"  "}),&b),
+                make("stale",json!({"needsReview":true}),&a)]}});
+        let (snap, c) = snapshot(data, "").unwrap();
+        assert_eq!(c["valid"]["42"]["conclusion"], a);
+        assert_eq!(c["valid"]["43"]["conclusion"], b);
+        assert!(c["valid"]["41"]["conclusion"].is_null());
+        assert!(c["valid"]["lean"]["conclusion"].is_null());
+        assert!(c["valid"].get("stale").is_none());
+        assert_eq!(
+            c["budget"]["experiments"],
+            json!({"loaded":4,"partial":0,"onDemand":1})
+        );
+        assert_eq!(snap["l0"]["catalog"]["notLoaded"], 1);
+
+        let huge = format!(
+            "完整的段落。\n\n$$\n{}\n\n{}\n$$",
+            "x".repeat(2500),
+            "y".repeat(5000)
+        );
+        let clipped = json!({"contextSchema":2,"version":3,"l0":{"goal":"g","spine":[],
+            "validLeaves":[make("42",json!({}),&huge),make("43",json!({}),&b)]}});
+        let (snap, c) = v2_snapshot(clipped, "", 8000).unwrap();
+        assert!(length(&snap["l0"]) <= 4000);
+        assert_eq!(c["valid"]["42"]["conclusion"], "完整的段落。");
+        assert_eq!(c["valid"]["42"]["conclusionPartial"], true);
+        assert_eq!(c["budget"]["deferred"], true);
+        assert_eq!(
+            c["budget"]["experiments"],
+            json!({"loaded":0,"partial":1,"onDemand":1})
+        );
+        assert!(c["valid"].get("43").is_none());
+        assert_eq!(
+            context_entry::passage("中文\n\n```py\n\na=42\n```", 16),
+            "中文"
+        );
+    }
     #[test]
     fn mainline_directory_and_documents_scale_independently() {
         for (n, d, expected, total) in [
@@ -544,6 +630,7 @@ mod v2_tests {
     #[test]
     fn preview_matches_delivery_and_large_documents_continue() {
         let mut data = json!({"contextSchema":2,"version":100,"versions":[],"goal":"goal","archived":[],"leaves":{},"conclusions":{},"l0":{"goal":"goal","spine":[],"validLeaves":[]}});
+        let mut remaining = context_entry::MAX_DIRECTORY;
         for k in 1..=100 {
             let row = json!({"version":k,"date":"","summary":"主线".repeat(110),"basis":[]});
             let mut version = row.clone();
@@ -556,7 +643,7 @@ mod v2_tests {
                 data["l0"]["validLeaves"]
                     .as_array_mut()
                     .unwrap()
-                    .push(context_entry::entry(k, &n, &leaf, "结论"));
+                    .push(context_entry::entry(k, &n, &leaf, "结论", &mut remaining));
                 names.push(n);
             }
             version["experiments"] = json!(names);

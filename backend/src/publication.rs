@@ -47,6 +47,8 @@ impl Upload {
 }
 
 pub struct Ticket {
+    // This identifier stays on the desktop. It is never part of the signed remote plan.
+    pending_chat: Option<String>,
     sources: Vec<File>,
     issued: Instant,
     scope: Value,
@@ -267,6 +269,41 @@ impl Connection {
             let mut request = scope.clone();
             request["signature"] = json!(sign(&key, &payload, "kuromimi-explore")?);
             request["payload"] = payload;
+            // Only a pending plan with no native thread or history can move.
+            // Hold the conditional update until the server commits the experiment.
+            let mut store = ticket
+                .pending_chat
+                .as_ref()
+                .map(|_| crate::memory::open(&h.root))
+                .transpose()?;
+            let transfer = if let (Some(store), Some(binding)) = (&mut store, &ticket.pending_chat) {
+                let tx = store.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+                let p = &request["payload"];
+                let moved = tx.execute(
+                    "UPDATE conversation SET experiment=?1
+                            WHERE id=?2 AND server=?3 AND workspace=?4 AND registration=?5 AND edition=?6
+                            AND experiment=?7 AND state='ready'
+                            AND NOT EXISTS(SELECT 1 FROM binding WHERE id=?2)
+                            AND NOT EXISTS(SELECT 1 FROM message WHERE id=?2 AND role!='plan')
+                            AND NOT EXISTS(SELECT 1 FROM conversation WHERE server=?3 AND workspace=?4
+                                AND registration=?5 AND edition=?6 AND experiment=?1 AND state!='deleted')",
+                    params![
+                        field(p, "target")?,
+                        binding,
+                        server,
+                        workspace,
+                        field(a, "id")?,
+                        p["version"].as_u64(),
+                        field(p, "experiment")?
+                    ],
+                )?;
+                if moved != 1 {
+                    return Err("仅可转移该上游实验中未打开的计划对话，请刷新后核对。".into());
+                }
+                Some(tx)
+            } else {
+                None
+            };
             let mut data = self.rpc_stream(
                 h,
                 server,
@@ -276,6 +313,10 @@ impl Connection {
                 &request,
                 ticket.sources,
             )?;
+            if let Some(tx) = transfer {
+                tx.commit()
+                    .map_err(|_| "实验已创建，但本机对话转移未完成，请核对原对话。")?;
+            }
             let payload = &request["payload"];
             if payload["action"] == "attachments"
                 && crate::memory::notify_attachments(&h.root, payload).is_err()
@@ -467,6 +508,9 @@ impl Connection {
             if checked["revision"] != *rev || !checked["guard"].is_object() {
                 return Err("主线已变化，请刷新。".into());
             }
+            if data.get("reviewGuard").is_some_and(|guard| *guard!=checked["guard"]) {
+                return Err("附件已变化，请重新提案。".into())
+            }
             payload["publicationScope"] = checked["guard"].clone();
         }
         let files = payload["files"].as_object().ok_or("无效的文件列表。")?;
@@ -583,6 +627,50 @@ impl Connection {
             }
             _ => (),
         }
+        // Only reached internally from the verified theory_manage operation.
+        // It has no document, approval, deletion or private-chat migration capability.
+        let plan = &payload["continuations"][0];
+        let single = action == "inherit"
+            && payload["continuations"]
+                .as_array()
+                .is_some_and(|v| v.len() == 1)
+            && plan["target"] == payload["target"]
+            && plan["experiment"] == payload["experiment"]
+            && plan["version"] == payload["version"];
+        if op == "planned_inherit" {
+            if !single
+                || !payload["files"]
+                    .as_object()
+                    .is_some_and(|files| files.is_empty())
+                || plan["history"] != false
+                || plan.get("promoteEmpty").is_some()
+                || data.get("movePending").is_some()
+                || !matches!(plan["relation"].as_str(), Some("progress" | "continuation"))
+            {
+                return Err("仅可创建独立的推进或延续实验。".into());
+            }
+            let mut request = scope.clone();
+            request["planningEdition"] = json!(head);
+            request["planningRevision"] = rev.clone();
+            request["signature"] = json!(sign(&key, &payload, "kuromimi-explore")?);
+            request["payload"] = payload;
+            return Ok(result(self.rpc(
+                h,
+                server,
+                workspace,
+                p,
+                "explore_apply",
+                &request,
+            )?));
+        }
+        let pending_chat = if data.get("movePending").is_some() {
+            if !single || plan["relation"] != "progress" || version != head as u64 {
+                return Err("仅在当前版推进时可转移待执行对话。".into());
+            }
+            Some(field(&data, "movePending")?.to_owned())
+        } else {
+            None
+        };
         let token = URL_SAFE_NO_PAD.encode(rand::random::<[u8; 24]>());
         let confirm = format!("{action}-{version}");
         if self.tickets.len() >= 128 {
@@ -598,6 +686,7 @@ impl Connection {
         self.tickets.insert(
             token.clone(),
             Ticket {
+                pending_chat,
                 sources,
                 issued: Instant::now(),
                 scope,

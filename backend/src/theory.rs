@@ -7,6 +7,17 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod verify;
+
+pub fn math_check(host: &Host, a: &Value) -> Result<Value> {
+    let expression = field(a, "expression")?;
+    match a["engine"].as_str().unwrap_or("builtin") {
+        "builtin" => math(expression),
+        engine @ ("python" | "sympy" | "lean") => verify::run(host, engine, expression),
+        _ => Err("未知数学验证器。".into()),
+    }
+}
+
 // A small arithmetic grammar, with right-associative powers and no evaluation of code.
 // Coefficients in ascending powers of x. Scalar expressions use degree zero.
 struct Polynomial(Vec<f64>);

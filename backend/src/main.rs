@@ -51,7 +51,7 @@ enum Lane {
     Updates,
     Terminal,
 }
-fn lane(method: &str, name: &str) -> Lane {
+fn lane(method: &str, name: &str, arguments: &Value) -> Lane {
     if method != "tools/call" {
         return Lane::Control;
     }
@@ -66,7 +66,9 @@ fn lane(method: &str, name: &str) -> Lane {
         "published_files" | "published_read" | "native_preview" => Lane::Reader,
         "sync_outputs" | "review_sync" | "preview_changes" | "review_diff" => Lane::Transfer(0),
         "sync_status" => Lane::Reader,
+        "monitor_frame" if arguments["component"] == "terminal" => Lane::Terminal,
         "monitor_frame" => Lane::Monitor,
+        "theory_manage" if arguments["operation"] == "delegate_analysis" => Lane::Agent,
         "explore_fill" | "explore_summarize" | "explore_suggest" => Lane::Agent,
         "layout_prepare" | "layout_history" | "layout_ignore" | "layout_confirm"
         | "audit_layout" | "diagnose_server" | "team_panel" => Lane::Background,
@@ -74,6 +76,14 @@ fn lane(method: &str, name: &str) -> Lane {
         _ => Lane::Workspace,
     }
 }
+#[test]
+fn analysis_does_not_block_workspace_operations() {
+    let request = json!({"operation":"delegate_analysis"});
+    assert!(lane("tools/call", "theory_manage", &request) == Lane::Agent);
+    assert!(lane("tools/call", "theory_manage", &json!({"operation":"list"})) == Lane::Workspace);
+    assert!(lane("tools/call", "monitor_frame", &json!({"component":"terminal"})) == Lane::Terminal);
+}
+
 enum Event {
     Input(Value),
     Done(Option<String>, Value, Option<uuid::Uuid>),
@@ -230,13 +240,7 @@ fn main() -> io::Result<()> {
                     continue;
                 }
                 let name = msg["params"]["name"].as_str().unwrap_or("");
-                let group = if name == "monitor_frame"
-                    && msg["params"]["arguments"]["component"] == "terminal"
-                {
-                    Lane::Terminal
-                } else {
-                    lane(method, name)
-                };
+                let group = lane(method, name, &msg["params"]["arguments"]);
                 let key = if method == "tools/call"
                     && matches!(
                         name,

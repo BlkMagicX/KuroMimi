@@ -39,14 +39,16 @@ function noteScope(name) {
 async function chatPrompt(existing?: string, remove?: string, which = '') {
   const link = existing && !remove && state.history?.leaves?.[existing]?.continuation;
   const owner = state;
-  const previous = link && (link.history || link.environment !== false) ? (await call('chat_list')).chats.filter(c =>
+  const progress = link?.relation === 'progress' && link.references === true;
+  const allowExcerpt = progress || link?.history;
+  const previous = link && (allowExcerpt || link.environment !== false) ? (await call('chat_list')).chats.filter(c =>
     c.experiment===link.source && c.edition===link.version && c.state==='ready') : [];
   if (state!==owner) throw Error('工作区已切换。');
   const environment=input('Python 环境',(link?.environment !== false && previous[0]?.environment) || state.environment || 'system');
   const history=node('select');
-  history.setAttribute('aria-label','引用历史对话');
+  history.setAttribute('aria-label',progress ? '引用上游对话' : '引用历史对话');
   history.append(new Option('不引用历史对话',''));
-  if (link?.history) for (const [idx,chat] of previous.entries())
+  if (allowExcerpt) for (const [idx,chat] of previous.entries())
     history.append(new Option((idx+1)+' · '+chat.note,chat.binding));
   const dlg = node('dialog', null, 'chat-dialog'),
     form = node('form');
@@ -81,8 +83,8 @@ async function chatPrompt(existing?: string, remove?: string, which = '') {
     fields.append(note);
     if (link) {
       fields.append(node('small','Python 环境'),environment);
-      if (link.history && previous.length) {
-        fields.append(node('small','按需引用主线 '+link.version+' 的对话（本机最近 24 条，最多 8000 字）'), history);
+      if (allowExcerpt && previous.length) {
+        fields.append(node('small',(progress ? '按需引用上游 ' + link.source : '按需引用主线 '+link.version) + ' 的对话（本机最近 24 条，最多 8000 字）'), history);
         history.onchange=()=>{const selected=previous.find(c=>c.binding===history.value);
           if(selected?.environment) environment.value=selected.environment;};
       }
@@ -116,7 +118,7 @@ async function chatPrompt(existing?: string, remove?: string, which = '') {
       dlg.remove();
       done(dlg.returnValue === 'ok' ? { experiment: name.value.trim(), note: note.value.trim(),
         ...(link?{environment:environment.value.trim() || 'system'}:{}),
-        ...(link?.history && history.value?{historyBinding:history.value}:{}) } : null);
+        ...(allowExcerpt && history.value?{historyBinding:history.value}:{}) } : null);
     };
   });
 }

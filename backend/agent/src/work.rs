@@ -1,4 +1,5 @@
 use super::*;
+mod scope;
 pub fn environments() -> V {
     let mut out = json!({"system":"python3"});
     if let Some(home) = std::env::home_dir() {
@@ -349,7 +350,11 @@ fn literal_cleanup(line: &str, active: &[String]) -> bool {
                     return false;
                 }
                 let parts = components.collect::<Vec<_>>();
-                if parts.is_empty() || !parts.iter().all(|c| valid(c)) || safe(p).is_err() {
+                if parts.is_empty()
+                    || !parts.iter().all(|c| valid(c))
+                    || safe(p).is_err()
+                    || !scope::removable(p)
+                {
                     return false;
                 }
                 seen = true;
@@ -399,6 +404,10 @@ impl Workspace {
         } else {
             field(a, "experiment")?
         };
+        check(
+            self.role == "full" || matches!(area, "experiment" | "output"),
+            "仅完整权限可管理共享项目目录。",
+        )?;
         let mut module = "";
         let mut condition = "";
         let args = list(&a["arguments"]).collect::<Vec<_>>();
@@ -516,14 +525,7 @@ impl Workspace {
         Ok(Some(name))
     }
     pub fn work(&mut self, op: &str, a: &V) -> R<V> {
-        if let Some(k) = a["ceiling"].as_u64() {
-            check(
-                k == self.head as u64
-                    && a["registration"] == self.id
-                    && self.active.iter().any(|n| a["boundExperiment"] == *n),
-                "对话所属实验已冻结。",
-            )?;
-        }
+        let bound = self.validate_target(op, a)?;
         match op {
             "create_experiment" | "extend_layout" | "ensure_layout" => {
                 let made = self.layout(op, a)?;
@@ -561,6 +563,7 @@ impl Workspace {
                         "仅可编辑实验目录。",
                     )?;
                 }
+                self.write_scope(a, &p, &parts, bound)?;
                 fs::create_dir_all(p.parent().ok_or("Invalid path")?)?;
                 write(&p, field(a, "content")?.as_bytes())?;
                 Ok(ok(""))
@@ -592,6 +595,12 @@ impl Workspace {
                             && !mentions_history(&line, &self.past),
                     "请通过探索页管理主线及历史实验。",
                 )?;
+                if let Some(name) = bound {
+                    check(
+                        scope::explicit_operands(&line, name),
+                        "请仅操作对话绑定的实验，跨实验修改需提交审核。",
+                    )?;
+                }
                 if original
                     .split(|c: char| c.is_whitespace() || ";|&()".contains(c))
                     .any(|s| {
@@ -602,8 +611,10 @@ impl Workspace {
                     })
                     || line.contains("rmtree(")
                 {
+                    let owner = bound.map(str::to_owned);
+                    let targets = owner.as_ref().map(std::slice::from_ref).unwrap_or(&self.active);
                     check(
-                        literal_cleanup(original, &self.active),
+                        literal_cleanup(original, targets),
                         "请使用当前实验内的明确路径。整项删除必须由用户在面板确认。",
                     )?;
                 }
@@ -648,6 +659,13 @@ impl Workspace {
     pub fn figure(&self, op: &str, a: &V) -> R<V> {
         let path = safe(field(a, "path")?)?;
         check(path.is_file(), "找不到科研绘图文件。")?;
+        if let Some(name) = self.validate_target(op, a)? {
+            let relative = path.strip_prefix(".").unwrap_or(&path);
+            check(
+                ["experiments", "outputs"].iter().any(|base| relative.starts_with(Path::new(base).join(name))),
+                "请使用绑定实验内的绘图文件。",
+            )?;
+        }
         let dir = tempfile::tempdir()?;
         let scripts = dir.path().join("scripts");
         let palette = dir.path().join("skills/cube-plot-style/references");

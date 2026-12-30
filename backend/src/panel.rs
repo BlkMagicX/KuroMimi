@@ -322,8 +322,22 @@ impl Host {
         if theory(&experiment) && !crate::hooks::mainline_tool(op) {
             return Err("主线对话请用 theory_manage 规划工作或用 save_markdown 保存独立文稿，执行请前往实验对话。".into());
         }
-        if op == "panel_only" {
-            return Ok(false);
+        if matches!(
+            op,
+            "panel_only"
+                | "mainline_propose"
+                | "register_workspace"
+                | "unregister_workspace"
+                | "add_server"
+                | "update_server"
+                | "enable_sync"
+                | "disable_sync"
+                | "select_environment"
+        ) {
+            return Err("请从 KuroMimi 面板执行此操作。".into());
+        }
+        if state != "ready" {
+            return Err("请先在探索页恢复对话。".into());
         }
         if state == "deleted" || matches!(op, "list_servers" | "get_palette" | "archive_list") {
             return Ok(false);
@@ -342,7 +356,7 @@ impl Host {
         {
             return Err("对话绑定的工作区不匹配。".into());
         }
-        if (theory(&experiment) || matches!(op, "theory_read" | "theory_manage"))
+        if (theory(&experiment) || op == "theory_read")
             && (state != "ready"
                 || experiment != format!("@mainline-{}", context.0)
                 || context.0 == 0)
@@ -356,6 +370,9 @@ impl Host {
             return Ok(false);
         }
         if op == "theory_manage" {
+            if context.0 == 0 || state != "ready" {
+                return Err("请先核对对话所属的主线版本。".into());
+            }
             a["owner"]=json!(db.query_row("SELECT c.id FROM conversation c JOIN binding b USING(id) WHERE b.agent=? AND b.local=? AND c.server=? AND c.workspace=? AND c.experiment=? AND c.edition=? AND c.registration=? AND c.state='ready'",rusqlite::params![self.client,binding,server,workspace,experiment,context.0,context.1],|r|r.get::<_,String>(0))?);
         }
         a["ceiling"] = json!(context.0);
@@ -378,11 +395,11 @@ impl Host {
         let mut a = p.get("arguments").cloned().unwrap_or_else(|| json!({}));
         validate(self.schema(name)?, &a)?;
         if name == "math_check" {
-            return crate::theory::math(field(&a, "expression")?).map(Some);
+            return crate::theory::math_check(self, &a).map(Some);
         }
         if name == "theory_manage" {
             self.managed(p, name, &mut a)?;
-            field(&a, "owner").map_err(|_| "请从已绑定的主线对话规划实验。")?;
+            field(&a, "owner").map_err(|_| "请从已绑定的主线或实验对话规划实验。")?;
             return remote.plan(self, &a).map(Some);
         }
         if name == "theory_read" {
@@ -443,6 +460,7 @@ impl Host {
                     | "extend_layout"
                     | "ensure_layout"
                     | "create_experiment"
+                    | "delete_subexperiment"
             ) {
                 for key in ["boundExperiment", "registration", "ceiling"] {
                     a.as_object_mut().unwrap().remove(key);
@@ -490,14 +508,19 @@ impl Host {
                     args["experiment"] = json!(focus);
                     args["boundExperiment"] = json!(focus);
                 }
-                let mut reply = remote.read(self,"mainline_read",&args)?.ok_or("上下文不可用。")?;
+                let mut reply = remote
+                    .read(self, "mainline_read", &args)?
+                    .ok_or("上下文不可用。")?;
                 let data = reply["structuredContent"].take();
-                if data["contextSchema"] != 2 || data["version"] != k ||
-                    (!focus.is_empty() && (data["experimentDetail"]["experiment"] != focus ||
-                                            data["experimentDetail"]["version"] != k)) {
+                if data["contextSchema"] != 2
+                    || data["version"] != k
+                    || (!focus.is_empty()
+                        && (data["experimentDetail"]["experiment"] != focus
+                            || data["experimentDetail"]["version"] != k))
+                {
                     return Err("请刷新后核对主线和实验归属。".into());
                 }
-                let (_,mut cursor) = crate::context::snapshot(data,focus)?;
+                let (_, mut cursor) = crate::context::snapshot(data, focus)?;
                 Ok(Some(result(cursor["budget"].take())))
             }
             "theory_review" if panel_request => remote.review_plan(self, &a).map(Some),

@@ -1084,7 +1084,10 @@ async function manageAccess() {
 }
 async function inheritExperiment(n:number, name:string, progress = false) {
   const owner = state;
-  const data = await lineCall('state', {action:'overview'});
+  const [data, local] = await Promise.all([
+    lineCall('state', {action:'overview'}),
+    progress ? call('chat_list') : null,
+  ]);
   const head = data.versions.length;
   if (owner !== state || head !== state.versions.length ||
     (progress && (!n || n !== head || !data.experiments.includes(name))))
@@ -1159,6 +1162,31 @@ async function inheritExperiment(n:number, name:string, progress = false) {
     }
   }
   form.append(options);
+  const transfer = node('select'), promote = node('input');
+  if (progress) {
+    const pending = (local?.chats || []).filter(c => c.experiment === name &&
+      c.edition === n && c.state === 'ready' && !Object.keys(c.agents || {}).length);
+    const extra = node('details');
+    extra.append(node('summary','纠正误建的子目录或计划对话'));
+    promote.type = 'checkbox';
+    const label = node('label', null, 'km-row-inline');
+    label.append(promote, document.createTextNode('提升同名空子目录'));
+    extra.append(label);
+    promote.onchange = () => {
+      for (const key of ['code', 'models', 'outputs']) {
+        const control = checksByKey.get(key)!;
+        if (promote.checked) control.checked = false;
+        control.disabled = promote.checked;
+      }
+    };
+    if (pending.length) {
+      transfer.setAttribute('aria-label','转移未启动的计划对话');
+      transfer.append(new Option('不转移对话',''));
+      pending.forEach((c, i) => transfer.append(new Option((i + 1) + ' · ' + c.note, c.binding)));
+      extra.append(transfer);
+    }
+    form.append(extra);
+  }
   if (!progress) form.append(node('small','使用独立目录，保留原终端，不复制 raw。新建对话时可选择引用历史消息。'));
   form.append(row(back,ok));
 
@@ -1173,11 +1201,15 @@ async function inheritExperiment(n:number, name:string, progress = false) {
       relation: 'progress', hypothesis: hypothesis.value.trim(), basis: basis.value.trim(),
       history: false, references: true, purpose: false, environment: checksByKey.get('environment')!.checked,
     });
+    if (promote.checked) Object.assign(plan, {promoteEmpty:true});
     const items = choices.filter(([key]) => checksByKey.get(key)!.checked).map(([,label]) => label);
     const question = progress ? '从「' + source + '」推进至「' + plan.label + '」？' : '延续「' + plan.label + '」至主线 ' + head + '？';
     const detail = '新目录 ' + plan.target + '。' + (items.join('、') || '仅保留来源关系') +
-      (progress ? '。引用上游科研依据，不复制 raw 或私人对话。' : '。新实验从探索中开始。');
-    if (!await commitLine('inherit', {version:n, experiment:name, target:plan.target, continuations:[plan]}, question, detail)) continue;
+      (progress ? '。引用上游科研依据，不复制 raw 或私人对话。' : '。新实验从探索中开始。') +
+      (promote.checked ? '将上游同名的空代码和输出目录移到顶层。' : '') +
+      (transfer.value ? '将「' + transfer.selectedOptions[0].text + '」及待执行任务移至新实验。' : '');
+    if (!await commitLine('inherit', {version:n, experiment:name, target:plan.target, continuations:[plan],
+      ...(transfer.value ? {movePending:transfer.value} : {})}, question, detail)) continue;
     if (owner !== state) return;
     state.filterVersion = 0;
     checks.delete(state);

@@ -208,7 +208,7 @@ main.exploring #content {display:flex;flex-direction:column}
 }
 .km-svg-scroll.is-panning, .km-svg-scroll.is-panning * { cursor: grabbing }
 .km-tree-svg {
-  --km-thin-line: 1.55;
+  --km-thin-line: 1.35;
   transform: translate(var(--pan-x, 0px), var(--pan-y, 0px)) scale(var(--zoom, 1));
   transform-origin: center;
   width: 100%;
@@ -232,7 +232,7 @@ main.exploring #content {display:flex;flex-direction:column}
 
 .km-svg-spine-line {
   stroke: var(--km-pink);
-  stroke-width: 3;
+  stroke-width: 2.6;
 }
 
 .verdict-support { --tone:#52c994; --tone-text:light-dark(#13744d,#8be4b7) }
@@ -245,18 +245,17 @@ main.exploring #content {display:flex;flex-direction:column}
 .km-svg-branch {
   fill: none;
   stroke: var(--km-pink);
-  stroke-width: 3;
+  stroke-width: 2.6;
   transition: d 370ms cubic-bezier(.2,.8,.22,1), stroke 180ms, stroke-width 180ms;
 }
 
 .km-svg-branch:not(.is-highlighted) {
   stroke: light-dark(#a6a8b1, #a6a6b0);
-  stroke-width: var(--km-thin-line);
-  stroke-dasharray: 5 4;
+  stroke-width: 1.2;
+  stroke-linecap: round;
+  stroke-dasharray: 0 6;
   stroke-opacity: .5;
 }
-
-.km-svg-branch.is-muted:not(.is-highlighted, .km-flow) { stroke-dasharray: 5 4 }
 
 .km-tree-svg .km-peer-clearance {
   fill: none;
@@ -269,10 +268,12 @@ main.exploring #content {display:flex;flex-direction:column}
 .km-tree-svg .km-flow {
   fill: none;
   stroke: var(--km-pink);
-  stroke-width: var(--km-thin-line);
+  vector-effect: non-scaling-stroke;
+  stroke-width: 1.3;
   stroke-opacity: 1;
   stroke-linecap: round;
-  stroke-dasharray: 3 6;
+  /* Six evenly spaced dots per 36-unit animation loop. */
+  stroke-dasharray: 0 6;
   pointer-events: none;
 }
 @media (prefers-reduced-motion: no-preference) {
@@ -284,7 +285,7 @@ main.exploring #content {display:flex;flex-direction:column}
 
 /* Focus belongs to the rounded card, not the SVG group's rectangular bounds. */
 .km-tree-svg g[tabindex]:focus { outline: none }
-.km-tree-svg g[tabindex]:focus-visible > rect:first-child { stroke-width: 2.6 }
+.km-tree-svg g[tabindex]:focus-visible > rect:first-child { stroke-width: 2.35 }
 .km-tree-svg :is(.km-svg-leaf-node, .km-svg-goal):focus-visible > rect:first-child {
   stroke: color-mix(in srgb, var(--tone, var(--km-pink)) 45%, var(--ink));
 }
@@ -326,20 +327,20 @@ main.exploring #content {display:flex;flex-direction:column}
   stroke: light-dark(#8060d6,#bca5ff);
 }
 .km-tree-svg .km-svg-leaf-node.is-origin > .km-node-card {
-  stroke-width: 2;
+  stroke-width: 1.8;
 }
 .km-tree-svg g.is-selected > .km-node-card {
   stroke:var(--tone,var(--km-pink));
-  stroke-width:2.2;
+  stroke-width:2;
   fill:var(--control);
 }
 .km-svg-leaf-node.verdict-pruned:not(:hover,.is-selected) > :not(.km-node-card) {opacity:.7}
-.km-svg-leaf-node.verdict-pruned .km-node-card {stroke-dasharray:5 4}
+.km-svg-leaf-node.verdict-pruned .km-node-card {stroke-linecap:round;stroke-dasharray:0 6}
 .km-svg-leaf-node.verdict-pruned .km-leaf-title {fill:var(--sub)}
 
 .km-svg-spine-node > .km-node-card {
   stroke: var(--km-pink);
-  stroke-width: 1.7;
+  stroke-width: 1.5;
 }
 .km-svg-spine-node.is-head > .km-node-card {
   filter: drop-shadow(0 0 6px color-mix(in srgb, var(--km-pink) 52%, transparent));
@@ -1546,7 +1547,6 @@ dialog:has(.draft-reader:not(:empty)){width:min(1180px,94vw);max-width:94vw}
 }
 
 .km-tree-svg .km-flow.km-manual { stroke:light-dark(#1995ac,#61d3e5) }
-.km-tree-svg .km-flow { vector-effect:non-scaling-stroke;stroke-width:1.65;stroke-dasharray:4 5 }
 .km-tree-svg .km-file-line { fill:none;stroke:light-dark(#c6c7cf,#70717b);stroke-width:var(--km-thin-line) }
 .km-file { --tone:light-dark(#c8c9cf,#767680);cursor:pointer }
 .km-file text { font-size:12px; fill:var(--ink) }

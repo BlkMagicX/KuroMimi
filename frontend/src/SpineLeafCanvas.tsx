@@ -510,7 +510,7 @@ export function SpineLeafCanvas(props: SpineLeafCanvasProps) {
             <defs>
               <marker id="km-link-start" markerUnits="userSpaceOnUse" orient="auto"
                 markerWidth="10" markerHeight="10" refX="0" refY="5">
-                <circle cx="5" cy="5" r="3.7" fill="var(--control)" stroke="#bfc1c8" stroke-width="1.3" />
+                <circle cx="5" cy="5" r="3.7" fill="var(--control)" stroke="#bfc1c8" stroke-width="1.15" />
               </marker>
               <marker
                 id="km-link-end"
@@ -521,7 +521,7 @@ export function SpineLeafCanvas(props: SpineLeafCanvasProps) {
                 refX="10"
                 refY="5"
               >
-                <circle cx="5" cy="5" r="3.7" fill="var(--control)" stroke="#bfc1c8" stroke-width="1.3" />
+                <circle cx="5" cy="5" r="3.7" fill="var(--control)" stroke="#bfc1c8" stroke-width="1.15" />
               </marker>
             </defs>
 

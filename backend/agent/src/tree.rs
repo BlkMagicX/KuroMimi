@@ -577,6 +577,10 @@ impl Workspace {
         let mut spine = vec![];
         let mut leaves = Vec::<V>::new();
         let mut active = vec![];
+        // Bound transfer of unsummarized text independently of the number
+        // of editions. History must not consume the current edition's share.
+        let mut current_text = context_entry::MAX_DIRECTORY;
+        let mut history_text = context_entry::MAX_DIRECTORY;
         let mut focus = V::Null;
         for j in (if k == 0 { 0 } else { 1 })..=k {
             let row = if j > 0 { &d["versions"][j - 1] } else { d };
@@ -627,7 +631,8 @@ impl Workspace {
                 }
                 knowledge::project(self, n, &mut l, &content, false);
                 if included {
-                    leaves.push(context_entry::entry(j as u64, n, &l, &content));
+                    let remaining = if j == k { &mut current_text } else { &mut history_text };
+                    leaves.push(context_entry::entry(j as u64, n, &l, &content, remaining));
                 }
                 if requested {
                     // Keep paths and their projected status in lockstep. The private

@@ -578,7 +578,8 @@ export function contextFlow(
       if (!refs.has('e:' + leaf.experiment) && !leaf.evidence.some((p) => refs.has('f:' + p))) continue;
     } else if (!leaf.included || !data.conclusions?.[leaf.experiment]?.trim()) continue;
     if (evolution && leaf.version >= last) continue;
-    if (!refs && allowed && !allowed.has(leaf.experiment)) continue;
+    // Mainline nodes show membership. Only conversations project delivery receipts.
+    if (!refs && (target || evolution) && allowed && !allowed.has(leaf.experiment)) continue;
     if (target && leaf.version === last && leaf.side === target.side &&
         !target.parent && !target.hasChildren && !leaf.parent && !leaf.hasChildren &&
         leaf.y > aboveBarrier && leaf.y < belowBarrier) peers.push(leaf);

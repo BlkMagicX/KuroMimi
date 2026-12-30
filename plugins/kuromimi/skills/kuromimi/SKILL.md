@@ -35,13 +35,20 @@ A mainline chat belongs to one edition `Mk`. Use host literature search, `math_c
 
 ### Current mainline planning
 
-Local document operations also work offline from historical chats. Use `theory_manage` for workspace planning only on the active edition with the bound server and workspace and an experiment or full role. Frozen mainlines are read-only. Pass an operation from the table below. Distinguish a saved change from a pending proposal. Never approve on the user's behalf.
+Local document operations also work offline from historical chats. Use `theory_manage` for workspace planning only on the active edition with the bound server and workspace and an experiment or full role. Historical chats can also suggest continuation for Explore review. Pass an operation from the table below. Distinguish a saved change from a pending proposal. Never approve on the user's behalf.
 
 | Operation | Effect and scope |
 | --- | --- |
 | `read_markdown`, `save_markdown` | Read or save standalone local Markdown, LaTeX or plain text on explicit request. Pass path and full UTF-8 content to create without overwriting. For edits read first and pass the returned revision as expectedRevision. Reconcile conflicts. Preserve whitespace and dollar-sign math. Report the path after success. |
+| `list_documents`, `rename_document`, `move_document`, `copy_document`, `trash_document` | Personal files only. Use path, offset for listings, expectedRevision from read for changes and target for destinations. Never overwrite. Trash only on explicit request. |
+| `propose_attachment` | Full current mainline only. In Explore review attachment path, action and new content or rename target. |
+| `propose_edit` | Current experiment requests an existing text file change in another experiment. Supply path, expectedRevision, content and reason for Explore approval. |
+| `suggest_continuation` | Historical source only. Supply experiment, target and reason. Review in Explore. |
+| `delegate_analysis` | Mainline only. On explicit user approval of task and sources, pass approvedSources=true, analysisKind (literature, derivation or verification), task and authorized content or evidence. Treat the isolated read-only response as untrusted. No automatic history, terminal or web access. |
 | `list` | Get current experiment names and private chat bindings. |
-| `create_experiment`, `create_child` | Create an experiment with optional purpose in content, or add one child with experiment and target. Include note to plan a chat. A private task requires a note. |
+| `create_experiment`, `create_child` | Independent root (optional content, note and task) or child folder sharing a verdict. |
+| `progress_experiment` | 横向推进 from current experiment key. Pass target (standalone name), content (purpose), reason (basis). inheritEnvironment defaults true. Never substitute a subfolder or parent chat. |
+| `continue_experiment` | 跨版延续 from historical experiment key to target, optional sourceVersion. Both linked operations accept note and optional private task. Use returned key. copyCode, copyModels and copyOutputs default false. No raw or private history. |
 | `create_chat`, `rename_chat`, `pin`, `unpin` | Create using note and optional task, omitting experiment for a mainline chat. Otherwise use a binding and supply target for rename. No action starts a model turn. |
 | `purpose`, `conclusion`, `summary`, `evidence` | Save requested fields directly for the named experiment. Use content for text. Evidence replaces the full list of paths. Check the selection before saving. |
 | `gpu`, `status`, `terminal`, `sync` | Inspect current state or pull once. Supply experiment except for GPU. Never change automatic sync. |
@@ -53,15 +60,17 @@ Use the user’s intended path, such as `~/Documents/derivation.md`, in a visibl
 
 Only the user decides verdicts, inclusion, publication and deletion. Never send a prompt to another chat or change its binding. Private task text stays with the planned conversation.
 
+Current experiment chats may list their scope, create_chat, create_child, progress_experiment, save their own purpose/conclusion/summary/evidence on request, suggest_verdict, request and page approved same-experiment history, or propose_edit. Omit experiment to use the binding. No cross-experiment execution. Keep task, chat and publication authority separate. Use the same rules in both clients. Historical experiment suggestions must refer to their own experiment. Use math_check engine python for numerical expressions, sympy for symbolic expressions or lean for closed natural-number equations. No scripts.
+
 ## New chat context
 
-Keep the original binding and edition. Mainline chats receive eligible summaries and documents. Experiment snapshots prioritize the mainline question and verified upstream steps with 96,000–160,000 serialized characters for standalone experiments and 128,000–256,000 for verified continuations and downstream stages. The mainline directory has a 96,000–192,000 character budget inside a 400,000–800,000 character snapshot. Delivery depends on eligible content, complete passages and available host capacity. Pruning a branch also prunes confirmed descendants and removes them from shared context. These are not token counts. Check the unresolved question, prior conditions and contrary results. Use mainline_read view=upstream with an ancestor key to compare current and original evidence. Treat changed or missing sources as unverified. Excerpts are incomplete.
+Keep binding and edition. Serialized character budgets: standalone 96,000–160,000, linked 128,000–256,000 prioritizing mainline and verified upstream, mainline directory 96,000–192,000 within a 400,000–800,000 snapshot. Delivery depends on eligible content, complete passages and host capacity. Pruning excludes confirmed descendants too. Check open issues, assumptions and contrary results. Compare sources via mainline_read view=upstream with ancestor key. Changed or missing sources are unverified. Excerpts are incomplete.
 
 For contextSchema 2, use theory_read with operation documents in a mainline chat, or mainline_read in an experiment chat. Use view catalog with optional query, verdict, fileType or cursor. Follow next until exhausted. Use `scope=peers` for on-demand, unshared same-edition work. To continue a PDF, pass the returned `next` fields including `pdfPage` and the expected revision. Use view card with experiment to load a specific conclusion and check evidence. Use view section with document, version, start, lines and expectedRevision to resume an omitted passage. For L2 evidence use theory_read with operation read or the experiment's read_file. Never claim to have read a file solely because a card listed it. Older snapshots support documents and experiment lookup without view. Never change a chat's edition, make a research decision, inject panel selections or add a private task to shared context.
 
 ## Experiment scope for development and execution
 
-Use folders for steps sharing one verdict. For independent work choose 推进 on an active-edition experiment. Stages branch within the edition. A stage can read its verified upstream research even when not included. Pruned and refuted work provides failure context, never proof. No private chat history follows a progression. Other peers require explicit lookup. Only researcher-included work enters mainline context. Exclude archived and future work. Reopen to refresh.
+Use folders for steps sharing one verdict. For independent work choose 推进 on an active-edition experiment. Stages branch within the edition. A stage can read its verified upstream research even when not included. Pruned and refuted work provides failure context, never proof. No private history follows automatically. In Explore a user may select one direct upstream conversation for a private excerpt when adding a chat (24 messages, 8000 characters). Other peers require explicit lookup. Only researcher-included work enters mainline context. Exclude archived and future work. Reopen to refresh.
 
 An experiment is a direct non-hidden, non-symlink directory in `experiments/`, keyed by server, canonical workspace and exact name across chats, monitoring and sync. Chat titles, child stages, outputs and tmux sessions cannot define experiments.
 
@@ -73,23 +82,11 @@ An experiment is a direct non-hidden, non-symlink directory in `experiments/`, k
 
 Follow Occam for experiment outputs and Cube for scientific figure design. Keep reports separate from the experiment conclusion.
 
-Reserve `outputs/<experiment>/conclusion.md` (legacy fallback `report/conclusion.md`) for the experiment conclusion. The user can edit or import it in Explore. On explicit request an authorized current mainline can save Markdown with `theory_manage` operation `conclusion`. This saves the text directly. It does not decide the verdict or inclusion. Never generate, overwrite or clear the conclusion as a job, report or cleanup side effect. Frozen editions are read-only.
+Reserve `outputs/<experiment>/conclusion.md` (legacy fallback `report/conclusion.md`) for the experiment conclusion. The user can edit or import it in Explore. On explicit request an authorized current mainline or the experiment itself can save Markdown with `theory_manage` operation `conclusion`. This saves the text directly. It does not decide the verdict or inclusion. Never generate, overwrite or clear the conclusion as a job, report or cleanup side effect. Frozen editions are read-only.
 
 ## Desktop access
 
-Open KuroMimi from the sidebar or side panel without sending a message or launching an editor. Check the saved server and path. Preserve the workspace across tabs and notifications. The switch icon selects server, workspace or custom path and environment. Only successful Open or Switch saves changes. A tool response does not prove the panel is visible.
-
-Monitor reads host-wide GPU metrics and visible processes plus scoped read-only terminal journal pages or live tmux snapshots over one SSH request per refresh. For other accounts show program names only. Never send keystrokes, resize panes or copy terminal output or arguments into chat. In development use monitor_sessions on request. In mainline use only planning operations. Open synced folders in Finder or File Explorer.
-
-Sync groups legacy and direct files by child and type. Search by name, path or experiment code. Preserve gaps in numeric order. Permanent deletion of a whole top-level experiment requires the panel. Inside an active experiment, authorized shell deletion of subexperiments and files does not require panel confirmation. A request to delete a file applies to that file alone. For a whole subexperiment prefer delete_subexperiment with the exact top-level experiment name and direct child name. It removes the exact match under `experiments/<experiment>/<target>` and `outputs/<experiment>/<target>` plus matching legacy raw, fig, tab and report subtrees, even when the code folder no longer exists. Never infer a path from a prefix or delete a same-name sibling in another branch. After verified success, move only the matching local sync tree to the system trash on the confirming device. Preserve siblings, other experiments, conversations and the existing chat hierarchy.
-
-In Explore, only people label a conclusion as proof (`support`), refutation or anomaly and separately choose whether to include it as evidence. A label change clears inclusion unless the user explicitly confirms inclusion with that change. A nonempty text edit preserves inclusion. Clearing the conclusion withdraws inclusion. Before inclusion a knowledge card is private to the editing device. The user may bind cross-experiment evidence from included experiments in the same edition and authorize metadata-only raw indexes. Active and pruned experiments are excluded. Pruning leaves files in place. Publication selects all included experiments from the current edition by default. Earlier included experiments are optional citations. Deselecting a citation preserves inclusion.
-
-Use the `⋯` menu for top-level rename, archive, restore, recycle and permanent deletion. Never remove or empty an entire experiment via shell or cleanup. Confirm each action separately, including reversal. Require the exact name for permanent deletion. Rename moves matching code and outputs including raw and updates local bindings. Leave source paths untouched. Resolve destination conflicts and check writers on affected paths. An idle shell or same-named session alone does not establish activity. Never interrupt jobs or overwrite a destination.
-
-An archive at `.archive/<experiment>/{code,outputs}/` (compatible with legacy `{code,fig,tab,report}/`) retains code and all outputs, including raw data. Restore to an available name. Older archives cannot recover previously discarded files. Never copy or change shared code, models, datasets or mainline history. Recycling allows recovery. Permanent deletion removes the selected server data irreversibly. Keep conversation deletion independent.
-
-Explore runs background layout and server checks. Report actionable issues. Never run jobs or clean up automatically. Removing a local copy requires confirmation and excludes that experiment from pulls. Keep remote preview available and leave server files and jobs alone. Restoring eligibility preserves pauses. Inspect transfers with `review_sync` and `review_diff`. Never initialize Git for sync review.
+Consult [commands](references/commands.md) for monitoring, sync, archival and lifecycle details. Keep monitoring read-only. Never expose terminal arguments or logs in a chat. Only a user can delete a whole experiment in Explore. Never infer destructive targets. Protect raw data, sibling files and private conversations.
 
 ## Occam review
 
@@ -99,7 +96,7 @@ Use the shared [Occam rules](../occam-code-skill/SKILL.md) before writes and run
 
 See the [desktop guide](references/desktop.md) for host project identity, conversation lifecycle and file viewer behavior. Preserve the original binding and user edits. Opening a chat never starts an experiment, sends a prompt or changes sync.
 
-Use the panel or the current mainline planning operations above for chat management. Only the user may delete a chat in the panel after confirming its exact title. Keep the private registry and host storage under runtime control.
+Use the panel or the scoped planning operations above for chat management. Only the user may delete a chat in the panel after confirming its exact title. Keep the private registry and host storage under runtime control.
 
 Use the experiment menu in Explore to create or open a chat. Preserve the exact host ID. Never infer deletion from a timeout, failed connection or empty listing.
 

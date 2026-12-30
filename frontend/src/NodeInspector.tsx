@@ -338,6 +338,9 @@ export function NodeInspector(props: NodeInspectorProps) {
   };
   const [leafMenuOpen, setLeafMenuOpen] = createSignal(false);
   const [summarizing, setSummarizing] = createSignal<Set<string>>(new Set());
+  // Keep the budget expanded when a new overview or a summary remounts the inspector.
+  const [budgetOpen, setBudgetOpen] = createSignal(false);
+  const toggleBudget = () => setBudgetOpen(value => !value);
   const [flash, setFlash] = createSignal('');
   const scope = createMemo(() =>
     props.selected.kind === 'leaf'
@@ -754,7 +757,7 @@ export function NodeInspector(props: NodeInspectorProps) {
             </div>
           </header>
           {!isShared && data.contextSchema === 2 && <ContextBudget bridge={props.bridge} chats={props.chats}
-            version={version} revision={data.revision} />}
+            version={version} revision={props.data.revision} expanded={budgetOpen()} toggle={toggleBudget} />}
 
           {isHead && data.draft && canEditMainline() && (
             <div class="km-draft-banner">
@@ -1308,7 +1311,7 @@ export function NodeInspector(props: NodeInspectorProps) {
           </div>
         </header>
           {!isShared && data.contextSchema === 2 && <ContextBudget bridge={props.bridge} chats={props.chats}
-            version={leafVersion} experiment={expName} revision={data.revision} />}
+            version={leafVersion} experiment={expName} revision={props.data.revision} expanded={budgetOpen()} toggle={toggleBudget} />}
 
         {related.length>0 && <div class="km-chip-list">
           {related.map(link => <button class="km-badge-link" type="button"
@@ -1341,7 +1344,7 @@ export function NodeInspector(props: NodeInspectorProps) {
           <div class="km-block-head">
             <strong>实验裁决</strong>
             {VERDICT_META[meta.verdict].eligible && (
-              <label class="km-inclusion" title="加入上下文后共享实验目的、结论摘要和知识卡">
+              <label class="km-inclusion" title="加入上下文后共享目的、结论和知识卡。缺少摘要时按预算加载原文。">
                 <input
                   type="checkbox"
                   checked={meta.included}
@@ -1600,11 +1603,9 @@ export function NodeInspector(props: NodeInspectorProps) {
         {/* 4. Key Evidence Capsules */}
         <div class="km-inspector-block">
           <div class="km-block-head">
-            <div class="km-row-inline">
-              <strong>关键证据</strong>
-              <button type="button" class="km-icon-btn" aria-label="在同步页筛选成果"
-                title="在同步页筛选成果" onClick={openEvidence}>{controlIcon('folder')}</button>
-            </div>
+            <strong>关键证据</strong>
+            <button type="button" class="km-icon-btn" aria-label="在同步页筛选成果"
+              title="在同步页筛选成果" onClick={openEvidence}>{controlIcon('plus')}</button>
           </div>
           {meta.evidence.length > 0 && (
             <div class="km-evidence-row">

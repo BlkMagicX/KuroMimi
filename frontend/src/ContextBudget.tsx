@@ -54,6 +54,10 @@ function details(b: SnapshotBudget) {
       })}
     </div>
     <div class="km-budget-line"><span>结构开销 {fmt(extra)}</span><span>剩余 {fmt(b.limit-b.used)} 字符</span></div>
+    {main && b.experiments && <div class="km-budget-line">
+      <span>已纳入实验（含历史）</span>
+      <span>已载入 {b.experiments.loaded} · 部分载入 {b.experiments.partial} · 按需读取 {b.experiments.onDemand}</span>
+    </div>}
     {main && <small>完整快照已包含上方的 L0 目录。</small>}
     {!!directions.length && <small>回收的额度优先补充{directions.join('、')}。</small>}
     {b.deferred && <small>部分内容已精简，可按需续读。</small>}
@@ -62,9 +66,8 @@ function details(b: SnapshotBudget) {
 }
 
 // Previews are disposable. Receipts always belong to the selected binding and client.
-export function ContextBudget(props:{bridge: HostBridge; chats:ChatItem[]; version:number; experiment?:string; revision:string}) {
+export function ContextBudget(props:{bridge: HostBridge; chats:ChatItem[]; version:number; experiment?:string; revision:string; expanded:boolean; toggle:()=>void}) {
   const focus = useFocus();
-  const [open,setOpen]=createSignal(false);
   const [preview,setPreview]=createSignal<SnapshotBudget | null>();
   const [retry,refresh]=createSignal(0);
   const selection=createMemo(()=>{
@@ -104,11 +107,11 @@ export function ContextBudget(props:{bridge: HostBridge; chats:ChatItem[]; versi
       {selection() ? <span>暂无该客户端的快照交付记录</span> :
         preview()===null ? <button class="km-btn-subtle" onClick={()=>refresh(n=>n+1)}>预算暂不可用 · 重试</button> : <span>正在估算上下文…</span>}
     </div>}>
-      {b=><><button type="button" class="km-budget-toggle" aria-expanded={open()} onClick={()=>setOpen(!open())}
+      {b=><><button type="button" class="km-budget-toggle" aria-expanded={props.expanded} onClick={props.toggle}
         title="启动快照按序列化字符计量，不含宿主对话历史和后续按需查询">
         <span>{label()}</span>{meter(b)}<span>{fmt(b.used)} / {fmt(b.limit)} 字符</span>
         <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" aria-hidden="true"><path d="M2 4l4 4 4-4"/></svg>
-      </button>{open() && details(b)}</>}
+      </button>{props.expanded && details(b)}</>}
     </Show>
   </div>;
 }

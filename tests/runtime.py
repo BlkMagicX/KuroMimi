@@ -565,8 +565,8 @@ for raw in sys.stdin:
                 server="kuromimi_kuromimi"
                 schema_dir=root/".gemini/antigravity/mcp"/server
                 schema_dir.mkdir(parents=True)
-                def guard(name,fields,decision="allow",**extra):
-                    event=dict(hookEventName="PreToolUse",conversationId="native",toolCall=dict(name=name,args=fields))
+                def guard(name,fields,decision="allow",thread="native",**extra):
+                    event=dict(hookEventName="PreToolUse",conversationId=thread,toolCall=dict(name=name,args=fields))
                     outcome=json.loads(subprocess.check_output([exe,"--agy-hook"],env=dict(mock,**extra),input=json.dumps(event).encode()))
                     assert outcome["decision"]==decision,(name,outcome)
                     return outcome.get("overwrite",{})
@@ -654,6 +654,18 @@ for raw in sys.stdin:
                 chat("theory_read",metadata={},fail=True,**stale)
                 assert "chats" in lazy(operation="list")
                 print("PASS AGY missing MCP metadata, bound reads and planning, concurrent receipts, replay, expiry and mismatches")
+                def scoped_receipt(tool,body):
+                    params=dict(serverName=server,toolName=tool,arguments=body)
+                    return guard("call_mcp_tool",params,thread="experiment-native")["arguments"]
+                own=scoped_receipt("theory_manage",dict(operation="list"))
+                assert {c["experiment"] for c in bare("theory_manage",own)["chats"]}=={"study"}
+                bare("theory_manage",own,fail=True)
+                bare("theory_manage",scoped_receipt("theory_manage",dict(operation="goal",content="invalid")),fail=True)
+                bad=dict(**area,path="experiments/other/wrong.py",content="rejected")
+                scoped=scoped_receipt("write_file",bad)
+                assert scoped["kmCall"]
+                bare("write_file",scoped,fail=True)
+                print("PASS Antigravity experiment binding, ownership, one-use receipt and planning isolation")
                 staged=chat("theory_manage",operation="create_chat",note="AGY planning",task="Task only")
                 assert any(c["binding"]==staged["binding"] for c in chat("theory_manage",operation="list")["chats"])
                 chat("theory_manage",operation="run_command",fail=True)

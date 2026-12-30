@@ -116,6 +116,7 @@ function panel(sidecar = false) {
         }
         if (name === 'explore_prepare' && args.action === 'inherit') {
           window.lastPlan=JSON.parse(args.content).continuations[0];
+          window.pendingMove=JSON.parse(args.content).movePending;
           return {structuredContent:{ticket:'carry',confirm:'inherit-1'}};
         }
         if (name === 'explore_confirm' && args.ticket==='carry') {
@@ -335,17 +336,27 @@ function panel(sidecar = false) {
     await carry.getByRole('button',{name:/新建对话/}).click();
     assert.equal(await prompt.getByLabel('Python 环境').inputValue(),'parent-env');
     assert.equal(await prompt.getByLabel('引用历史对话').count(),0);
+    assert.equal(await prompt.getByLabel('引用上游对话').inputValue(),'');
+    await prompt.getByLabel('引用上游对话').selectOption('chat-alpha--KM3');
     await prompt.getByRole('button',{name:'取消'}).click();
     await carry.getByRole('button',{name:/上游 · alpha/}).click();
     await carry.getByRole('button',{name:/后续 · stage2/}).click();
     await advance.click();
     await next.getByLabel('实验名称').fill('stage3');
     await next.getByLabel('Python 环境').uncheck();
-    await next.getByLabel('实验代码与配置').uncheck();
+    await next.getByText('纠正误建的子目录或计划对话').click();
+    await next.getByLabel('转移未启动的计划对话').selectOption('chat-stage2');
+    await next.getByLabel('提升同名空子目录').check();
+    for(const label of ['实验代码与配置','模型与检查点','已有实验输出']) {
+      assert(await next.getByLabel(label).isDisabled());
+      assert(!await next.getByLabel(label).isChecked());
+    }
     await next.getByRole('button',{name:'继续'}).click();
     await carry.locator('#confirm [value=ok]').click();
     await carry.locator('.km-inspector[aria-label="实验 stage3 检查器"]').waitFor();
     const stage3=await carry.evaluate(()=>window.lastPlan);
+    assert.equal(await carry.evaluate(()=>window.pendingMove),'chat-stage2');
+    assert(stage3.promoteEmpty && !('movePending' in stage3));
     assert(!stage3.environment && !stage3.code && stage3.experiment==='stage2');
     await carry.getByRole('button',{name:/新建对话/}).click();
     assert.equal(await prompt.getByLabel('Python 环境').inputValue(),'system');

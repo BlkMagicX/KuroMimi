@@ -1,4 +1,6 @@
 // Run a short-lived, read-only host command with no chat binding or inherited thread.
+mod delegation;
+
 use crate::{context, host::*, remote::Connection};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::{json, Value};
@@ -122,6 +124,10 @@ fn draft_once(
     if h.agy {
         cmd.args([
             "--sandbox",
+            "--no-server",
+            "--disable-slash-commands",
+            "--mode",
+            "plan",
             "--print-timeout",
             &format!("{}s", seconds - 2),
             "--input-format",
@@ -147,6 +153,10 @@ fn draft_once(
             "shell_tool",
             "--disable",
             "unified_exec",
+            "--disable",
+            "multi_agent",
+            "-c",
+            "features.multi_agent_v2=false",
             "-c",
             "mcp_servers={}",
             "-c",
@@ -166,6 +176,7 @@ fn draft_once(
     let mut child = cmd
         .env_remove("CODEX_THREAD_ID")
         .env_remove("CODEX_TURN_ID")
+        .env_remove("ANTIGRAVITY_CONVERSATION_ID")
         .current_dir(root)
         .stdin(Stdio::piped())
         .stderr(Stdio::null())
@@ -253,14 +264,13 @@ impl Connection {
                 &json!({"purpose":leaf["hypothesis"],"conclusion":text}),
                 &[],
             );
-            let fallback = generated.is_err();
-            query["summary"] = json!(generated.unwrap_or_else(|_| context::excerpt(text)));
+            // Never save an arbitrary first sentence in place of the conclusion.
+            // A failed generation leaves any existing summary and inclusion intact.
+            query["summary"] = json!(generated.map_err(|_| "摘要生成失败，已保留原有内容，可稍后重试。")?);
             query["sourcePurpose"] = leaf["hypothesis"].clone();
             query["sourceVerdict"] = leaf["verdict"].clone();
             query["sourceStamp"] = report["sourceStamp"].clone();
-            let mut out = self.rpc(h, server, ws, &p, "explore_leaf_save", &query)?;
-            out["fallback"] = json!(fallback);
-            return Ok(result(out));
+            return Ok(result(self.rpc(h, server, ws, &p, "explore_leaf_save", &query)?));
         }
         if name == "explore_fill" && a["version"] != "0" {
             query["version"] = a["version"].clone()

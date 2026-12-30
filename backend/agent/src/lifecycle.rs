@@ -441,6 +441,10 @@ impl Workspace {
                     && !child.eq_ignore_ascii_case("raw"),
                 "请指定一级子实验。",
             )?;
+            check(
+                !child.eq_ignore_ascii_case("report") || !out.join(child).join("conclusion.md").exists(),
+                "正式实验结论仍位于该目录内，无法删除。",
+            )?;
             let mut bases = vec![code.clone(), out.clone()];
             if !matches!(child, "fig" | "tab" | "report") {
                 for m in ["fig", "tab", "report", "raw"] {

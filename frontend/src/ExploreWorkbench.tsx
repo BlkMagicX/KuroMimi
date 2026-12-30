@@ -11,7 +11,10 @@ const planLabels: Record<string, string> = {
   rename_experiment: '重命名实验',
   archive_chat: '归档对话',
   restore_chat: '恢复对话',
-  request_history: '授权此主线对话在一小时内分页查阅此对话截至授权时的全部消息',
+  request_history: '授权查阅对话快照（一小时，限授权前的用户与助手消息）',
+  propose_attachment: '主线附件变更',
+  suggest_continuation: '延续历史实验至当前主线',
+  propose_edit: '跨实验修改单个文件',
   goal: '修改研究目标',
   evolution_summary: '修改演进摘要',
   suggest_verdict: '裁决建议',
@@ -308,6 +311,10 @@ export function ExploreWorkbench({
   );
   const review = (plan: Plan, action: 'accept' | 'discard') => bridge.guard(async () => {
     if (hostState !== bridge.getState()) return;
+    if (action === 'accept' && (plan.operation === 'propose_edit' || plan.change === 'delete' || plan.change === 'replace')) {
+      const verb = plan.change === 'delete' ? '删除' : '覆盖';
+      if (!await bridge.ask('确认' + verb + '「' + plan.path + '」？', '此操作将直接修改服务器上的文件。') || hostState !== bridge.getState()) return;
+    }
     await bridge.call('theory_review', {id: hostState.id, ticket: plan.ticket, action});
     reviews.close();
     await reload(true);
@@ -571,8 +578,13 @@ export function ExploreWorkbench({
               const stale = () => !!plan.revision && plan.revision !== data().revision;
               return <section class="km-inspector-block">
                 <strong>{planLabels[plan.operation]}</strong>
-                <div>{[plan.experiment?.replace(/^@mainline-/, '主线 '), plan.note, plan.target].filter(Boolean).join(' · ')}</div>
-                {plan.operation === 'request_history' && <small>申请方 · {plan.requester}</small>}
+                <div>{[plan.experiment?.replace(/^@mainline-/, '主线 '), plan.note, !plan.path && plan.target].filter(Boolean).join(' · ')}</div>
+                {plan.requester && <small>申请方 · {plan.requester}（主线 {plan.edition}）</small>}
+                {plan.path && <div style={{'overflow-wrap':'anywhere'}}>{plan.change
+                  ? ({add:'添加',replace:'替换',rename:'重命名',delete:'删除'})[plan.change] + '附件 · '
+                  : '覆盖文件 · '}{plan.path}{plan.change === 'rename' && ' → ' + plan.target}</div>}
+                {plan.reason && <p style={{'white-space':'pre-wrap','overflow-wrap':'anywhere'}}>{plan.reason}</p>}
+                {plan.operation === 'suggest_continuation' && <small>新建独立实验并引用来源记录，不复制文件、对话或任务。</small>}
                 {plan.content && <p style={{'white-space':'pre-wrap','overflow-wrap':'anywhere'}}>{plan.content}</p>}
                 {stale() && !advice && <small>科研树已变化，请重新拟定。</small>}
                 <div class="km-evo-submit-group">
@@ -584,7 +596,7 @@ export function ExploreWorkbench({
                         setEvoModal('publish');
                       }}>核对草稿</button>
                     : <button class="accent" onClick={() => review(plan, 'accept')}>
-                        {plan.operation === 'request_history' ? '授权一小时' : '确认'}
+                        {plan.operation === 'request_history' ? '授权一小时' : plan.operation === 'suggest_continuation' ? '确认延续' : '确认'}
                       </button>)}
                 </div>
               </section>;

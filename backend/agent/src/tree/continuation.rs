@@ -296,6 +296,29 @@ impl Workspace {
             let code = safe(format!("experiments/{n}"))?;
             let out = safe(format!("outputs/{n}"))?;
             check(code.is_dir(), "来源实验目录不存在。")?;
+            if plan["promoteEmpty"] == true {
+                check(
+                    progress
+                        && valid_exp(n)
+                        && target == label
+                        && plan["code"] == false
+                        && plan["outputs"] == false
+                        && plan["models"] == false
+                        && !matches!(
+                            fold(target).as_str(),
+                            "fig" | "tab" | "report" | "raw" | "venv" | "node_modules"
+                        ),
+                    "仅可将同名空子目录推进为独立实验，不可同时复制上游文件。",
+                )?;
+                let paths = [safe(code.join(target))?, safe(out.join(target))?];
+                for path in &paths {
+                    check(
+                        path.is_dir() && fs::read_dir(path)?.next().is_none(),
+                        "请核对同名子实验，代码及输出目录必须同时存在且为空。",
+                    )?;
+                }
+                crate::lifecycle::idle(&paths)?;
+            }
             let files = manifest(&code, false, plan)?;
             let results = manifest(&out, true, plan)?;
             let identity = knowledge::identity(&self.id, n);
@@ -378,7 +401,7 @@ impl Workspace {
                 leaf["continuation"]["sourceRevision"] = json!(revision);
             }
             leaf["version"] = json!(self.data["versions"].as_array().unwrap().len());
-            prepared.push((dir, target, leaf));
+            prepared.push((dir, target, leaf,plan["promoteEmpty"]==true));
         }
         check(
             guard == self.continuation_scope(p)?,
@@ -388,9 +411,22 @@ impl Workspace {
         if !outputs.try_exists()? {
             stage.mkdir(&outputs)?;
         }
-        for (dir, target, mut leaf) in prepared {
-            stage.mv(dir.join("code"), format!("experiments/{target}"))?;
-            stage.mv(dir.join("out"), outputs.join(target))?;
+        for (dir, target, mut leaf, promote) in prepared {
+            if promote {
+                let parent = field(&leaf["continuation"], "source")?;
+                for base in ["experiments", "outputs"] {
+                    let src = safe(Path::new(base).join(parent).join(target))?;
+                    let dest = safe(Path::new(base).join(target))?;
+                    stage.mv(&src, &dest)?;
+                    check(
+                        !dest.is_symlink() && fs::read_dir(&dest)?.next().is_none(),
+                        "子目录已变化，已取消推进。",
+                    )?;
+                }
+            } else {
+                stage.mv(dir.join("code"), format!("experiments/{target}"))?;
+                stage.mv(dir.join("out"), outputs.join(target))?;
+            }
             // Pin the ID even for a new experiment without saved metadata.
             // Lifecycle operations then have an identity to follow on rename.
             if leaf["continuation"]["relation"] == "progress" {

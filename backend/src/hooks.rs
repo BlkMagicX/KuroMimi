@@ -150,8 +150,13 @@ fn authorized_call(root: &Path, tid: &str, name: &str, args: &Value) -> Result<V
             }
         }
     } else if let Some(t) = PREFIXES.iter().find_map(|p| {
-        name.strip_prefix(p)
-            .filter(|s| crate::agy_call::supported(s))
+        name.strip_prefix(p).filter(|s| {
+            if p.is_empty() {
+                crate::agy_call::implicit_scope(s)
+            } else {
+                crate::agy_call::supported(s)
+            }
+        })
     }) {
         return crate::agy_call::authorize(root, tid, t, args, None);
     }
@@ -278,6 +283,18 @@ fn guard(root: &Path, e: &Value) -> Result<Value> {
                 return Ok(json!({"decision":"deny","reason":"无法核验服务和操作范围，请核对调用参数。"}));
             }
             return Ok(json!({"decision":"deny","reason":"独立 Markdown 请用 theory_manage 的 read_markdown 或 save_markdown，运行实验请前往实验对话。"}))
+        }
+        if has_db(root)
+            && memory::open(root)?.query_row(
+                "SELECT EXISTS(SELECT 1 FROM antigravity_chats WHERE thread=? AND state='ready')",
+                [tid],
+                |r| r.get::<_, bool>(0),
+            )?
+        {
+            let result = authorized_call(root, tid, name, args)?;
+            if result.get("overwrite").is_some() || result["decision"] == "deny" {
+                return Ok(result);
+            }
         }
     }
     if matches!(

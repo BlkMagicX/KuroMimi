@@ -148,6 +148,44 @@ def verify(request,home,area,send,workspace):
     path.write_bytes(old)
     assert request("mainline_read",view="card",experiment="study")["knowledge"]
     print("PASS scoped catalog, proof revision, conditional claims and stale edits")
+    args=dict(experiment="study",target="independent",content="new question",reason="upstream evidence")
+    plan("progress_experiment",**args,sourceVersion=2,fail=True)
+    plan("continue_experiment",experiment="study",target="independent",fail=True)
+    plan("progress_experiment",**dict(args,target="study/child"),fail=True)
+    child=plan("progress_experiment",**args,note="test stage",task="only in local plan")
+    assert child["relation"]=="progress" and child["source"]=="study" and child["binding"]
+    plan("progress_experiment",**args,fail=True)
+    state=request("explore_state")
+    leaf=state["leaves"]["independent"]
+    assert leaf["continuedFrom"]==state["leaves"]["study"]["experimentId"]
+    assert not leaf.get("included") and "only in local plan" not in json.dumps(state)
+    assert not list((workspace/"experiments/independent").iterdir())
+    plan("create_child",experiment="study",target="promoted")
+    pending=plan("create_chat",experiment="study",note="keep me",task="exact task")
+    def promote(binding):
+        state=request("explore_state")
+        spec=dict(version=1,experiment="study",target="promoted",label="promoted",promoteEmpty=True,
+                  purpose=False,history=False,environment=True,relation="progress",references=True,
+                  code=False,models=False,outputs=False,sources=[],hypothesis="new",basis="old")
+        data=dict(version=1,experiment="study",target="promoted",movePending=binding,files={},
+                  scope=[state["experiments"],state["archived"]],revision=state["revision"],continuations=[spec])
+        return request("explore_prepare",action="inherit",content=json.dumps(data))
+    request("explore_confirm",fail=True,**promote(child["binding"]))
+    ticket=promote(pending["binding"])
+    marker=workspace/"outputs/study/promoted/.hidden"
+    marker.write_text("keep")
+    request("explore_confirm",fail=True,**ticket)
+    assert marker.read_text()=="keep"
+    assert any(c["binding"]==pending["binding"] and c["experiment"]=="study" for c in plan("list")["chats"])
+    marker.unlink()
+    request("explore_confirm",**promote(pending["binding"]))
+    for base in ("outputs","experiments"):
+        assert (workspace/base/"promoted").is_dir() and not (workspace/base/"study/promoted").exists()
+    with sqlite3.connect(home/"conversations/chats.sqlite3") as db:
+        assert db.execute("SELECT experiment,body FROM conversation JOIN message USING(id) WHERE id=?",
+                          (pending["binding"],)).fetchall()==[("promoted","exact task")]
+    db.close()
+    print("PASS typed stage planning, stale folder rollback and intact private task transfer")
     request("explore_confirm",**prepare("baseline",1,{"baseline.md":"Control"}))
     docs={"mainline.md":"# Second edition","evolution.md":"Evidence","baseline.md":"Control"}
     prepare("publish",2,docs,["other"],fail=True)
@@ -234,3 +272,97 @@ def verify(request,home,area,send,workspace):
     request("mainline_read",view="card",experiment="study",scope="authorized",fail=True)
     request("mainline_read",view="card",experiment="study",fail=True)
     print("PASS historical verdict update, revision checks, immutable documents and retired access scope")
+
+    # Isolated native client fixture for a bound mainline in the new edition.
+    with sqlite3.connect(home/"conversations/chats.sqlite3") as db:
+        db.execute("INSERT INTO codex_chats VALUES(?,?,?,?,'plan-three','plan-three','system','ready')",
+                   ("alias",str(workspace),"@mainline-3","note:new edition"))
+        db.execute("INSERT INTO codex_chat_context VALUES('plan-three',3,'demo','{}')")
+    db.close()
+    original_tid=tid
+    tid="plan-three"
+    plan("progress_experiment",**dict(args,target="wrong-edition"),fail=True)
+    plan("continue_experiment",experiment="independent",sourceVersion=2,target="independent",fail=True)
+    carried=plan("continue_experiment",experiment="independent",sourceVersion=1,target="independent")
+    assert carried["experiment"]=="independent--KM3" and carried["relation"]=="continuation"
+    link=request("explore_state")["leaves"][carried["experiment"]]["continuation"]
+    assert link["version"]==1 and link["source"]=="independent" and not link["history"]
+    print("PASS typed cross-edition planning with exact frozen source and independent key")
+    import delegation
+    delegation.verify(plan,home,workspace,send,area)
+    # Only isolated native threads in the temporary SSH fixture are simulated.
+    source = carried["experiment"]
+    with sqlite3.connect(home/"conversations/chats.sqlite3") as db:
+        for t in ("worker-one","worker-two"):
+            db.execute("INSERT INTO codex_chats VALUES(?,?,?,?,?,?,?,'ready')",
+                ("alias",str(workspace),source,"note:"+t,t,t,"system"))
+            db.execute("INSERT INTO codex_chat_context VALUES(?,3,'demo','{}')",(t,))
+        db.execute("INSERT INTO message(id,agent,origin,external,role,body,attachments) VALUES('worker-two','codex','fixture','private','user','only after approval','[]')")
+    db.close()
+    def work(op,fail=False,**args):
+        return send("worker-one","theory_manage",dict(**area,operation=op,**args),fail)
+    assert {c["experiment"] for c in work("list")["chats"]}=={source}
+    work("purpose",experiment="study",content="other",fail=True)
+    work("create_experiment",experiment="forbidden",fail=True)
+    work("goal",content="forbidden",fail=True)
+    work("create_chat",note="follow",task="private local plan")
+    work("purpose",content="test hypothesis")
+    work("conclusion",content="test result")
+    work("summary",content="test summary")
+    work("evidence",evidence=[])
+    assert request("explore_state")["leaves"][source]["summary"]=="test summary"
+    work("request_history",binding="plan-three",fail=True)
+    ask=work("request_history",binding="worker-two")
+    work("read_history",ticket=ask["ticket"],fail=True)
+    review(ask)
+    assert work("read_history",ticket=ask["ticket"])["privateExcerpts"][0]["text"]=="only after approval"
+    send("worker-two","theory_manage",dict(**area,operation="read_history",ticket=ask["ticket"]),True)
+    exp=work("progress_experiment",target="progress-demo",content="question",reason="basis",note="next",task="private")
+    assert exp["source"]==source and exp["experiment"]=="progress-demo"
+    print("PASS bound experiment ownership, follow-up, progress, records and approved private snapshot")
+    def attachment(change,**args):
+        p=plan("propose_attachment",change=change,**args)
+        return review(p)
+    file=workspace/".explore/3/attachments/test-27.md"
+    p=plan("propose_attachment",path=file.name,change="add",content="first")
+    assert not file.exists()
+    review(p)
+    assert file.read_text()=="first"
+    p=plan("propose_attachment",path=file.name,change="replace",content="second")
+    file.write_text("changed")
+    review(p,fail=True)
+    assert file.read_text()=="changed"
+    review(p,"discard")
+    attachment("replace",path=file.name,content="new")
+    attachment("rename",path=file.name,target="other.md")
+    assert file.with_name("other.md").read_text()=="new"
+    attachment("delete",path="other.md")
+    assert not file.with_name("other.md").exists()
+    print("PASS four attachment proposals, user confirmation and stale source refusal")
+    old=dict(**area,operation="suggest_continuation",experiment="promoted",target="from-first",reason="verify again")
+    send(original_tid,"theory_manage",dict(old,experiment=source),True)
+    p=send(original_tid,"theory_manage",old,False)
+    assert not (workspace/"experiments/from-first").exists()
+    assert any(x["ticket"]==p["ticket"] for x in request("explore_state",action="overview")["plans"])
+    review(p)
+    assert request("explore_state")["leaves"]["from-first"]["continuation"]["source"]=="promoted"
+    print("PASS historical proposal accepted only by the current panel")
+
+    path="experiments/progress-demo/b.py"
+    other=workspace/path
+    other.write_text("print(1)")
+    raw=send("worker-one","read_file",dict(**area,path=path),False)
+    change=dict(path=path,content="print(2)",reason="correct output",expectedRevision=raw["revision"])
+    send("worker-one","write_file",dict(**area,path=path,content="wrong"),True)
+    p=work("propose_edit",**change)
+    assert other.read_text()=="print(1)"
+    other.write_text("stale")
+    review(p,fail=True)
+    assert other.read_text()=="stale"
+    review(p,"discard")
+    change["expectedRevision"]=send("worker-one","read_file",dict(**area,path=path),False)["revision"]
+    p=work("propose_edit",**change)
+    review(p)
+    assert other.read_text()=="print(2)"
+    review(p,fail=True)
+    print("PASS scoped single file change, approval, concurrent edit and replay")

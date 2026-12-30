@@ -447,6 +447,13 @@ fn request(v: &V, once: bool) -> R<V> {
     {
         w.authorize(op, a, proof, modify || op == "experiment_prepare")?;
     }
+    // Also cover the panel-independent mutation routes (stop, records and
+    // subexperiment removal) that do not pass through Workspace::work.
+    if matches!(op, "experiment_prepare" | "experiment_confirm" | "stop_experiment"
+            | "occam_apply" | "explore_apply" | "explore_conclusion_save"
+            | "explore_goal_save" | "explore_leaf_save") {
+        w.validate_target(op, a)?;
+    }
     // Recheck the planning scope under the same workspace lock as the mutation.
     if let Some(k) = a.get("planningEdition") {
         check(

@@ -56,6 +56,10 @@ export interface EditionInfo {
 export interface Plan {
   ticket: string;
   requester?: string;
+  path?: string;
+  reason?: string;
+  edition?: number;
+  change?: 'add'|'replace'|'rename'|'delete';
   operation: string;
   experiment?: string;
   note?: string;
@@ -115,6 +119,7 @@ export interface SnapshotBudget {
   weights?:number[];
   priority?:number[];
   deferred?:boolean;
+  experiments?:{loaded:number; partial:number; onDemand:number};
   at?:number;
   seq?:number;
 }

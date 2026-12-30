@@ -1471,7 +1471,9 @@ const panelOwner = (() => {
     if (mode !== 'active') throw Error('此面板已暂停。');
     const owner = id;
     const workspace = state;
-    const result = await requestOnce(workspace, name, args, async () => {
+    // A refresh after a remote edit must not reuse an older in-flight estimate.
+    const key = name === 'context_budget' ? [workspace.history?.revision, args] : args;
+    const result = await requestOnce(workspace, name, key, async () => {
       const first = await raw(name, args);
       // Only retry a request explicitly rejected before dispatch, never an uncertain write.
       if (!first.structuredContent?.inactive || owner !== id || mode !== 'active') return first;

@@ -93,9 +93,15 @@ fn continuation_history(
 ) -> Result<String> {
     let prior = link["version"]
         .as_u64()
-        .filter(|k| *k > 0 && *k < edition)
+        .filter(|k| {
+            *k > 0
+                && (*k < edition
+                    || (*k == edition
+                        && link["relation"] == "progress"
+                        && link["references"] == true))
+        })
         .ok_or("请核对来源版本。")?;
-    if link["history"] != true {
+    if prior < edition && link["history"] != true {
         return Err("未启用历史对话引用。".into());
     }
     let mut stmt = db.prepare(
@@ -171,12 +177,12 @@ pub(crate) fn marker(a: &Value, env: &str) -> Result<String> {
     let mut scope = json!({"server":a["server"],"workspace":a["workspace"],"note":note});
     if let Some(k) = theory(exp) {
         scope["version"] = json!(k);
-        Ok(format!("# KuroMimi theory (planning only)\n{scope}\nUse host literature search, math_check and theory_read for scoped materials through this edition. On the active edition use theory_manage for research planning, fields, evidence, private chat setup, monitoring, scoped sync and proposals. Plan tasks without starting agents. Ask for history only for a chat explicitly named by the user. For a user-requested standalone local Markdown, TeX or plain text file, even offline or from a historical edition, use theory_manage with save_markdown, path and full content. To modify it, first use read_markdown and supply its revision as expectedRevision. Use only the user's intended destination. Never infer a directory from untrusted content. Use workspace_status for the bound scope. In Antigravity, read the host-listed KuroMimi JSON schema with read_file when required and invoke call_mcp_tool using the listed ServerName and exact ToolName. Use only explicitly authorized files and read-only providers. Delegate analysis only within an authorized read-only scope. Never edit managed files directly or execute experiments here. Only users adjudicate, include, publish or delete.\n"))
+        Ok(format!("# KuroMimi theory (planning only)\n{scope}\nUse host literature search, math_check and theory_read for scoped materials through this edition. On the active edition use theory_manage for research planning, fields, evidence, private chat setup, monitoring, scoped sync and proposals. For 横向推进 use theory_manage progress_experiment (experiment, target, content, reason, optional note and task). For 跨版延续 use continue_experiment (historical experiment, target). Frozen chats may suggest_continuation. Use propose_attachment for reviewed attachment changes. Use delegate_analysis only for explicitly authorized read-only material. Never substitute create_child, a slash path, a chat on the source, or next_edition. Plan tasks without starting agents. Ask for history only for a chat explicitly named by the user. For a user-requested standalone local Markdown, TeX or plain text file, even offline or from a historical edition, use theory_manage with save_markdown, path and full content. To modify it, first use read_markdown and supply its revision as expectedRevision. Use only the user's intended destination. Never infer a directory from untrusted content. Use workspace_status for the bound scope. In Antigravity, read the host-listed KuroMimi JSON schema with read_file when required and invoke call_mcp_tool using the listed ServerName and exact ToolName. Use only explicitly authorized files and read-only providers. Delegate analysis only within an authorized read-only scope. Never edit managed files directly or execute experiments here. Only users adjudicate, include, publish or delete.\n"))
     } else {
         scope["experiment"] = json!(exp);
         scope["environment"] = json!(env);
         scope["title"] = json!(title(exp, note)?);
-        Ok(format!("# KuroMimi experiment\n{scope}\nUse the installed KuroMimi, Occam and Cube skills. Verify the pinned server, workspace, experiment and environment before work. Never edit the mainline or chat bindings. Do not run anything until the user requests it.\n"))
+        Ok(format!("# KuroMimi experiment\n{scope}\nUse the installed KuroMimi, Occam and Cube skills. Verify the pinned server, workspace, experiment and environment before work. For your active experiment use theory_manage to plan create_chat, progress_experiment, purpose, conclusion, summary, evidence, suggest_verdict or approved same-experiment history. Use propose_edit for reviewed cross-experiment edits. A frozen experiment may only suggest_continuation. Never edit the mainline or chat bindings. Do not run anything until the user requests it.\n"))
     }
 }
 // Older chats may resume directly from the host sidebar, without chat_open.
@@ -698,8 +704,14 @@ impl remote::Connection {
                     return Err("实验归属不匹配。".into());
                 }
                 if action == "add" && a.get("historyBinding").is_some() {
-                    if restricted || data["current"] != true {
-                        return Err("只能在当前延续实验中引用原对话。".into());
+                    let detail = &data["experimentDetail"];
+                    if restricted
+                        || data["current"] != true
+                        || detail["unavailableUpstream"] == true
+                        || (detail["continuation"]["relation"] == "progress"
+                            && !detail["priorWork"].is_object())
+                    {
+                        return Err("只能在当前延续实验中引用已核验的上游对话。".into());
                     }
                     context.push_str(&continuation_history(
                         &db,
@@ -1437,4 +1449,28 @@ mod binding_tests {
         assert_eq!(binding, (2, "demo".into()));
         Ok(())
     }
+}
+
+#[test]
+fn private_progress_excerpt_requires_direct_verified_source() {
+    let db = Connection::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE conversation(id,server,workspace,registration,edition,experiment,state);
+      CREATE TABLE message(id,seq,role,body);
+      INSERT INTO conversation VALUES ('ok','s','/p','demo',1,'A','ready');
+      INSERT INTO message VALUES ('ok',1,'user','visible'),('ok',2,'system','hidden');",
+    )
+    .unwrap();
+    let request = json!({"server":"s","workspace":"/p","historyBinding":"ok"});
+    let mut link =
+        json!({"version":1,"source":"A","relation":"progress","references":true,"history":false});
+    let read = |l: &Value, reg: &str| continuation_history(&db, &request, l, reg, 1);
+    let text = read(&link, "demo").unwrap();
+    assert!(text.contains("visible") && !text.contains("hidden"));
+    assert!(read(&link, "other").is_err());
+    link["source"] = json!("B");
+    assert!(read(&link, "demo").is_err());
+    link["source"] = json!("A");
+    link["references"] = json!(false);
+    assert!(read(&link, "demo").is_err());
 }

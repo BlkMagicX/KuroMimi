@@ -203,7 +203,8 @@ impl Workspace {
                 let expected = a["expectedRevision"].as_str();
                 let mut revision = V::Null;
                 if expected.is_some()
-                    || (cap.is_some() && p.starts_with("outputs") && initial.2 <= 24 << 20)
+                    || (cap.is_some() && initial.2 <= 24 << 20
+                        && (p.starts_with("outputs") || p.starts_with("experiments")))
                 {
                     let digest = tree::knowledge::file_hash(p.to_str().ok_or("无效路径。")?)?;
                     check(

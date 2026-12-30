@@ -179,6 +179,11 @@ const path = require('node:path');
     assert(check.flows>0);
     const dash = () => p.locator('.km-peer-flow').first().evaluate(n=>getComputedStyle(n).strokeDashoffset);
     await p.waitForTimeout(5250);
+    const point = await p.locator('.km-peer-flow').first().evaluate(n=>{
+      const s=getComputedStyle(n);
+      return [s.strokeLinecap,s.strokeDasharray,parseFloat(s.strokeWidth)];
+    });
+    assert.deepEqual(point,['round','0px, 6px',1.3]);
     const offset = await dash();
     await p.waitForTimeout(220);
     assert.notEqual(await dash(),offset);
@@ -611,7 +616,13 @@ const path = require('node:path');
       KuroMimiWorkbench.mountExploreWorkbench({bridge,container:document.querySelector('#content'),
         data,chats,pins:{chat:[],experiment:[]},running:[]});
     });
+    await p.locator('.km-svg-spine-node').first().dispatchEvent('click');
+    assert.deepEqual(await stageRoutes(),['I','other','past']);
     await cardFor('G').dispatchEvent('click');
+    const add = p.getByRole('button',{name:'在同步页筛选成果'});
+    assert.ok(await add.evaluate(b=>b.parentElement.classList.contains('km-block-head') &&
+      b.previousElementSibling.textContent==='关键证据' &&
+      Math.abs(b.getBoundingClientRect().right-b.parentElement.getBoundingClientRect().right)<2));
     assert.deepEqual(await sources(),['I','other']);
     assert.deepEqual(await stageRoutes(),['G','past']);
     assert.equal(await count('.km-svg-spine-line.km-flow'),1);
@@ -625,6 +636,62 @@ const path = require('node:path');
     assert.deepEqual(await stageRoutes(),['past']);
     assert.deepEqual(await sources(),[]);
     console.log('PASS available peers, historical trunk, empty receipt, manual read and edition boundaries');
+    // A mainline estimate must follow both the checkbox and the delayed summary.
+    await p.evaluate(() => {
+      KuroMimiWorkbench.unmountExploreWorkbench();
+      const {bridge} = window.fixture;
+      delete bridge.getState().exploreTab;
+      let included=false, summarized=false;
+      const leaf=()=>({verdict:'support',included,summary:summarized?'short':'',evidence:[]});
+      const experiments=['dynamic'];
+      const data={versions:[{version:1,experiments,attachments:[]}],experiments,
+        leaves:{dynamic:leaf()},conclusions:{dynamic:'正文'.repeat(900)},contextSchema:2,
+        revision:'rev0',role:'full',allowed:true};
+      bridge.call=async (name,args)=>{
+        if(name==='explore_leaf_save'){
+          included=args.included;
+          return {revision:included?'rev1':'rev3',leaf:leaf()};
+        }
+        if(name==='explore_summarize'){
+          await new Promise(done=>window.finishSummary=done);
+          summarized=true;
+          return {revision:'rev2',leaf:leaf()};
+        }
+        if(name==='context_budget'){
+          const used=!included?400:summarized?555:2200;
+          return {kind:args.experiment?'experiment':'mainline',sizes:[2,20,used-120,20],
+            experiments:{loaded:+included,partial:0,onDemand:0},used,limit:96000,total:used+9000,totalLimit:400000,
+            weights:[65,0,0,25,10],first:[0,0,0,0]};
+        }
+        return {};
+      };
+      KuroMimiWorkbench.mountExploreWorkbench({bridge,container:document.querySelector('#content'),
+        data,chats:[],pins:{chat:[],experiment:[]},running:[]});
+    });
+    const mainNode=p.locator('.km-svg-spine-node').first();
+    await mainNode.dispatchEvent('click');
+    await meter.click();
+    const expectEstimate=async (amount,total)=>{
+      await p.waitForFunction(([amount,total])=> {
+        const el=document.querySelector('.km-budget');
+        return el?.innerText.includes(amount+' / 96,000')&&el.innerText.includes(total+' / 400,000');
+      },[amount,total]);
+    };
+    await expectEstimate('400','9,400');
+    await cardFor('dynamic').dispatchEvent('click');
+    await p.locator('.km-inclusion input').check();
+    await mainNode.dispatchEvent('click');
+    await expectEstimate('2,200','11,200');
+    assert.deepEqual(await stageRoutes(),['dynamic']);
+    await p.evaluate(()=>window.finishSummary());
+    await expectEstimate('555','9,555');
+    await cardFor('dynamic').dispatchEvent('click');
+    await p.locator('.km-inclusion input').uncheck();
+    await mainNode.dispatchEvent('click');
+    await expectEstimate('400','9,400');
+    assert.deepEqual(await stageRoutes(),[]);
+    console.log('PASS live L0 and total estimate on include, delayed summary and removal');
+
     assert.deepEqual(errors, []);
     console.log(
       'PASS tree, temporary evidence, preview, delivery scopes, no host calls, viewport and reduced motion',
