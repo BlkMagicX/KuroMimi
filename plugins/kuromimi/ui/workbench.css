@@ -258,6 +258,8 @@ main.exploring #content {display:flex;flex-direction:column}
   stroke-opacity: .5;
 }
 
+.km-tree-svg .km-svg-branch.km-group-link { stroke-opacity: .85 }
+
 .km-tree-svg .km-peer-clearance {
   fill: none;
   stroke: var(--paper);

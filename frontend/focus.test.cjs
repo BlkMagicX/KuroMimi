@@ -183,7 +183,7 @@ const path = require('node:path');
       const s=getComputedStyle(n);
       return [s.strokeLinecap,s.strokeDasharray,parseFloat(s.strokeWidth)];
     });
-    assert.deepEqual(point,['round','0px, 6px',1.3]);
+    assert.deepEqual(point,['round','0px, 6px',2]);
     const offset = await dash();
     await p.waitForTimeout(220);
     assert.notEqual(await dash(),offset);
@@ -595,6 +595,66 @@ const path = require('node:path');
       return r.right<stage.right && r.left>stage.left;
     });
     console.log('PASS horizontal stages, focused path, evidence clearance, menus and folding across views');
+    // Grouped arcs use the outermost visible stage, without granting it context.
+    for (const version of [1,2]) {
+      await p.evaluate(version => {
+        KuroMimiWorkbench.unmountExploreWorkbench();
+        const {bridge} = window.fixture;
+        delete bridge.getState().exploreTab;
+        const leaves = {}, conclusions = {};
+        function stage(name, parent, included=true) {
+          leaves[name] = {experimentId:name,verdict:'support',included,modified:100-Object.keys(leaves).length,
+            evidence:['outputs/'+name+'/report.md'],continuedFrom:parent,
+            continuation:parent && {relation:'progress',source:parent,version,references:true}};
+          conclusions[name] = 'result';
+        }
+        stage('A'); stage('B','A'); stage('C','B',false); stage('fork','A');
+        stage('gap',null,false); stage('g2','gap',false); stage('g3','g2',false); stage('g4','g3',false);
+        stage('P'); stage('Q','P'); stage('other');
+        const experiments = Object.keys(leaves);
+        const versions = Array.from({length:version},(_,i)=>({version:i+1,experiments:i+1===version?experiments:[],attachments:[]}));
+        const chats = [{experiment:'P',binding:'only-b',note:'read B',agents:{
+          codex:{current:[{source:'e:B',kind:'manual'}],latest:[]},
+          antigravity:{current:[],latest:[]}}}];
+        KuroMimiWorkbench.mountExploreWorkbench({bridge,container:document.querySelector('#content'),
+          data:{versions,leaves,experiments,role:'full',allowed:true,conclusions,revision:'groups',contextSchema:2},
+          chats,pins:{chat:[],experiment:[]},running:[]});
+      },version);
+      const arc = p.locator('.km-peer-flow[data-source="C"][data-target="Q"]');
+      await cardFor('P').dispatchEvent('click');
+      assert.deepEqual(await sources(),['C','other']);
+      assert.deepEqual(JSON.parse(await arc.getAttribute('data-sources')).sort(),['A','B','fork']);
+      assert.deepEqual(await stageRoutes(),['P','Q']);
+      assert.equal(await count('.km-group-link[data-stage="B"]'),1);
+      assert.equal(await count('.km-group-link[data-stage="g4"]'),0);
+      for (const key of ['A','C','Q']) await cardFor(key).locator('.km-node-meta[role=button]').dispatchEvent('click');
+      await p.waitForTimeout(420);
+      assert.deepEqual(await sources(),['C','other']);
+      const geometry = await arc.evaluate(line=>{
+        const map = line.getScreenCTM();
+        const point = t => line.getPointAtLength(line.getTotalLength()*t).matrixTransform(map);
+        const card = name => document.querySelector('[data-experiment="'+name+'"] > .km-node-card').getBoundingClientRect();
+        const boxes = [...document.querySelectorAll('.km-node-card')].map(n=>n.getBoundingClientRect());
+        const points = Array.from({length:201},(_,i)=>point(i/200));
+        return {clear:!points.some(p=>boxes.some(r=>p.x>r.left && p.x<r.right && p.y>r.top && p.y<r.bottom)),
+          start:point(0).x,end:point(1).x,c:card('C').toJSON(),q:card('Q').toJSON()};
+      });
+      assert(geometry.clear,'group arc intersects a card');
+      const side = version===1 ? 'right' : 'left';
+      assert(Math.abs(geometry.start-geometry.c[side])<3 && Math.abs(geometry.end-geometry.q[side])<3);
+      await click('.km-chat-jump');
+      assert.deepEqual(await sources(),['C']);
+      assert.deepEqual(JSON.parse(await arc.getAttribute('data-sources')),['B']);
+      assert.equal(await count('.km-peer-flow.km-manual'),1);
+      await cardFor('A').locator('.km-stage-toggle').dispatchEvent('click');
+      assert.deepEqual(await sources(),['A']);
+      assert.deepEqual(JSON.parse(await p.locator('.km-peer-flow').getAttribute('data-sources')),['B']);
+      await cardFor('A').locator('.km-stage-toggle').dispatchEvent('click');
+      await cardFor('B').dispatchEvent('click');
+      assert.deepEqual(await sources(),['Q','other']);
+      assert.equal(await count('.km-peer-flow[data-target="C"]'),2);
+      console.log('PASS grouped peer arcs, outer ports, fold, receipt, file and stage clearance',side);
+    }
     // An experiment can look up an included result even if the mainline's L0
     // cap omitted it. Selecting a receipt must then remove all unread peers.
     await p.evaluate(() => {

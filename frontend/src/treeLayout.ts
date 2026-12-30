@@ -59,6 +59,7 @@ export interface PositionedLeaf {
   hasChildren: boolean;
   depth: number;
   fileCenter?: number;
+  foldedStages?: string[];
 }
 
 export interface SpineEdge {
@@ -100,6 +101,7 @@ export interface EditionGroup {
     hasChildren: boolean;
     depth: number;
     meta: LeafMeta;
+    foldedStages?: string[];
     conclusion: string;
     chatCount: number;
     recent: string[];
@@ -195,7 +197,18 @@ function stageRows(items: EditionGroup['leaves'], version: number, folded: Set<s
   while (pending.length) {
     const row = pending.pop()!;
     order.push(row);
-    if (folded.has(row.name)) continue;
+    if (folded.has(row.name)) {
+      // A collapsed group can still supply context through a hidden stage.
+      const hidden = [...(next.get(row.name) || [])];
+      row.foldedStages = [];
+      while (hidden.length) {
+        const child = hidden.pop()!;
+        if (child.meta.verdict === 'pruned') continue;
+        row.foldedStages.push(child.name);
+        for (const descendant of next.get(child.name) || []) hidden.push(descendant);
+      }
+      continue;
+    }
     const children = next.get(row.name) || [];
     for (let i = children.length - 1; i >= 0; i--) {
       children[i].depth = row.depth + 1;
@@ -402,6 +415,7 @@ export function computeTreeGeometry(
           titleLines, contentTop, version: g.version, side, w, h,
           experiment: item.name,
           parent: item.parent,
+          foldedStages: item.foldedStages,
           depth: item.depth,
           hasChildren: item.hasChildren,
           verdict: item.meta.verdict,
@@ -472,7 +486,6 @@ function filePorts(leaf: PositionedLeaf, expanded: Set<string>) {
   return { step, radius: count ? step * (count - 1) / 2 : 0 };
 }
 
-// Route shared history once along the trunk. Peers join the focus on its outer side.
 // Resolve identities against the edition membership, not the visible geometry.
 // A filtered or folded card must not change the origin of a stage.
 export function experimentPath(data: ExploreState, selected: SelectedNode, refs?: Map<string, string>) {
@@ -499,6 +512,102 @@ export function experimentPath(data: ExploreState, selected: SelectedNode, refs?
   return path;
 }
 
+interface PeerGroup {
+  anchor: PositionedLeaf;
+  sources: string[];
+}
+
+// Geometry is in parent-first order. Only visible, verified horizontal edges
+// join groups. The outer port is independent of the actual context sources.
+function peerGroups(geo: TreeGeometry, target: PositionedLeaf) {
+  const byName = new Map<string, PeerGroup>();
+  const groups: PeerGroup[] = [];
+  for (const leaf of geo.leaves) {
+    if (leaf.version !== target.version || leaf.side !== target.side || leaf.verdict === 'pruned') continue;
+    let group = leaf.parent ? byName.get(leaf.parent) : undefined;
+    if (!group) {
+      group = { anchor: leaf, sources: [] };
+      groups.push(group);
+    } else if (leaf.depth > group.anchor.depth || (leaf.depth === group.anchor.depth && leaf === target)) {
+      group.anchor = leaf;
+    }
+    byName.set(leaf.experiment, group);
+  }
+  return { groups, byName, focus: byName.get(target.experiment)! };
+}
+
+interface PeerArc {
+  source: string;
+  destination: string;
+  sources: string[];
+  d: string;
+  terminal: boolean;
+}
+
+function routePeers(geo: TreeGeometry, layout: ReturnType<typeof peerGroups>, expanded: Set<string>, arcs: PeerArc[]) {
+  const { groups, focus } = layout;
+  const endCard = focus.anchor;
+  const sign = endCard.side === 'right' ? 1 : -1;
+  const edge = (card: PositionedLeaf) => (sign > 0 ? card.x + card.w : card.x) + sign * 1.5;
+  const endX = edge(endCard);
+  const center = endCard.y + endCard.h / 2;
+  // Scan outwards from the selected group. A farther route must also clear
+  // every intermediate group, even if that group contributed no context.
+  const origin = groups.indexOf(focus);
+  const peers: Array<{ group: PeerGroup; x: number }> = [];
+  let above = 0;
+  for (const step of [-1, 1]) {
+    let x = endX;
+    for (let i = origin + step; i >= 0 && i < groups.length; i += step) {
+      const group = groups[i];
+      const outerX = edge(group.anchor);
+      if (sign * (outerX - x) > 0) x = outerX;
+      if (group.sources.length) peers.push({group, x});
+    }
+    if (step < 0) {
+      above = peers.length;
+      peers.reverse();
+    }
+  }
+  const gap = peers.reduce((space, {x}) => Math.min(space, sign > 0 ? geo.width - x : x), geo.gutter);
+  const maxWidth = Math.min(geo.gutter * 0.56, gap - 8);
+  const inner = filePorts(endCard, expanded).radius + PORT_GAP;
+  const outer = endCard.h / 2 - CARD_CORNER;
+  // A shared endpoint is needed only if the available height or width runs out.
+  const capacity = Math.max(1, 1 + Math.floor(Math.min(
+    (outer - inner) / PORT_GAP, (maxWidth - 28) / 14,
+  )));
+  peers.forEach(({group, x: lane}, i) => {
+    const peer = group.anchor;
+    const startX = edge(peer);
+    const up = i < above;
+    const rank = up ? above - i : i - above + 1;
+    const count = up ? above : peers.length - above;
+    const side = up ? -1 : 1;
+    const offset = expanded.has(peer.experiment) && peer.evidence.length
+      ? filePorts(peer, expanded).radius + 15 : 0;
+    const y = peer.y + peer.h / 2 - side * offset;
+    const ports = Math.min(count, capacity);
+    const port = Math.min(rank, ports);
+    const pitch = Math.min(16, (outer - inner) / Math.max(1, ports - 1));
+    const inset = (inner + outer) / 2 + ((ports + 1) / 2 - port) * pitch;
+    const end = center + side * inset;
+    const shared = count > ports && port === ports;
+    // Merge shared paths outside the widest intervening column.
+    const x = shared ? peers[up ? 0 : peers.length - 1].x : lane;
+    const join = shared ? x + sign * 13 : x;
+    const distance = Math.abs(y - end);
+    const span = Math.min(maxWidth - 14 * (ports - port), 24 + distance * 0.17 + (rank - 1) * 8);
+    const bend = x + sign * span * 4 / 3;
+    let d = `M ${startX} ${y}`;
+    if (startX !== x) d += ` H ${x}`;
+    d += ` C ${bend} ${y}, ${bend} ${end}, ${join} ${end}`;
+    if (rank <= ports && join !== endX) d += ` H ${endX}`;
+    arcs.push({ source: peer.experiment, destination: endCard.experiment,
+      sources: group.sources, d, terminal: rank <= ports });
+  });
+}
+
 export function contextFlow(
   geo: TreeGeometry,
   data: ExploreState,
@@ -509,12 +618,13 @@ export function contextFlow(
 ) {
   const branches = new Set<PositionedLeaf>();
   const forward = new Set<PositionedLeaf>();
-  const arcs: Array<{ source: string; d: string; terminal: boolean }> = [];
+  const arcs: PeerArc[] = [];
+  const groupLinks = new Set<PositionedLeaf>();
   const target =
     selected.kind === 'leaf'
       ? geo.leaves.find((l) => l.version === selected.version && l.experiment === selected.experiment)
       : undefined;
-  const empty = { branches, forward, arcs, target: undefined, first: Infinity, last: -1, goal: false };
+  const empty = { branches, forward, arcs, groupLinks, target: undefined, first: Infinity, last: -1, goal: false };
   // Experiment preview combines verified ancestry with available results.
   // A chat instead projects recorded sources only, even for an empty receipt.
   if (!global && target && (data.contextSchema === 2 || target.parent || target.hasChildren)) {
@@ -522,7 +632,7 @@ export function contextFlow(
     for (const leaf of geo.leaves) {
       if (path.has(leaf.experiment) && (leaf !== target || !refs)) forward.add(leaf);
     }
-    if (!refs && (data.contextSchema !== 2 || target.verdict === 'pruned'))
+    if (!refs && target.verdict === 'pruned')
       return { ...empty, target, first: target.version, last: target.version,
       goal: !!data.goal && target.version === data.versions.length };
   }
@@ -557,77 +667,45 @@ export function contextFlow(
         : preview ? last : 1;
   for (const leaf of forward) first = Math.min(first, leaf.version);
 
-  // A stage column blocks the return lane. Use the trunk beyond that row
-  // instead of drawing a peer arc over another experiment or its children.
-  let aboveBarrier = -Infinity, belowBarrier = Infinity;
-  if (target) for (const leaf of geo.leaves) {
-    if (leaf.version !== last || leaf.side !== target.side || !leaf.parent) continue;
-    if (leaf.y < target.y) aboveBarrier = Math.max(aboveBarrier, leaf.y);
-    else belowBarrier = Math.min(belowBarrier, leaf.y);
-  }
-  const peers: PositionedLeaf[] = [];
+  const layout = target && peerGroups(geo, target);
+  const contributes = (name: string, meta: Pick<PositionedLeaf, 'included' | 'evidence'>) => {
+    if (refs) return refs.has('e:' + name) || meta.evidence.some(p => refs.has('f:' + p));
+    return meta.included && !!data.conclusions?.[name]?.trim() &&
+      (!(target || evolution) || !allowed || allowed.has(name));
+  };
   for (const leaf of geo.leaves) {
-    if (
-      leaf === target || forward.has(leaf) ||
-      leaf.verdict === 'pruned' ||
-      leaf.version > last ||
-      (!leaf.included && leaf.version < last)
-    )
+    if (leaf.verdict === 'pruned' || leaf.version > last || (!leaf.included && leaf.version < last) ||
+        (evolution && leaf.version >= last)) continue;
+    const group = leaf.version === last && layout?.byName.get(leaf.experiment);
+    if (layout && group && group !== layout.focus) {
+      if (contributes(leaf.experiment, leaf)) group.sources.push(leaf.experiment);
+      for (const name of leaf.foldedStages ?? []) {
+        if (contributes(name, normalizeLeaf(data.leaves[name]))) group.sources.push(name);
+      }
       continue;
-    if (refs) {
-      if (!refs.has('e:' + leaf.experiment) && !leaf.evidence.some((p) => refs.has('f:' + p))) continue;
-    } else if (!leaf.included || !data.conclusions?.[leaf.experiment]?.trim()) continue;
-    if (evolution && leaf.version >= last) continue;
-    // Mainline nodes show membership. Only conversations project delivery receipts.
-    if (!refs && (target || evolution) && allowed && !allowed.has(leaf.experiment)) continue;
-    if (target && leaf.version === last && leaf.side === target.side &&
-        !target.parent && !target.hasChildren && !leaf.parent && !leaf.hasChildren &&
-        leaf.y > aboveBarrier && leaf.y < belowBarrier) peers.push(leaf);
-    else {
-      branches.add(leaf);
-      first = Math.min(first, leaf.version);
     }
+    // Keep upstream, intra-group and historical links on their original paths.
+    if (leaf === target || forward.has(leaf) || !contributes(leaf.experiment, leaf)) continue;
+    branches.add(leaf);
+    first = Math.min(first, leaf.version);
   }
-  if (target) {
-    const sign = target.side === 'right' ? 1 : -1;
-    const x = (sign > 0 ? target.x + target.w : target.x) + sign * 1.5;
-    const center = target.y + target.h / 2;
-    const gap = sign > 0 ? geo.width - x : x;
-    const maxWidth = Math.min(geo.gutter * 0.56, gap - 8);
-    const inner = filePorts(target, expanded).radius + PORT_GAP;
-    const outer = target.h / 2 - CARD_CORNER;
-    // A shared endpoint is needed only if the available height or width runs out.
-    const capacity = Math.max(1, 1 + Math.floor(Math.min(
-      (outer - inner) / PORT_GAP, (maxWidth - 28) / 14,
-    )));
-    const above = peers.filter((p) => p.y < target.y).length;
-    peers.forEach((peer, i) => {
-      const up = i < above;
-      const rank = up ? above - i : i - above + 1;
-      const count = up ? above : peers.length - above;
-      const side = up ? -1 : 1;
-      const offset = expanded.has(peer.experiment) && peer.evidence.length
-        ? filePorts(peer, expanded).radius + 15 : 0;
-      const y = peer.y + peer.h / 2 - side * offset;
-      const ports = Math.min(count, capacity);
-      const port = Math.min(rank, ports);
-      const pitch = Math.min(16, (outer - inner) / Math.max(1, ports - 1));
-      const inset = (inner + outer) / 2 + ((ports + 1) / 2 - port) * pitch;
-      const end = center + side * inset;
-      const shared = count > ports && port === ports;
-      const join = shared ? x + sign * 13 : x;
-      const distance = Math.abs(y - end);
-      const span = Math.min(maxWidth - 14 * (ports - port), 24 + distance * 0.17 + (rank - 1) * 8);
-      const bend = x + sign * span * 4 / 3;
-      let d = `M ${x} ${y} C ${bend} ${y}, ${bend} ${end}, ${join} ${end}`;
-      if (shared && rank === ports) d += ` H ${x}`;
-      arcs.push({ source: peer.experiment, d, terminal: rank <= ports });
-    });
+  if (layout) {
+    routePeers(geo, layout, expanded, arcs);
+    // Keep the horizontal structure legible without marking every member as
+    // delivered. Only actual sources participate in the context highlight.
+    if (arcs.length) {
+      for (const leaf of geo.leaves) {
+        if (!leaf.parent || leaf.version !== last) continue;
+        const group = layout.byName.get(leaf.experiment);
+        if (group && (group === layout.focus || group.sources.length)) groupLinks.add(leaf);
+      }
+    }
   }
   return {
     branches,
     forward,
     arcs,
+    groupLinks,
     target: last && (!refs || inherited?.length || branches.size || forward.size || arcs.length || refs.has('goal') || (target && refs.has('e:' + target.experiment))) ? target : undefined,
     first,
     last,

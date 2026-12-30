@@ -449,7 +449,7 @@ export function SpineLeafCanvas(props: SpineLeafCanvasProps) {
       focus.refs()?.get('e:' + name) === 'manual' ||
       props.data.leaves[name]?.evidence?.some((p) => paths().has(p));
     const related = createMemo(
-      () => new Set([...flow().branches].map((b) => b.experiment).concat(flow().arcs.map((a) => a.source))),
+      () => new Set([...flow().branches].map((b) => b.experiment).concat(flow().arcs.flatMap((a) => a.sources))),
     );
     const dim = (version: number, name?: string, pruned = false) => {
       if (!focus.focused() || props.selected.kind === 'goal') return pruned ? 0.65 : 1;
@@ -551,8 +551,8 @@ export function SpineLeafCanvas(props: SpineLeafCanvasProps) {
                   d={d}
                   data-stage={leaf.experiment}
                   data-parent={leaf.parent}
-                  opacity={flow().forward.size && !direction() ? 0.25 : 1}
-                  class={`km-svg-branch side-${leaf.side} ${highlighted(leaf) ? 'is-highlighted' : leaf.included && leaf.verdict !== 'pruned' ? 'is-muted' : ''}${direction()}`}
+                  opacity={flow().forward.size && !direction() && !flow().groupLinks.has(leaf) ? 0.25 : 1}
+                  class={`km-svg-branch side-${leaf.side} ${highlighted(leaf) ? 'is-highlighted' : leaf.included && leaf.verdict !== 'pruned' ? 'is-muted' : ''}${direction() || (flow().groupLinks.has(leaf) ? ' km-group-link' : '')}`}
                   marker-end="url(#km-link-end)"
                 />
               );
@@ -914,14 +914,18 @@ export function SpineLeafCanvas(props: SpineLeafCanvasProps) {
             {files.length > 0 && flow().arcs.map(({ d }) => (
               <path class="km-peer-clearance" pathLength="100" stroke-dasharray="0 3 94 3" d={d} />
             ))}
-            {flow().arcs.map(({ source, d, terminal }) => (
+            {flow().arcs.map(({ source, destination, sources, d, terminal }) => (
               <path
-                class={`km-flow km-peer-flow${manual(source) ? ' km-manual' : ''}`}
+                class={`km-flow km-peer-flow${sources.some(manual) ? ' km-manual' : ''}`}
                 marker-start="url(#km-link-start)"
                 marker-end={terminal ? 'url(#km-link-end)' : undefined}
                 data-source={source}
+                data-target={destination}
+                data-sources={JSON.stringify(sources)}
                 d={d}
-              />
+              >
+                <title>上下文来源：{sources.join('、')}</title>
+              </path>
             ))}
           </svg>
         </div>
