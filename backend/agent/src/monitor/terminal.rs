@@ -7,6 +7,8 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+mod progress;
+
 const PAGE: u64 = 65536;
 static INTERRUPTED: AtomicBool = AtomicBool::new(false);
 extern "C" fn interrupted(_: libc::c_int) {
@@ -120,7 +122,7 @@ impl Workspace {
         }
         let text = sgr(&String::from_utf8_lossy(&bytes[skip..]));
         Ok(Some(
-            json!({"id":id,"start":start,"end":end,"total":total,"text":text,"reset":before.is_none()&&offset.is_none()}),
+            json!({"step":progress::snapshot(&dir,&mut file,total),"id":id,"start":start,"end":end,"total":total,"text":text,"reset":before.is_none()&&offset.is_none()}),
         ))
     }
 
@@ -359,18 +361,16 @@ fn run(job: &V, dir: &Path) -> R<i32> {
         .filter(|c| !c.is_control())
         .take(100)
         .collect::<String>();
-    let started = Instant::now();
-    let stamp = time::OffsetDateTime::now_utc();
-    println!(
-        "\n── {:02}:{:02}:{:02} UTC  {} ──",
-        stamp.hour(),
-        stamp.minute(),
-        stamp.second(),
-        label
-    );
     let mut cmd = Command::new("bash");
     cmd.args(["-lc", field(job, "command")?])
         .env("PYTHONUNBUFFERED", "1");
+    let step = progress::Step::begin(dir, &label, &mut cmd);
+    let result = execute(cmd, job);
+    step.finish(result.as_ref().copied().unwrap_or(1));
+    result
+}
+
+fn execute(mut cmd: Command, job: &V) -> R<i32> {
     let status = if let Some(result) = job["result"].as_str() {
         let result = Path::new(result);
         let out = File::create_new(result.join("stdout"))?;
@@ -395,16 +395,6 @@ fn run(job: &V, dir: &Path) -> R<i32> {
     let code = status
         .code()
         .unwrap_or_else(|| 128 + status.signal().unwrap_or(1));
-    println!(
-        "\n── {} · exit {} · {:.1}s ──",
-        if code == 0 {
-            "完成"
-        } else {
-            "失败或中断"
-        },
-        code,
-        started.elapsed().as_secs_f64()
-    );
     Ok(code)
 }
 
@@ -433,7 +423,7 @@ pub(crate) fn worker() -> R<i32> {
             let jobs = q["jobs"].as_array_mut().ok_or("Invalid queue")?;
             if jobs.is_empty() || code != 0 || INTERRUPTED.load(Ordering::SeqCst) {
                 if !jobs.is_empty() {
-                    println!("已取消后续 {} 个步骤。", jobs.len())
+                    println!("Cancelled {} queued step(s).", jobs.len())
                 }
                 fs::remove_file(&queue)?;
                 break;
@@ -505,7 +495,7 @@ pub(crate) fn worker() -> R<i32> {
             result = Some(PathBuf::from(path))
         }
         code = run(&job, &dir).unwrap_or_else(|err| {
-            eprintln!("步骤启动失败：{err}");
+            eprintln!("Step failed: {err}");
             1
         });
         if let Some(path) = result.take() {

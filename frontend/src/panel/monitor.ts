@@ -1,3 +1,4 @@
+import { displayHeader, terminalProgress } from './progress';
 import { journalView } from './journal';
 import { FitAddon } from '@xterm/addon-fit';
 import {
@@ -29,10 +30,13 @@ function highlightLog(lines: string[]) {
     }
     if (styled) return line;
     if (line.startsWith('── ')) {
-      if (line.startsWith('── 完成 · ')) return paint('32', line);
-      if (line.startsWith('── 失败或中断 · ')) return paint('31', line);
+      line = displayHeader(line);
+      if (line.startsWith('── Done · ')) return paint('32', line);
+      if (line.startsWith('── Failed or interrupted · ')) return paint('31', line);
       return paint('1;35', line);
     }
+    if (/^\[DONE\]/.test(line)) return paint('32', line);
+    if (/^\[(?:NOW|RUN)\]/.test(line)) return paint('36', line);
     if (/^\s*(?:={3,}|-{3,})\s*\S/.test(line)) return paint('1;35', line);
     if (/\b(?:error|exception|failed|fatal|traceback)\b/i.test(line)) return paint('31', line);
     if (/\b(?:warning|warn|deprecated|ignored|not valid)\b/i.test(line)) return paint('33', line);
@@ -397,7 +401,7 @@ function monitorPane(title, toggle, chooser = null, wake = () => {}) {
     bar = node('div', null, 'terminal-bar');
   const screen = node('div', null, 'terminal-screen'),
     host = node('div', null, 'terminal-host');
-  const empty = node('small', '此会话暂无实验输出', 'terminal-empty');
+  const empty = node('small', 'No output yet', 'terminal-empty');
   pane.setAttribute('aria-label', title);
   screen.tabIndex = 0;
   screen.setAttribute('aria-label', title + '，只读');
@@ -428,7 +432,7 @@ function monitorPane(title, toggle, chooser = null, wake = () => {}) {
     screen.replaceChildren(devices.box);
   }
   const journal = chooser ? journalView(screen, wake, highlightLog) : null;
-  const copy = action('复制内容', 'copy', async () => {
+  const copy = action(chooser ? 'Copy output' : '复制内容', 'copy', async () => {
     const selection = window.getSelection();
     const source = devices?.box || (journal && !journal.log.hidden ? journal.log : null);
     const picked = selection?.anchorNode && source?.contains(selection.anchorNode) ? selection.toString() : '';
@@ -450,7 +454,7 @@ function monitorPane(title, toggle, chooser = null, wake = () => {}) {
     }
   });
   copy.classList.add('copy-action');
-  const expand = action('放大', 'expand', () => toggle(pane));
+  const expand = action(chooser ? 'Expand' : '放大', 'expand', () => toggle(pane));
   if (chooser) bar.append(chooser);
   bar.append(copy, expand);
   bar.ondblclick = (e) => {
@@ -458,7 +462,7 @@ function monitorPane(title, toggle, chooser = null, wake = () => {}) {
   };
   function zoom(target) {
     pane.hidden = !!target && target !== pane;
-    const label = target ? '恢复' : '放大';
+    const label = chooser ? (target ? 'Restore' : 'Expand') : (target ? '恢复' : '放大');
     expand.title = label;
     expand.setAttribute('aria-label', label);
     expand.replaceChildren(icon(target ? 'restore' : 'expand'));
@@ -662,7 +666,7 @@ function monitorPane(title, toggle, chooser = null, wake = () => {}) {
       viewport.hidden = true;
       empty.hidden = false;
       copy.disabled = true;
-      empty.textContent = reason ?? '此会话暂无实验输出';
+      empty.textContent = reason ?? 'No output yet';
       return;
     }
     viewport.hidden = false;
@@ -743,6 +747,7 @@ function mountMonitor(scope, deliberate = false) {
   const chooser = select({}, '', selectSession, '会话');
   status.setAttribute('role', 'status');
   const panes = [monitorPane('计算资源', toggle), monitorPane('终端', toggle, chooser, () => schedule())];
+  const progress = terminalProgress(panes[1].pane);
   stack.append(panes[0].pane, split, panes[1].pane);
   stack.hidden = true;
   add(status, stack);
@@ -823,6 +828,7 @@ function mountMonitor(scope, deliberate = false) {
   }
   function restart() {
     revision++;
+    progress.reset();
     panes[1].reset();
     info('');
     schedule();
@@ -864,11 +870,13 @@ function mountMonitor(scope, deliberate = false) {
       updateChoices(names, selected);
       const current = data.tasks?.find(t => t.id === data.pane);
       if (!names.length || !names.includes(selected)) {
-        panes[1].render(null, names.length ? '实验目录已变化，请重新选择。' : '');
+        progress.reset();
+        panes[1].render(null, names.length ? 'Experiment directory changed. Select it again.' : '');
         return;
       }
       if (!data.connected) {
-        if (!panes[1].cursor().journal) panes[1].render(null, '终端连接暂时中断，正在重连。');
+        progress.disconnect();
+        if (!panes[1].cursor().journal) panes[1].render(null, 'Terminal disconnected. Reconnecting…');
         delay = 3000;
         return;
       }
@@ -877,13 +885,14 @@ function mountMonitor(scope, deliberate = false) {
         void participation.visit('e:' + selected);
       }
       if (data.experiment !== selected || (data.selected && data.selected !== selected)) throw Error('session');
+      progress.update(data);
       const frame = data.frames.find((f) => !f.gpu);
       if (data.journal && (data.journal.total || !frame) && !(data.running && frame?.reflow === false)) {
         if (panes[1].render({journal: data.journal})) delay = 50;
         return;
       }
       if (!data.selected) {
-        panes[1].render(null, '此实验尚无 tmux 终端。');
+        panes[1].render(null, 'No tmux terminal yet.');
         return;
       }
       if (frame && current?.finished) {
@@ -896,10 +905,11 @@ function mountMonitor(scope, deliberate = false) {
       if (active() && revision === token) panes[1].render(frame);
     } catch (error) {
       if (!active() || revision !== token) return;
+      progress.disconnect();
       mimi.frame(false, false);
       reveal();
       delay = 3500;
-      if (!panes[1].cursor().journal) panes[1].render(null, '终端连接暂时中断，正在重连。');
+      if (!panes[1].cursor().journal) panes[1].render(null, 'Terminal disconnected. Reconnecting…');
     } finally {
       busy = false;
       schedule(revision === token ? delay : 0);
@@ -912,6 +922,7 @@ function mountMonitor(scope, deliberate = false) {
     scheduleGpu();
   };
   const hide = () => {
+      progress.disconnect();
       online = false;
       visibility();
     },
@@ -948,6 +959,7 @@ function mountMonitor(scope, deliberate = false) {
       window.removeEventListener('pagehide', hide);
       window.removeEventListener('pageshow', show);
       scheme.removeEventListener('change', appearance);
+      progress.dispose();
       panes.forEach((p) => p.dispose());
     },
   };

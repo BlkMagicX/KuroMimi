@@ -61,7 +61,7 @@ project/
 
 Choose the working directory required by the entry point. Keep jobs and data on the pinned host. Inspect existing tasks before running. Managed tmux sessions are optional. Never interrupt existing work or launch jobs merely by opening a workspace.
 
-Use a suitable progress display such as the project’s existing indicators, logs or `tqdm` for nontrivial new or revised runs. Count completed batches, samples or trials and provide a total when known. Reuse existing progress displays. Prefer aggregate progress for parallel jobs. Skip near-instant steps.
+Use a suitable progress display such as the project’s existing indicators, logs or `tqdm` for nontrivial new or revised runs. Count completed batches, samples or trials and provide a total when known. Reuse existing progress displays. For KuroMimi, use English labels, one aggregate reporter for parallel jobs, and refresh every 2–5 seconds plus stage boundaries. Reuse tqdm with an explicit total or follow the [progress protocol](../kuromimi/references/commands.md). Keep result metrics separate from progress. Skip near-instant steps.
 
 Keep the immediate experiment and output names identical in a one-level mirror. Place readable figures, CSV tables and requested Markdown (.md) notes directly inside `outputs/<name>/` (or `outputs/<name>/<subexp>/`), while isolating heavy records, run logs and databases inside `raw/` (`outputs/<name>/raw/` or `outputs/<name>/<subexp>/raw/`). Legacy `fig/`, `tab/` and `report/` folders in existing workspaces remain naturally compatible as ordinary subdirectories.
 

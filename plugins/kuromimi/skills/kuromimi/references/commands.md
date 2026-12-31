@@ -119,6 +119,35 @@ Run `~/kuromimi/kuromimi tool list` for the complete catalogue. For a pinned too
 
 Use `tool run_command '{"experiment":"NAME","step":"Check inputs","command":"python check.py"}'` for a short experiment step. Long steps use `start_experiment` or `resume_experiment` with the same arguments. Only add `"enqueue":true` to an authorized long step to execute it after the current batch succeeds. Queued work stops at the first failed or interrupted command. Commands with no experiment outside a bound chat stay outside tmux. Output persists on the remote host under `$HOME/.local/share/kuromimi/terminals` and is readable by workspace members with monitor access. It does not sync as a research result. Do not print secrets.
 
+**Experiment progress**
+
+Use short English labels such as `Step 5.2 · Benchmark all layers`. The terminal shows Beijing time. Keep raw measurements intact. Print one public `[PLAN]` line and a `[DONE]` line per completed stage. Use `[WARN]` and `[ERROR]` for diagnostics. Use one coordinator across workers. Report real counts every 2–5 seconds and immediately on stage changes. Keep the same unit within a stage. A count of 100% can still mean the script is finalizing. Only the worker reports exit status.
+
+A standard tqdm display with count, total, elapsed time and rate works without changes. For structured progress, atomically replace the current step's JSON file with a single UTF-8 record under 4096 bytes. Use the provided run ID and increase the sequence number on each update. Keep the stage label stable and put the active item in `current`. Omit `total` if unknown. Optional `rate` is units per second and `eta_s` is the estimated seconds remaining in this step. Do not report an estimate for the whole experiment. The panel estimates from recent samples if needed. Keep labels public and never include credentials.
+
+```python
+import itertools, json, os
+from pathlib import Path
+
+_sequence = itertools.count()
+def report_progress(stage, current, done, total=None, unit="items", **estimate):
+    path = os.getenv("KUROMIMI_PROGRESS_FILE")
+    if not path:
+        return
+    record = dict(run_id=os.environ["KUROMIMI_RUN_ID"], seq=next(_sequence),
+                  stage=stage, current=current, done=done, total=total, unit=unit,
+                  **estimate)
+    tmp = Path(path + ".tmp")
+    try:
+        tmp.write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError:
+        pass  # Monitoring must not interrupt the experiment.
+```
+
+For example, call `report_progress("Benchmark", "Layer 7 / 10 · M5", 52, 80, "cases", rate=1.63, eta_s=17)` with values from the actual loop.
+
+
 Run `layout audit` for a read-only report. Before a generic write or run for an existing active experiment, use `tool ensure_layout '{"experiment":"NAME"}'` with the pinned server and workspace, or call `ensure_layout` through MCP. Never use it to create an experiment. Only the user can confirm or undo organization in Explore.
 
 ## Desktop access

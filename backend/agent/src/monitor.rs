@@ -722,11 +722,11 @@ pub(super) fn step_label<'a>(a: &'a V, op: &'a str) -> &'a str {
         .as_str()
         .filter(|s| !s.trim().is_empty())
         .unwrap_or(match op {
-            "run_command" => "执行命令",
-            "plot_figure" => "绘图",
-            "validate_figure" => "检查图表",
-            "resume_experiment" => "继续实验",
-            "start_experiment" => "运行实验",
+            "run_command" => "Run command",
+            "plot_figure" => "Plot figure",
+            "validate_figure" => "Validate figure",
+            "resume_experiment" => "Resume experiment",
+            "start_experiment" => "Run experiment",
             _ => op,
         })
 }

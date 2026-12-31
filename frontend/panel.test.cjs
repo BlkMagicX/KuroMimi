@@ -715,6 +715,12 @@ function panel(sidecar = false) {
     await checkLog(true);
     assert.equal(await logRows.count(),log.split('\n').length);
     assert(await logRows.filter({hasText:'Verified'}).locator('span').count()>=2);
+    const summary = page.locator('.km-run-summary');
+    assert.match(await page.locator('.km-run-time').innerText(),/Beijing time .*UTC\+8/);
+    assert.equal(await summary.locator('.km-run-percent').innerText(),'56%');
+    assert.equal(await summary.locator('.km-run-count').innerText(),'28 / 50 it');
+    assert.match(await summary.locator('.km-run-remaining').innerText(),/left in stage/);
+    assert.match(await summary.locator('.km-run-elapsed').innerText(),/Stage 00:00:2[4-9]/);
     await shot('terminal-wide');
     await page.setViewportSize({width:554,height:920});
     await checkLog(false);
@@ -746,7 +752,7 @@ function panel(sidecar = false) {
         const end=reset ? total : args.before ?? total;
         return {experiments:['alpha','beta'],experiment,connected:true,selected:s.closed?'':experiment,
           running:!s.closed,frames:s.closed?[]:[{cols:80,rows:24,text:'fixed screen',reflow:!s.interactive}],
-          journal:{id:s.id,start,end,total,reset,text:new TextDecoder().decode(bytes.slice(start,end))}};
+          journal:{step:s.step,id:s.id,start,end,total,reset,text:new TextDecoder().decode(bytes.slice(start,end))}};
       };
     });
     const journal=page.locator('.terminal-journal');
@@ -758,6 +764,28 @@ function panel(sidecar = false) {
     await journal.filter({hasText:'first command'}).waitFor();
     const anchor=await logScreen.evaluate(el=>el.scrollTop);
     assert(anchor>800);
+    assert.equal(await summary.locator('.km-run-percent').textContent(),'');
+    await page.evaluate(()=>{
+      stream.step={id:'run-1',label:'Step 5.2 · Benchmark all layers',elapsed:32,
+        sample:{seq:1,done:52,total:80,unit:'cases',current:'Layer 7 / 10 · M5',rate:1.63,eta:17}};
+    });
+    await summary.getByText('65%',{exact:true}).waitFor();
+    assert.equal(await logScreen.evaluate(el=>el.scrollTop),anchor);
+    assert.match(await summary.innerText(),/52 \/ 80 cases/);
+    assert.match(await summary.innerText(),/1\.63 cases\/s/);
+    assert.match(await summary.innerText(),/ETA \d\d:/);
+    assert.match(await summary.locator('.km-run-remaining').innerText(),/left in step/);
+    await shot('progress');
+    await page.evaluate(()=>Object.assign(stream.step.sample,{seq:2,age:94}));
+    await summary.getByText(/No update for/).waitFor();
+    assert.equal(await summary.locator('.km-run-eta').textContent(),'');
+    await page.evaluate(()=>Object.assign(stream.step.sample,{seq:3,age:0,done:80}));
+    await summary.getByText('Finalizing').waitFor();
+    await page.evaluate(()=>{stream.step={id:'run-2',label:'Scan files',elapsed:8,
+      sample:{seq:1,done:17,unit:'files',rate:2}};});
+    await summary.getByText('17 files').waitFor();
+    assert.equal(await summary.locator('.km-run-percent').textContent(),'');
+    assert.equal(await summary.locator('.km-run-remaining').innerText(),'ETA unavailable');
     await page.evaluate(()=>window.stream.more='progress 100%\r\n<script>untrusted</script>\n');
     await journal.filter({hasText:'progress 100%'}).waitFor();
     assert.equal(await journal.locator('script').count(),0);
@@ -768,15 +796,27 @@ function panel(sidecar = false) {
     await logScreen.evaluate(el=>el.scrollTop=el.scrollHeight);
     await page.evaluate(()=>{stream.requests=[];stream.offline=true;});
     await page.waitForFunction(()=>stream.requests.length);
-    await page.evaluate(()=>{stream.more+='reconnected\n';stream.closed=true;stream.offline=false;});
+    await summary.getByText('Reconnecting').waitFor();
+    await page.evaluate(()=>{
+      stream.more+='reconnected\n── 16:02:03 UTC  Check inputs ──\n── 失败或中断 · exit 1 · 8.0s ──\n';
+      Object.assign(stream.step,{exit:1,error:'TypeError: bad value'});
+      stream.closed=true;stream.offline=false;
+    });
     await journal.filter({hasText:'reconnected'}).waitFor();
     assert(await page.evaluate(()=>stream.requests.every(req=>req.journal==='j1' && req.offset>0)));
     assert.equal((await journal.textContent()).split('second command').length,2);
     assert(await logScreen.evaluate(el=>el.scrollHeight-el.scrollTop-el.clientHeight<5));
-    await page.evaluate(()=>{stream.id='j2';stream.more='rotated';});
+    assert.match(await journal.textContent(),/\+1d 00:02:03 UTC\+8  Check inputs/);
+    assert.match(await journal.textContent(),/Failed or interrupted · exit 1/);
+    assert.match(await summary.innerText(),/TypeError: bad value/);
+    assert.equal(await summary.locator('.km-run-remaining').innerText(),'exit 1');
+    await page.evaluate(()=>{stream.id='j2';stream.more='rotated';stream.step={id:'run-3',label:'Retry',elapsed:.01,exit:0};});
+    await summary.getByText('Step complete').waitFor();
+    assert(!(await summary.innerText()).includes('TypeError'));
+    console.log('PASS Beijing time, tqdm, independent progress, stale ETA, finalizing, retry and failure');
     await journal.filter({hasText:'rotated'}).waitFor();
     assert(!(await journal.textContent()).includes('first command'));
-    await page.evaluate(()=>{stream.closed=false;stream.interactive=true;});
+    await page.evaluate(()=>{stream.closed=false;stream.interactive=true;delete stream.step;});
     await logRows.filter({hasText:'fixed screen'}).waitFor();
     assert(!await journal.isVisible());
     console.log('PASS byte cursor, earlier pages, scroll anchoring, progress redraw, reconnect, closed pane, reset and interactive grid');
