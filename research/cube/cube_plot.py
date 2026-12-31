@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import re
 from io import BytesIO
 from pathlib import Path
 from typing import Mapping, Sequence
@@ -13,6 +14,7 @@ import matplotlib.colors as mcolors
 import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.container import ErrorbarContainer
+from matplotlib.legend import Legend
 from matplotlib.lines import Line2D
 from matplotlib.markers import MarkerStyle
 
@@ -24,6 +26,7 @@ with _PALETTE_FILE.open(encoding="utf-8") as stream:
 COLOR_RAMPS = {family: tuple(row) for family, row in PALETTE["ramps"].items()}
 NEUTRAL = PALETTE["neutral"]
 SCALAR_MAPS = PALETTE["scalar_maps"]
+EMPHASIS = "#FF0000"
 
 
 def density_cmap(family: str):
@@ -37,7 +40,7 @@ def density_cmap(family: str):
 def palette_inks(maps=()):
     """8-bit sRGB paint colors including the named continuous scales in use."""
     swatches = [c for row in COLOR_RAMPS.values() for c in row]
-    fixed = set(swatches) | set(NEUTRAL.values())
+    fixed = set(swatches) | set(NEUTRAL.values()) | {EMPHASIS}
     fixed.update(mcolors.to_hex(darken(c)).upper() for c in swatches)
     for name in maps:
         if name in SCALAR_MAPS.values():
@@ -73,6 +76,10 @@ def apply_style() -> None:
             "axes.unicode_minus": False,
             "text.color": NEUTRAL["ink"],
             "axes.labelcolor": NEUTRAL["ink"],
+            "axes.titlecolor": NEUTRAL["ink"],
+            "legend.labelcolor": NEUTRAL["ink"],
+            "xtick.labelcolor": NEUTRAL["ink"],
+            "ytick.labelcolor": NEUTRAL["ink"],
             "xtick.color": NEUTRAL["ink"],
             "ytick.color": NEUTRAL["ink"],
             "grid.color": NEUTRAL["grid"],
@@ -412,6 +419,95 @@ def plot_grouped_dual_axis_bars(
     return fig, ax, ax2
 
 
+# Check clear cases only. Whether a name conveys the right meaning needs review.
+_EXPLANATION = re.compile(
+    r"\b(?:higher|lower|larger|smaller) is better\b|\b(?:sec\.|section)\s*\d"
+    r"|\b(?:shade|shading|shaded area)\s*[:：]|\b(?:note|caption)\s*:"
+    r"|越[高低大小]越好|第\s*\d[\d.]*\s*节|(?:说明|注释|阴影)\s*[:：]", re.I,
+)
+_PANEL_ID = re.compile(r"\([a-zA-Z]\)")
+
+
+def _check_name(name, role):
+    if role == "legend" and any(c.isnumeric() for c in name):
+        raise ValueError(f"Use a legend name without numbers. Move values to the external caption: {name!r}")
+    direction = role == "legend" and re.search(r"\((?:left|right|左轴|右轴)\)", name, re.I)
+    if direction or _EXPLANATION.search(name):
+        raise ValueError(f"Use a short {role} name. Move details to the external caption: {name!r}")
+
+
+def mark_point(ax, x, y, label, *, marker="*", size=48):
+    """Emphasize an observation. Build the panel or shared key afterwards."""
+    if not label.strip() or label.startswith("_"):
+        raise ValueError("Give the mark a visible legend name")
+    _check_name(label, "legend")
+    return ax.scatter(x, y, marker=marker, s=size, color=EMPHASIS, alpha=1,
+                      label=label, zorder=5)
+
+
+def _paint_text(text, color):
+    text.set_color(color)
+    text.set_alpha(1)
+
+
+def _style_name(text, role):
+    if text.get_visible():
+        _check_name(text.get_text(), role)
+        _paint_text(text, NEUTRAL["ink"])
+
+
+def _style_annotation(ax, text):
+    name = text.get_text().strip()
+    if _PANEL_ID.fullmatch(name):
+        _paint_text(text, NEUTRAL["ink"])
+        return
+    if name and text.get_transform() is ax.transAxes and not all(
+        0 <= value <= 1 for value in text.get_position()
+    ):
+        raise ValueError(f"Move margin notes to the external caption: {name!r}")
+    _check_name(name, "annotation")
+    _paint_text(text, EMPHASIS)
+    arrow = getattr(text, "arrow_patch", None)
+    if arrow is not None:
+        arrow.set_color(EMPHASIS)
+        arrow.set_alpha(1)
+    box = text.get_bbox_patch()
+    if box is not None and box.get_edgecolor()[3]:
+        box.set_edgecolor(EMPHASIS)
+
+
+def _style_text(fig):
+    """Visit nested panels, inset and secondary axes, colorbars and shared keys."""
+    kinds = (mpl.figure.FigureBase, mpl.axes.Axes, mpl.axis.Axis, Legend)
+    for obj in fig.findobj(lambda artist: isinstance(artist, kinds)):
+        if not obj.get_visible():
+            continue
+        if isinstance(obj, Legend):
+            for text in (obj.get_title(), *obj.get_texts()):
+                _style_name(text, "legend")
+        elif isinstance(obj, mpl.axis.Axis):
+            _style_name(obj.label, "axis")
+            obj.set_tick_params(which="both", labelcolor=NEUTRAL["ink"])
+            _paint_text(obj.get_offset_text(), NEUTRAL["ink"])
+            for tick in obj.get_ticklabels(which="both"):
+                _paint_text(tick, NEUTRAL["ink"])
+        elif isinstance(obj, mpl.axes.Axes):
+            for title in (obj.title, obj._left_title, obj._right_title):
+                _style_name(title, "title")
+            for text in obj.texts:
+                if text.get_visible():
+                    _style_annotation(obj, text)
+        else:
+            headings = (obj._suptitle, obj._supxlabel, obj._supylabel)
+            for text in obj.texts:
+                name = text.get_text().strip()
+                if not name or not text.get_visible():
+                    continue
+                if text not in headings and not _PANEL_ID.fullmatch(name):
+                    raise ValueError(f"Move figure notes to the external caption: {name!r}")
+                _style_name(text, "title")
+
+
 def _entries(axes):
     entries = {}
     for axis in axes:
@@ -438,7 +534,7 @@ def panel_legend(axis, *twins, loc="best", ncols=1, **options):
                  "center left", "center right", "upper center", "lower center", "center")
     if loc is None:
         return None
-    style = {**_FRAME, **options}
+    style = {**_FRAME, **options, "labelcolor": NEUTRAL["ink"]}
     if loc == "best" and "bbox_to_anchor" not in options:
         from matplotlib.backends.backend_agg import RendererAgg
         fig = axis.figure
@@ -475,7 +571,7 @@ def shared_legend(fig, axes, *, ncols=None, loc="outside upper center", **option
     columns = min(ncols or len(labels), len(labels))
     while columns >= 1:
         key = fig.legend(handles, labels, loc=loc,
-                         ncols=columns, **{**_FRAME, **options})
+                         ncols=columns, **{**_FRAME, **options, "labelcolor": NEUTRAL["ink"]})
         fig.canvas.draw()
         if columns == 1 or key.get_window_extent().width <= fig.bbox.width * .97:
             return key
@@ -526,6 +622,7 @@ def save_figure(
     """Export the requested formats. Registered paint validation is opt-in."""
     if not np.isfinite(dpi) or dpi <= 0:
         raise ValueError("dpi must be a positive finite number")
+    _style_text(fig)
     if style_markers:
         _style_line_markers(fig)
     save_options = dict(dpi=dpi, bbox_inches="tight", pad_inches=pad_inches)

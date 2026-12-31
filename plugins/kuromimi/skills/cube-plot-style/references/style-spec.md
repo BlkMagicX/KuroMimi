@@ -1,8 +1,26 @@
 # Cube Plot Style guide
 
-Use these visual conventions as defaults. Choose axes, legends, colors and output formats for the data and intended venue. Preserve accurate scales, units and uncertainty. Use strict_palette=False for custom palettes. Additional subgroups may use interpolated shades. Choose vector PDF when scalable output is appropriate.
+The text and annotation rules below apply to every Cube figure, including custom palettes. Adapt the chart, series colors, dimensions and output format to the data and venue. Preserve accurate scales, units and uncertainty. Use `strict_palette=False` for custom series palettes. Additional subgroups may use interpolated shades. Choose vector PDF when scalable output is appropriate.
 
 Dimensions below are starting values in points at final publication size. Matplotlib scatter area (`s`) is in square points. Adjust comparable panels together.
+
+## Text and annotations
+
+Use opaque black (`#000000`) for figure and panel titles, axis names, ticks, colorbar text and every legend label and title. This applies even when the two axes have different series colors. Match each legend symbol to the plotted series or special mark.
+
+Use names only. Keep units, scientific symbols and numeric tick values on the relevant axes. Remove explanatory subtitles, footnotes, statistical summaries and shaded-region descriptions from the entire image, including the space between panels. Supply this information in the external caption or the accompanying text. Never draw the caption on the canvas.
+
+| Element | On the figure | In the external caption or text |
+| --- | --- | --- |
+| Panel title | (c) Fidelity | Verification method and section reference |
+| Axis name | Fit SLR | Whether higher values are preferable |
+| Legend | Mean, Terminal | Exact model identifiers and how the mean was computed |
+| Shading | Short keys if needed | Layer ranges and why they were chosen |
+| Extremum | Pure-red star with the key Minimum | Exact layer, value and interpretation |
+
+Legend names must be distinct, concise and free of numbers, including numeric model suffixes, mathematical subscripts and multipliers. Choose meaningful names before plotting. If several series would share a name, define distinct aliases and include the complete mapping in the external caption. Keep scale factors with the axis.
+
+Reserve pure red (`#FF0000`) for essential data annotations. Prefer `mark_point(ax, x, y, "Minimum", marker="*")` at an observed point, then call `panel_legend` or `shared_legend`. Repeated marks of the same kind share one key. Use distinct shapes for different meanings. Only when a symbol is insufficient, place a short pure-red identifier at the feature with a pure-red leader if needed. Omit commentary and redundant labels.
 
 ## Shared style
 
@@ -22,7 +40,7 @@ Use a white legend background, a thin gray frame, compact spacing, and an initia
 
 ## Line charts
 
-Outline every visible marker, including ordinary nodes, key stages, endpoints, and legend keys. This also applies to lines in mixed figures. Give filled markers a white outline one sixteenth of the marker diameter in points, with a 0.2 pt minimum. Outline hollow markers in the series color and use that color for the strokes of open symbols such as plus signs and crosses. Leave unmarked reference lines unmarked. For closed Matplotlib markers, use `line_marker_style(color, size, hollow=...)`. Set matching `edgecolors` and `linewidths` on scatter markers overlaid on a trajectory.
+Outline ordinary series markers, including nodes, key stages, endpoints and their legend keys. Special annotation symbols stay solid pure red. This also applies to lines in mixed figures. Give filled markers a white outline one sixteenth of the marker diameter in points, with a 0.2 pt minimum. Outline hollow markers in the series color and use that color for the strokes of open symbols such as plus signs and crosses. Leave unmarked reference lines unmarked. For closed Matplotlib markers, use `line_marker_style(color, size, hollow=...)`. Set matching `edgecolors` and `linewidths` on scatter markers overlaid on a trajectory.
 
 - **Processes and trajectories.** Use shade 4 and join observations in their actual order. Start with a 1.25 pt line, ordinary nodes at `s=12`, and key stages at `s=21`. When the endpoint itself is under comparison, a star at `s=38` can identify it. Ordinary nodes may use alpha 0.48 and key stages full opacity. Distinguish processes with circles and squares or hollow and filled symbols. On a dense trajectory, show fewer markers while retaining all observations in the line. Error bars must have a defined statistical meaning and use a thinner stroke in the series color.
 - **Statistical comparisons.** Use shade 3. Place markers at observed values, starting with a 2 pt line and 5-6 pt marker diameters. Options include solid lines with squares, dashed lines with triangles, dash-dot lines with circles, and dotted lines with diamonds. Reduce marker size on dense series at final width. Use dual axes only when the quantities require different units. Label the units and merge the legend. Keep limits consistent for the same measure across panels.
@@ -45,10 +63,12 @@ Use `RdBu_r` centered on zero for signed quantities, `YlGnBu` for one-sided magn
 
 ## Qualitative comparisons
 
-Identify the unit of comparison and reading order before choosing paired examples, aligned views at the same scale, a stage sequence, or a diagram. Convey relationships through alignment, matching crops, consistent color meanings, and panel order. Use short labels where the objects would otherwise be ambiguous. Connect objects only when direction matters and their order alone is insufficient. Distinguish schematics, individual cases, and measurements. Preserve positions when those positions support the comparison.
+Identify the unit of comparison and reading order before choosing paired examples, aligned views at the same scale, a stage sequence, or a diagram. Convey relationships through alignment, matching crops, consistent color meanings, and panel order. Use short panel names where the objects would otherwise be ambiguous. Connect objects only when direction matters and their order alone is insufficient. Distinguish schematics, individual cases, and measurements. Preserve positions when those positions support the comparison.
 
 ## Color checks
 
-Use the same sRGB definitions in the plot and legend. Use `ink` for text and ticks, `paper` for the canvas and white marker outlines, `baseline` for zero lines, `frame` for axes, and `guide` for legend edges and comparison lines. Use `muted`, `separator`, and `grid` for the corresponding supporting elements. Bar edges and hatches multiply each fill channel by the palette's `edge_factor`. Trace blended pixels to their base colors, opacity, and antialiasing.
+Use the same sRGB definitions in the plot and legend. Use `ink` for names and ticks, `#FF0000` for essential data annotations, `paper` for the canvas and white marker outlines, `baseline` for zero lines, `frame` for axes, and `guide` for legend edges and comparison lines. Use `muted`, `separator`, and `grid` for the corresponding supporting elements. Bar edges and hatches multiply each fill channel by the palette's `edge_factor`. Trace blended pixels to their base colors, opacity, and antialiasing.
 
-Use `save_figure` for a 600 DPI PNG by default. Choose another `dpi` or `formats` as needed. Set `style_markers=False` to preserve custom marker edges. Set `strict_palette=True` only when registered colors are required. Select formats for the intended use. Color checking requires pypdf. For density fills drawn as discrete patches, pass the scale explicitly, for example `palette_maps=("cube_density_red",)`. Scalar artists with a numeric array supply their colormap automatically. To check an existing vector PDF, run `~/kuromimi/kuromimi check-figure figure.pdf` and add the scale it actually uses, for example `--cmap RdBu_r`. The checker reports unregistered paint colors and unsupported PDF encodings. After updating the palette, regenerate the chart with `python research/cube/render_palette.py`.
+Export with `save_figure`. It normalizes text colors and checks for figure notes, numeric legend entries and common explanatory phrases before writing files. Review the meaning and necessity of each label manually. The standalone PDF checker checks paint colors only.
+
+Use a 600 DPI PNG by default. Choose another `dpi` or `formats` as needed. Set `style_markers=False` to preserve custom marker edges. Set `strict_palette=True` only when registered colors are required. Select formats for the intended use. Color checking requires pypdf. For density fills drawn as discrete patches, pass the scale explicitly, for example `palette_maps=("cube_density_red",)`. Scalar artists with a numeric array supply their colormap automatically. To check an existing vector PDF, run `~/kuromimi/kuromimi check-figure figure.pdf` and add the scale it actually uses, for example `--cmap RdBu_r`. The checker reports unregistered paint colors and unsupported PDF encodings. After updating the palette, regenerate the chart with `python research/cube/render_palette.py`.
